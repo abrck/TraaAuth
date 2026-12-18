@@ -1,0 +1,35 @@
+#ifndef TRAAAUTH_JSON_H
+#define TRAAAUTH_JSON_H
+
+#include <json-c/json.h>
+#include <string.h>
+
+static inline json_object *traa_field(json_object *obj, const char *name) {
+    return json_object_is_type(obj,json_type_object) ? json_object_object_get(obj,name) : NULL;
+}
+
+static inline const char *traa_json_text(json_object *obj) {
+    return json_object_to_json_string_ext(obj,JSON_C_TO_STRING_PLAIN);
+}
+
+static inline const char *traa_text_field(json_object *obj, const char *name) {
+    json_object *v = traa_field(obj, name);
+    return json_object_is_type(v,json_type_string) &&
+        (size_t)json_object_get_string_len(v) == strlen(json_object_get_string(v)) ? json_object_get_string(v) : NULL;
+}
+
+static inline json_object *traa_parse_object(const char *s, size_t len) {
+    if (!s || !len || len>98304) return NULL;
+    json_tokener *t=json_tokener_new();
+    if (!t) return NULL;
+    json_tokener_set_flags(t,JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    json_object *obj=json_tokener_parse_ex(t,s,(int)len);
+    if (!json_object_is_type(obj,json_type_object) || json_tokener_get_error(t)!=json_tokener_success) {
+        json_object_put(obj);
+        obj=NULL;
+    }
+    json_tokener_free(t);
+    return obj;
+}
+
+#endif

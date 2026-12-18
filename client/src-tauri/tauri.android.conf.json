@@ -1,0 +1,23 @@
+{
+  "build": {
+    "frontendDist": "../mobile/dist",
+    "devUrl": null,
+    "beforeDevCommand": "npm run build:mobile",
+    "beforeBuildCommand": "npm run build:mobile"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "mobile",
+        "title": "TraaAuth"
+      }
+    ]
+  },
+  "bundle": {
+    "resources": null,
+    "targets": "all",
+    "icon": [
+      "icons/icon.png"
+    ]
+  }
+}

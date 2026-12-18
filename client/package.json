@@ -1,0 +1,40 @@
+{
+  "name": "traaauth-client",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "predev": "node ../shared/loader/prepare.mjs",
+    "dev": "vite",
+    "precheck": "node ../shared/loader/prepare.mjs",
+    "check": "svelte-check --tsconfig ./tsconfig.json",
+    "build": "npm run check && vite build",
+    "build:mobile": "npm run check && vite build mobile --config vite.config.ts",
+    "tauri": "tauri"
+  },
+  "devDependencies": {
+    "@sveltejs/vite-plugin-svelte": "^7.3.3",
+    "@tauri-apps/cli": "^2",
+    "svelte": "^5.46.4",
+    "svelte-check": "^4",
+    "typescript": "^6",
+    "vite": "^8"
+  },
+  "dependencies": {
+    "@codemirror/commands": "^6.11.2",
+    "@codemirror/lang-css": "^6.3.1",
+    "@codemirror/lang-javascript": "^6.2.5",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/legacy-modes": "^6.5.5",
+    "@codemirror/search": "^6.7.3",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.44.3",
+    "@lucide/svelte": "^1.91.0",
+    "@replit/codemirror-lang-svelte": "^6.0.0",
+    "@tauri-apps/api": "^2.13.0",
+    "@uiw/codemirror-theme-vscode": "^4.25.14",
+    "@vscode-elements/elements": "^2.5.1",
+    "@vscode-elements/webview-playground": "^1.9.0",
+    "acorn": "^8.19.2",
+    "sucrase": "^3.35.1"
+  }
+}

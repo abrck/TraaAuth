@@ -1,0 +1,9 @@
+/.deps/
+/data/
+/ui/node_modules/
+/ui/dist/
+/ui/template/
+/resources/*
+!/resources/.gitkeep
+/ui/host/shared/
+/ui/src/shared/

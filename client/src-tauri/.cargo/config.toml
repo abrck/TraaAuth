@@ -1,0 +1,18 @@
+[env]
+# 使用 Wry 的扩展点，保留原生资源加载、IPC 和证书校验。
+WRY_RUSTWEBVIEWCLIENT_CLASS_EXTENSION = '''
+    private val navigation = ServerNavigation(webView)
+
+    override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
+        val entry = synchronized(this) { newestMainFrameRequest?.url }
+        navigation.authenticate(entry, handler, host, realm)
+    }
+
+    override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: android.net.http.SslError) {
+        handler.cancel()
+        val entry = synchronized(this) { newestMainFrameRequest?.url }
+        if (entry?.toString()?.substringBefore('#') == error.url.substringBefore('#')) {
+            android.widget.Toast.makeText(view.context, "无法验证服务器证书", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
+'''
