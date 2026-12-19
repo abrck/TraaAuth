@@ -1,20 +1,33 @@
-# TraaAuth
+<h1 align="center">
+  <img src="server/ui/public/icon-192.png" width="64" alt=""><br>
+  TraaAuth
+</h1>
 
-开源软件授权系统。发放卡密、管理设备，在每款软件的独立工作台里修改界面和 Lua 规则，保存后无需重新打包。
+<p align="center">自托管的软件授权系统，用 Lua 定制每款软件的授权规则。</p>
 
-**[快速开始](docs/QUICK-START.md)** · [已有离线包](docs/QUICK-START.md#用离线包启动) · [C11 SDK](server/sdk/c/README.md) · [Lua SDK](docs/LUA-SDK.md) · [反馈与贡献](CONTRIBUTING.md)
+<p align="center">
+  <a href="docs/QUICK-START.md">快速开始</a> ·
+  <a href="docs/USER-GUIDE.md">使用指南</a> ·
+  <a href="server/README.md">服务端部署</a> ·
+  <a href="server/sdk/c/README.md">C11 SDK</a> ·
+  <a href="docs/LUA-SDK.md">Lua SDK</a>
+</p>
+
+![TraaAuth 软件概览，显示卡密激活情况、在线会话和近七天趋势](docs/overview.png)
+
+在[软件工作台](docs/USER-GUIDE.md#软件工作台)里批量发卡、续期，查看在线会话和绑定设备。每款软件都有独立的界面、Lua 模块和资源目录。保存界面后，当前窗口随即更新。保存授权规则后，下一次请求就会使用新规则。
 
 ## 从源码启动
 
-暂无公开安装包。两端使用同一份完整源码，以下命令均从项目根目录执行。
+两端使用同一版源码，以下命令均从仓库根目录执行。
 
-**Linux 服务器** · SSH 账户需有 Docker 权限。
+**Linux 服务器**需要 Docker 和 SSH。
 
 ```sh
 sh server/start.sh
 ```
 
-**桌面端** · 服务就绪后，在[开发电脑](docs/DEVELOPING.md#桌面客户端)上运行。
+**桌面端**需要 [Node.js、Rust 和 Tauri 2 开发环境](docs/DEVELOPING.md#桌面客户端)。
 
 ```sh
 cd client
@@ -22,18 +35,6 @@ npm ci
 npm run tauri dev
 ```
 
-## 验证第一张卡密
+服务就绪后，在桌面端点击「添加服务器」，通过 SSH [连接并创建软件](docs/QUICK-START.md#连接并创建软件)。
 
-1. 在「快速开始」添加服务器，核对 SSH 指纹后连接。
-2. [创建软件并发卡](docs/QUICK-START.md#创建软件并发卡)，从「概览 → 接入信息」取得软件 ID 和签名公钥，复制测试卡密。
-3. 回到 Linux 服务器，运行示例并按提示输入这三项。
-
-```sh
-sh server/examples/first-login.sh
-```
-
-看到 **登录成功 → 退出成功**，就完成了第一次授权验证。
-
-![示例软件的工作台，左侧是独立资源目录，右侧正在编辑 Lua 业务入口](docs/workspace.png)
-
-[动手改工作台](docs/USER-GUIDE.md#修改软件界面) · [部署与排障](server/README.md) · [开发指南](docs/DEVELOPING.md) · [发行说明](docs/RELEASE.md) · [AGPL-3.0](LICENSE)
+[开发指南](docs/DEVELOPING.md) · [参与贡献](CONTRIBUTING.md) · [AGPL-3.0](LICENSE)

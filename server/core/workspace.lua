@@ -79,7 +79,6 @@ local function scan(directory, maintenance)
         if directory_exists('ui') then visit('ui/src') end
         visit('templates')
         visit('sdk')
-        visit('examples')
         -- 仅核心源码来自持久项目目录，不递归扫描挂载点或跟随 core 链接。
         if project_dir and directory_exists(project_dir) then
             if directory_exists(project_dir .. '/core') then

@@ -1,4 +1,4 @@
--- 按 tests/data.lua 使用空白副本，另复制 init.lua、sdk、examples，设置 TRAAUTH_PROJECT=project。
+-- 按 tests/data.lua 使用空白副本，另复制 init.lua 和 sdk，设置 TRAAUTH_PROJECT=project。
 local fio = require('fio')
 assert(os.getenv('TRAAUTH_PROJECT') == 'project' and not fio.stat('project')
     and not fio.stat('data') and not fio.stat('resources'), '请使用空白测试目录并设置 TRAAUTH_PROJECT=project')
@@ -47,7 +47,7 @@ for _, path in ipairs({'/core/extra.lua', '/core/http.lua', '/templates/linked/s
     assert(not snap.stamps[path])
     maintain({op='read_resource', path=path}, 404)
 end
-for _, path in ipairs({'/sdk/traaauth.lua', '/examples/first-login.sh'}) do
+for _, path in ipairs({'/sdk/traaauth.lua', '/sdk/transport.lua'}) do
     save(path, read(path), '', 403)
 end
 for _, op in ipairs({'create', 'list', 'import_resource', 'data_list'}) do maintain({op=op}, 403) end

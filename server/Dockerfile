@@ -22,4 +22,3 @@ COPY --from=ui /ui/dist/ ui/dist/
 COPY server/init.lua server/apps.lua ./
 COPY server/core/ core/
 COPY server/sdk/ sdk/
-COPY server/examples/ examples/

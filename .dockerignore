@@ -4,7 +4,6 @@
 !server/apps.lua
 !server/core/*.lua
 !server/sdk/*.lua
-!server/examples/first-login.lua
 !server/ui/package.json
 !server/ui/package-lock.json
 !server/ui/vite.config.ts
