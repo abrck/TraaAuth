@@ -1,5 +1,6 @@
 <script lang="ts">
   import ResourceTree from './ResourceTree.svelte';
+  import { importActions } from './files';
   import { workspace, refreshSources } from '../host/workspace.svelte';
   import { on } from 'svelte/events';
   import Plus from '@lucide/svelte/icons/plus';
@@ -104,7 +105,7 @@
     menu.data = [
       { label: '新建文件', value: 'new-file' },
       { label: '新建文件夹', value: 'new-folder' },
-      { label: '导入文件…', value: 'import' },
+      ...importActions,
       { separator: true }, { label: '软件设置', value: 'edit' },
       { label: app.enabled ? '停用软件' : '启用软件', value: 'enable' },
       { separator: true }, { label: '删除软件', value: 'delete' },
@@ -119,7 +120,7 @@
   async function choose(action: string) {
     const app = selected;
     if (action === 'new-file' || action === 'new-folder') return tree.begin(action === 'new-folder', resourceRoot(app.id));
-    if (action === 'import') return tree.pickFiles(resourceRoot(app.id));
+    if (action === 'import' || action === 'import-folder') return tree.pickFiles(resourceRoot(app.id), action === 'import-folder');
     if (action === 'edit') return loadOptions(app);
     if (action === 'delete') return remove(app);
     if (action !== 'enable') return;
@@ -139,8 +140,8 @@
       {@attach (node: HTMLElement) => on(node, 'click', () => void begin(false))}><FilePlus size={16} /></vscode-toolbar-button>
     <vscode-toolbar-button label="新建文件夹" title="新建文件夹"
       {@attach (node: HTMLElement) => on(node, 'click', () => void begin(true))}><FolderPlus size={16} /></vscode-toolbar-button>
-    <vscode-toolbar-button label="导入文件" title="导入文件"
-      {@attach (node: HTMLElement) => on(node, 'click', () => tree.pickFiles())}><Upload size={16} /></vscode-toolbar-button>
+    <vscode-toolbar-button label="导入文件或文件夹" title="导入文件或文件夹"
+      {@attach (node: HTMLElement) => on(node, 'click', () => tree.importMenu(node))}><Upload size={16} /></vscode-toolbar-button>
   {/if}
   <vscode-toolbar-button label="刷新" title="刷新"
     {@attach (node: HTMLElement) => on(node, 'click', refresh)}><RefreshCw size={16} /></vscode-toolbar-button>

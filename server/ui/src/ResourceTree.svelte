@@ -7,7 +7,7 @@
   import { on } from 'svelte/events';
   import { session, createSource, refreshSources } from '../host/workspace.svelte';
   import FileIcon from './shared/workbench/FileIcon.svelte';
-  import { importFile, downloadFile } from './files';
+  import { importActions, importResources, downloadFile } from './files';
   import { resourceRoot, softwareId, sourcePath, type Software } from './Remote.svelte';
   import FilePlus from '@lucide/svelte/icons/file-plus';
   import FolderPlus from '@lucide/svelte/icons/folder-plus';
@@ -73,31 +73,61 @@
 
   let picker = $state<HTMLInputElement>()!;
   let importParent = '';
+  let importing = $state('');
+  let dropParent = $state('');
 
-  export function pickFiles(parent = parentOf(tree.querySelector<Item>('[selected]'))) {
-    if (!parent || creating) return;
+  export function pickFiles(parent = parentOf(tree.querySelector<Item>('[selected]')), folder = false) {
+    if (creating) return;
+    if (!parent) { issue = '请先选择软件或文件夹'; return; }
+    if (folder && !('webkitdirectory' in picker)) { issue = '当前浏览器不支持选择文件夹'; return; }
     importParent = parent;
+    picker.toggleAttribute('webkitdirectory', folder);
     picker.click();
   }
 
-  async function importSelection() {
+  export function importMenu(button: HTMLElement) {
+    target = tree.querySelector<Item>('[selected]');
+    const { left, bottom } = button.getBoundingClientRect();
+    menu.data = importActions;
+    showMenu(left, bottom);
+  }
+
+  function importSelection() {
     const selected = Array.from(picker.files ?? []);
     picker.value = '';
-    if (!selected.length) return;
+    if (selected.length) void upload(importParent, selected);
+  }
+
+  async function upload(parent: string, source: File[] | DataTransfer) {
+    if (creating || !parent || !writable.some(root => parent.startsWith(root))) return;
     issue = '';
     creating = true;
-    const failures: string[] = [];
-    let last: string | undefined;
-    for (const file of selected) {
-      try { last = await importFile(importParent, file) ?? last; }
-      catch (error) { failures.push(file.name + ' · ' + String(error)); }
+    importing = '正在导入…';
+    try {
+      const result = await importResources(parent, source, path => importing = '正在导入 ' + path);
+      issue = result.issue;
+      if (result.last) {
+        await refreshSources();
+        await reveal(result.last);
+      }
+    } catch (error) {
+      issue = String(error);
+    } finally {
+      importing = '';
+      creating = false;
     }
-    creating = false;
-    issue = failures.join('，');
-    if (last) {
-      await refreshSources();
-      await reveal(last);
-    }
+  }
+
+  function drag(event: DragEvent) {
+    const data = event.dataTransfer;
+    if (!data?.types.includes('Files')) return;
+    event.preventDefault();
+    const folder = (event.target as Element).closest<Item>('[data-folder]');
+    const parent = folder?.dataset.folder ?? (apps?.length === 1 ? resourceRoot(apps[0].id) : '');
+    const allowed = !creating && !pending && writable.some(root => parent.startsWith(root));
+    data.dropEffect = allowed ? 'copy' : 'none';
+    dropParent = allowed && event.type === 'dragover' ? parent : '';
+    if (allowed && event.type === 'drop') void upload(parent, data);
   }
 
   async function create(name: string) {
@@ -149,7 +179,7 @@
   let destination = $state<HTMLElementTagNameMap['vscode-single-select']>()!;
 
   async function choose(id: string) {
-    if (id === 'import') return pickFiles(parentOf(target));
+    if (id === 'import' || id === 'import-folder') return pickFiles(parentOf(target), id === 'import-folder');
     if (id === 'download' && target?.dataset.file) {
       issue = '';
       try { await downloadFile(target.dataset.file); }
@@ -199,12 +229,16 @@
       { label: '重命名', value: 'rename' }, { label: '移动到…', value: 'move' },
       { label: '删除', value: 'delete' }] : apps || writable.some(root => path.startsWith(root)) ? actions : actions.slice(3);
     if (apps && target.dataset.folder) menu.data = [...menu.data.slice(0, 2),
-      { label: '导入文件…', value: 'import' }, ...menu.data.slice(2)];
+      ...importActions, ...menu.data.slice(2)];
     if (apps && target.dataset.file) menu.data = [{ label: '下载', value: 'download' }, { separator: true }, ...menu.data];
+    showMenu(event.clientX, event.clientY);
+  }
+
+  function showMenu(x: number, y: number) {
     menu.show = true;
     menu.updateComplete.then(() => {
-      menu.style.left = Math.min(event.clientX, innerWidth - menu.offsetWidth) + 'px';
-      menu.style.top = Math.min(event.clientY, innerHeight - menu.offsetHeight) + 'px';
+      menu.style.left = Math.min(x, innerWidth - menu.offsetWidth) + 'px';
+      menu.style.top = Math.min(y, innerHeight - menu.offsetHeight) + 'px';
     });
   }
 
@@ -255,7 +289,7 @@
   {/if}
   {#each children.get(folder) ?? [] as path (path)}
     {#if path.endsWith('/')}
-      <vscode-tree-item branch data-folder={path} open={session.expanded.has(path)} {@attach remember}>
+      <vscode-tree-item branch class:drop={dropParent === path} data-folder={path} open={session.expanded.has(path)} {@attach remember}>
         {path.slice(folder.length, -1)}
         {@render directory(path)}
       </vscode-tree-item>
@@ -269,17 +303,19 @@
 {/snippet}
 
 {#if apps}
-  <input hidden type="file" multiple bind:this={picker} onchange={() => void importSelection()} />
-  <vscode-tree bind:this={tree} aria-label="软件资源" onvsc-tree-select={select} {@attach listen}>
+  <input hidden type="file" multiple bind:this={picker} onchange={importSelection} />
+  {#if importing}<p role="status">{importing}</p>
+  {:else if issue && !pending}<p role="alert">{issue}</p>{/if}
+  <vscode-tree bind:this={tree} class="software" role="tree" tabindex="-1" aria-label="软件资源" onvsc-tree-select={select} {@attach listen}
+    ondragover={drag} ondrop={drag} ondragleave={() => dropParent = ''}>
     {#each apps as app (app.id)}
       {@const root = resourceRoot(app.id)}
-      <vscode-tree-item branch data-software={app.id} data-folder={root} open={session.expanded.has(root)} {@attach remember}>
+      <vscode-tree-item branch class:drop={dropParent === root} data-software={app.id} data-folder={root} open={session.expanded.has(root)} {@attach remember}>
         {app.name}{app.enabled ? '' : '（已停用）'}
         {@render directory(root)}
       </vscode-tree-item>
     {/each}
   </vscode-tree>
-  {#if issue && !pending}<p role="alert">{issue}</p>{/if}
 {:else}
 <header>
   资源管理器
@@ -359,7 +395,19 @@
 
   span[slot] { display: flex; }
   vscode-context-menu { position: fixed; z-index: 10; }
-  p[role='alert'] { margin: 12px 16px; color: var(--vscode-errorForeground); }
+  .software { min-height: calc(100% - 35px); }
+  .drop::part(wrapper) { background: var(--vscode-list-dropBackground, var(--vscode-list-hoverBackground)); }
+  p { margin: 4px 16px; overflow-wrap: anywhere; }
+  p[role='status'] {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    background: var(--vscode-sideBar-background);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  p[role='alert'] { color: var(--vscode-errorForeground); }
   .creation::part(label), .name, vscode-textfield { width: 100%; }
   .name [role='alert'] {
     padding: 2px 4px;
