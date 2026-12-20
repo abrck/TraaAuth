@@ -4,16 +4,16 @@
 
 ## 部署
 
-在 Linux 服务器上使用同一个账户启动服务和登录 SSH。桌面端经 SSH 访问私有套接字 `/run/traaauth/manager.sock`。终端 SDK 连接授权接口，默认地址为 `http://127.0.0.1:8081`。
+在 Linux 服务器上使用服务账户启动。桌面端经管理接口连接：远程使用 HTTPS 代理，本机使用回环地址。终端 SDK 连接授权接口，默认地址为 `http://127.0.0.1:8081`。
 
 从项目根目录选择一种启动方式。
 
 | 部署方式 | 命令 | 需要的文件 |
 | --- | --- | --- |
-| 源码 | `sh server/start.sh` | 同一版本的 `server/`、`shared/` 和根目录的 `.dockerignore`。首次构建需要联网，Docker 负责构建 HTTP 模块和工作台。 |
-| [离线包](../docs/RELEASE.md) | `sh server/start.sh --offline` | 完整解压的服务端包。脚本加载 `server/image.tar` 并核对 `server/image.id`。 |
+| 源码 | `TRAAUTH_TOKEN=… sh server/start.sh` | 同一版本的 `server/`、`shared/` 和根目录的 `.dockerignore`。首次构建需要联网，Docker 负责构建 HTTP 模块和工作台。 |
+| [离线包](../docs/RELEASE.md) | `TRAAUTH_TOKEN=… sh server/start.sh --offline` | 完整解压的服务端包。脚本加载 `server/image.tar` 并核对 `server/image.id`。 |
 
-脚本会保留已有的同名容器。首次创建套接字目录可能需要 `sudo`，也可请管理员提前创建，所有者为服务账户，权限为 `700`。SSH 需允许本地 Unix 套接字转发，受限账户请核对 `AllowStreamLocalForwarding` 和 `AllowTcpForwarding`。看到「TraaAuth 已就绪」后即可[连接服务器](../docs/QUICK-START.md#连接并创建软件)。
+脚本会保留已有的同名容器。首次创建套接字目录可能需要 `sudo`，也可请管理员提前创建，所有者为服务账户，权限为 `700`。设置 `TRAAUTH_TOKEN` 后即可用桌面端[连接服务器](../docs/QUICK-START.md#连接并创建软件)。
 
 ### 启动参数
 
@@ -24,9 +24,11 @@
 | `TRAAUTH_CONTAINER` | `traaauth` | 容器名。下文的 Docker 命令使用默认名称。 |
 | `TRAAUTH_IMAGE` | `traaauth:source` | 源码构建的镜像名 |
 | `TRAAUTH_PUBLIC_PORT` | `8081` | 宿主机回环地址上的授权端口 |
+| `TRAAUTH_TOKEN` | 无 | 管理令牌，至少 24 个字符且不含空白。桌面端连接必需 |
+| `TRAAUTH_PORT` | `8080` | 设置 `TRAAUTH_TOKEN` 后，宿主机回环地址上的管理端口 |
 | `TRAAUTH_DATA` | `server/data/` | 数据库和签名身份。自定义目录建议使用绝对路径。 |
 | `TRAAUTH_USER` | 当前 UID 和 GID | 格式为 `UID:GID`。该用户需要读写数据、软件项目及模板，并拥有套接字目录。 |
-| `TRAAUTH_SOCKET_DIR` | `/run/traaauth` | 宿主机上的管理套接字目录，修改时需同步核对客户端和代理路径 |
+| `TRAAUTH_SOCKET_DIR` | `/run/traaauth` | 宿主机上的管理套接字目录，修改时需同步更新代理配置中的路径 |
 | `TRAAUTH_NOFILE` | `65536` | 容器进程可打开的文件描述符上限 |
 
 ### 反向代理
@@ -34,7 +36,8 @@
 [示例配置](deploy/nginx.conf)分开处理授权和管理请求。将需要的配置放入 Nginx 的 `http` 块，替换域名、证书和密码文件。
 
 - **终端授权**只需转发 `POST /api/key` 和 `POST /api/call`。对外使用 HTTPS。长轮询最长等待 20 秒，代理读取超时应更长。检查代理的 `worker_connections` 和进程上限，给客户端与上游连接都留出余量。
-- **Web 和移动管理**使用 HTTPS、独立的 HTTP Basic 身份验证和软件子域名。由代理覆盖 `X-Traaauth-Software`。仅允许可信的代理进程访问私有套接字，不要放宽目录权限或转发维护请求。使用桌面端时可省略管理站点。
+- **桌面管理**使用 HTTPS 和管理令牌。由代理透传 `Authorization` 与 `X-Traaauth-Software`，转发到本机令牌接口。客户端自行声明软件作用域，令牌持有者已具备全部管理权限。管理接口请勿直接暴露到公网。
+- **Web 和移动管理**使用 HTTPS、独立的 HTTP Basic 身份验证和软件子域名。由代理覆盖 `X-Traaauth-Software`。仅允许可信的代理进程访问私有套接字，不要放宽目录权限或转发维护请求。
 - **记录来源 IP**时，将 `TRAAUTH_TRUSTED_PROXY` 设为服务端实际看到的代理 IP，由该代理覆盖 `X-Real-IP`。其他来源的转发地址会被忽略。卡密记录首次绑定 IP，会话和操作记录显示各自的请求 IP。
 
 ### 在宿主机手工构建
@@ -96,17 +99,17 @@
 | 公开业务提示「软件处理失败」 | 当前软件的「运行诊断」。按操作和时间定位，点「打开源码」，保存修复后用原输入重试。每款软件保留最近 50 组运行错误，重启后清空。 |
 | 表结构、字段与索引 | 主窗口的「数据库结构」。只读，不显示业务行或密钥值。 |
 
-服务器日志和数据库结构只能通过私有管理套接字在服务器范围读取，无需开启维护。运行诊断不保存请求参数或原始调用栈。登录、退出与解绑见该软件的「操作记录」。
+服务器日志和数据库结构只在服务器范围读取，无需开启维护。运行诊断不保存请求参数或原始调用栈。登录、退出与解绑见该软件的「操作记录」。
 
 ## 服务器资源
 
 维护默认关闭。维护账户可以修改下次启动时以服务身份执行的代码。仅在可信的维护时段[停服备份](#停止备份与升级)后开启。
 
 ```sh
-TRAAUTH_MAINTENANCE=1 sh server/start.sh
+TRAAUTH_MAINTENANCE=1 TRAAUTH_TOKEN=… sh server/start.sh
 ```
 
-在主窗口的软件列表打开「服务器资源」。请求经私有套接字进入 `maintenance` 范围。服务端将宿主机 `server/` 挂载为 `/project:rw`。保存核心需要在对应目录创建和替换文件的权限。
+在主窗口的软件列表打开「服务器资源」。请求经管理接口进入 `maintenance` 范围。服务端将宿主机 `server/` 挂载为 `/project:rw`。保存核心需要在对应目录创建和替换文件的权限。
 
 | 工作台路径 | 可以做什么 | 生效范围 |
 | --- | --- | --- |
@@ -220,9 +223,9 @@ SDK 通过 `POST /api/key` 获取并验证临时公钥，再向 `POST /api/call`
 
 ## 管理接口
 
-桌面端经 SSH 向私有套接字发送 `POST /api/manage`。JSON 请求上限 512 KiB，含原文、新内容和编码开销。成功返回 `protocol = "traaauth/1"` 和 `data`，失败返回 `error`。软件窗口用 `X-Traaauth-Software` 指定软件 ID。`revision` 取自当前软件摘要，版本变化时返回 409。
+桌面端向管理接口发送 `POST /api/manage`，远程经 HTTPS 代理，本机使用回环地址。JSON 请求上限 512 KiB，含原文、新内容和编码开销。成功返回 `protocol = "traaauth/1"` 和 `data`，失败返回 `error`。软件窗口用 `X-Traaauth-Software` 指定软件 ID。`revision` 取自当前软件摘要，版本变化时返回 409。
 
-如需本机 TCP 管理接口，在启动前配置 `TRAAUTH_TOKEN`，至少 24 个字符且不含空白。容器会映射 `127.0.0.1` 上的 `TRAAUTH_PORT`，默认 8080。请求使用 Bearer 令牌。TCP 接口无法执行资源维护或读取服务器日志与数据库结构。
+桌面端连接需要管理令牌。在启动前配置 `TRAAUTH_TOKEN`，至少 24 个字符且不含空白。容器会映射 `127.0.0.1` 上的 `TRAAUTH_PORT`，默认 8080。请求使用 Bearer 令牌。管理接口具备资源维护、服务器日志和数据库结构等完整能力，请勿直接暴露到公网，远程访问必须经 TLS 代理。
 
 | op | 其他字段 | 结果 |
 | --- | --- | --- |

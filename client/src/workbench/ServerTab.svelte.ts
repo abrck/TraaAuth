@@ -11,7 +11,7 @@ type Directory = {
 type Preview = { size: number; image?: string; large?: boolean };
 
 export function address(target: Target) {
-  return target.user + '@' + target.host + ':' + target.port;
+  return target.host.includes(':') ? `[${target.host}]:${target.port}` : `${target.host}:${target.port}`;
 }
 
 export function displayName(target: Target) {

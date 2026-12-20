@@ -10,7 +10,7 @@ else
     image=tarantool/tarantool:3.9.0
     set -- -v "$PWD:/work:ro"
 fi
-# 只有此目录的所有者可以通过 SSH 访问管理套接字。
+# 管理套接字只允许本机的代理进程访问，目录归服务账户所有。
 socket_dir=${TRAAUTH_SOCKET_DIR:-/run/traaauth}
 if [ -z "${TRAAUTH_SOCKET_VOLUME:-}" ]; then
     [ -d "$socket_dir" ] || (umask 077; mkdir -p "$socket_dir")

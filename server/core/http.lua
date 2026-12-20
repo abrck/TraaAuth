@@ -58,15 +58,15 @@ end
 
 local function register_api(listener, authorization, handle, maintain)
     local function manage(request)
+        -- 先验令牌再处理作用域，未认证请求不能探测维护模式。
+        if authorization and request.headers.authorization ~= authorization then
+            return nil, 401, "管理令牌无效"
+        end
         local scope = request.headers['x-traaauth-software']
         if scope == 'maintenance' then
-            if not maintain then return nil, 403, '服务器资源仅允许通过私有管理套接字维护' end
             if os.getenv('TRAAUTH_MAINTENANCE') ~= '1' then
                 return nil, 403, '此服务器未启用资源维护，请由管理员设置 TRAAUTH_MAINTENANCE=1 并重启服务'
             end
-        end
-        if authorization and request.headers.authorization ~= authorization then
-            return nil, 401, "管理令牌无效"
         end
         local message, status, reason = read_message(request, 512 * 1024)
         if not message then return nil, status, reason end
@@ -139,7 +139,9 @@ end
 function http.start(host, port, token, handle)
     if token then
         local listener = server.new(host, port, { log_requests = false })
-        register_api(listener, "Bearer " .. token, handle)
+        -- 令牌是管理凭据，TCP 接口与私有套接字拥有相同能力，远程部署由 TLS 代理终止。
+        register_api(listener, "Bearer " .. token, handle, require('core.workspace').maintenance)
+        desktop.register(listener)
         assert(listener:start())
         log.info("TraaAuth 正在监听 %s:%d", host, port)
         events.add('信息', '网络', 'TCP 管理接口已启动')

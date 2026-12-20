@@ -4,14 +4,13 @@ local uuid = require("uuid")
 local token = assert(os.getenv("TRAAUTH_TOKEN"))
 local url = "http://127.0.0.1:" .. (os.getenv("TRAAUTH_PORT") or "8080") .. "/api/manage"
 
-local function call(message, status, credential)
-    local response = http.post(url, json.encode(message), {
-        timeout = 5,
-        headers = {
-            ["Content-Type"] = "application/json",
-            Authorization = "Bearer " .. (credential or token),
-        },
-    })
+local function call(message, status, credential, extra)
+    local headers = {
+        ["Content-Type"] = "application/json",
+        Authorization = "Bearer " .. (credential or token),
+    }
+    for name, value in pairs(extra or {}) do headers[name] = value end
+    local response = http.post(url, json.encode(message), { timeout = 5, headers = headers })
     assert(response.status == status, string.format("%s: HTTP %d", message.op, response.status))
     local body = json.decode(response.body)
     if status == 200 then
@@ -23,8 +22,10 @@ local function call(message, status, credential)
 end
 
 call({ op = "list" }, 401, "invalid")
-call({ op = "database_schema" }, 403)
-call({ op = "server_logs" }, 403)
+call({ op = "database_schema" }, 200)
+call({ op = "server_logs" }, 200)
+-- 维护作用域仍需服务端开启 TRAAUTH_MAINTENANCE，测试实例默认未开启。
+call({ op = "workspace" }, 403, nil, { ["x-traaauth-software"] = "maintenance" })
 local name = "test-" .. uuid.str()
 local first = call({ op = "create", name = name }, 200)
 local second = call({ op = "create", name = name .. "-2" }, 200)

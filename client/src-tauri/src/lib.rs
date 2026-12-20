@@ -31,7 +31,6 @@ fn open_manual(app: AppHandle) -> bool {
 #[cfg(desktop)]
 pub fn run() {
     let commands: fn(tauri::ipc::Invoke<tauri::Wry>) -> bool = tauri::generate_handler![
-        remote::host_fingerprint,
         remote::connected_targets,
         remote::open_server,
         remote::server_resource,

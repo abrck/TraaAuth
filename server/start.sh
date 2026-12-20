@@ -48,7 +48,11 @@ for _ in $(seq 1 45); do
     }
     case $status in
         healthy)
-            echo "TraaAuth 已就绪。授权地址 http://127.0.0.1:${TRAAUTH_PUBLIC_PORT:-8081}，管理界面可通过 SSH 连接。"
+            if [ -n "${TRAAUTH_TOKEN:-}" ]; then
+                echo "TraaAuth 已就绪。授权地址 http://127.0.0.1:${TRAAUTH_PUBLIC_PORT:-8081}，管理接口已启用，桌面端可填写管理令牌连接（远程需经 HTTPS 代理）。"
+            else
+                echo "TraaAuth 已就绪。授权地址 http://127.0.0.1:${TRAAUTH_PUBLIC_PORT:-8081}。未设置 TRAAUTH_TOKEN，桌面端无法连接管理接口。"
+            fi
             exit 0 ;;
         unhealthy) break ;;
     esac

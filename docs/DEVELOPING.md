@@ -19,7 +19,7 @@ TraaAuth 的桌面端和服务端工作台共用编辑器与组件。修改前�
 
 ## 桌面客户端
 
-准备 Node.js 22.12+、npm、Rust 1.92+ 和 Tauri 2 开发环境。Windows 还需要 WebView2 Runtime 和 MSVC C++ 构建工具。
+准备 Node.js 22.12+、npm、Rust 1.92+ 和 Tauri 2 开发环境。Windows 还需要 WebView2 Runtime、MSVC C++ 构建工具和 CMake（TLS 依赖 aws-lc 构建时需要）。
 
 在 `client/` 下首次运行 `npm ci`，然后按需选择命令。
 

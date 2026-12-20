@@ -84,17 +84,9 @@ export type Target = {
   id: string;
   host: string;
   port: number;
-  user: string;
-  method: 'password' | 'key';
-  fingerprint?: string;
 };
 
-export type Login = { method: 'password'; password: string }
-  | { method: 'key'; key: string; passphrase: string };
-
-export function hostFingerprint(target: Target) {
-  return invoke<string>('host_fingerprint', { target });
-}
+export type Login = { token: string };
 
 export function connectedTargets() {
   return invoke<string[]>('connected_targets');

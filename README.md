@@ -21,10 +21,10 @@
 
 两端使用同一版源码，以下命令均从仓库根目录执行。
 
-**Linux 服务器**需要 Docker 和 SSH。
+**Linux 服务器**需要 Docker。
 
 ```sh
-sh server/start.sh
+TRAAUTH_TOKEN=换成至少24字符的管理令牌 sh server/start.sh
 ```
 
 **桌面端**需要 [Node.js、Rust 和 Tauri 2 开发环境](docs/DEVELOPING.md#桌面客户端)。
@@ -35,6 +35,6 @@ npm ci
 npm run tauri dev
 ```
 
-服务就绪后，在桌面端点击「添加服务器」，通过 SSH [连接并创建软件](docs/QUICK-START.md#连接并创建软件)。
+服务就绪后，在桌面端点击「添加服务器」，填写管理地址和管理令牌，[连接并创建软件](docs/QUICK-START.md#连接并创建软件)。
 
 [开发指南](docs/DEVELOPING.md) · [参与贡献](CONTRIBUTING.md) · [AGPL-3.0](LICENSE)

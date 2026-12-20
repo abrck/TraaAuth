@@ -180,7 +180,7 @@
           </div>
           {#if help}
             <p>资源维护默认关闭。管理员备份后可在服务端设置 <code>TRAAUTH_MAINTENANCE=1</code>，按原部署方式重新创建服务容器。此操作扩大项目文件写入范围，并中断在线会话。无需维护即可管理软件。</p>
-            <p>核对 SSH 账户的私有管理套接字权限与转发设置。核心源码需要重启或重建，模板只用于新建软件。详见「帮助 → 使用手册」。</p>
+            <p>核对管理令牌与服务端 <code>TRAAUTH_TOKEN</code> 一致，远程连接需经 HTTPS 代理。核心源码需要重启或重建，模板只用于新建软件。详见「帮助 → 使用手册」。</p>
           {/if}
         {:else if panel?.workspace}
           <vscode-button secondary {@attach (el: HTMLElement) => on(el, 'click', () => resources(target))}>服务器资源</vscode-button>
