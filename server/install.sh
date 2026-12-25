@@ -21,12 +21,13 @@ check_docker() {
 }
 
 preflight() {
-    local path listeners available
-    # shellcheck source=/dev/null
-    . /etc/os-release
-    [[ $ID == ubuntu && ${VERSION_ID:-} == 24.04 && $(uname -m) == x86_64 ]] ||
-        fail '自动安装适用于 Ubuntu Server 24.04 x86_64。'
-    [[ -d /run/systemd/system ]] || fail '需要运行中的 systemd，请在服务器的 SSH 终端执行。'
+    local path listeners tool
+    if [[ ! -d /run/systemd/system ]] || ! command -v systemctl >/dev/null; then
+        fail '自动安装需要运行中的 systemd。可在源码根目录用 sh server/start.sh 手动部署。'
+    fi
+    for tool in getent useradd nologin; do
+        command -v "$tool" >/dev/null || fail "创建服务账户需要 $tool，请先安装。"
+    done
     for path in "$home" "$unit" "$control" /run/traaauth; do
         [[ ! -e $path && ! -L $path ]] || fail "$path 已存在。已保留原部署，请用 sudo traaauth status 查看。"
     done
@@ -34,16 +35,19 @@ preflight() {
         fail '已有 traaauth 账户或用户组，已保留原部署。'
     fi
     listeners=$(ss -Hltn 'sport = :8080 or sport = :8081') ||
-        fail '无法检查端口，请确认已安装 iproute2。'
+        fail '无法检查端口，请确认 ss 命令可用。'
     [[ -z $listeners ]] || fail '8080 或 8081 端口已被占用，请先核对原服务。'
-    available=$(df -B1 --output=avail /opt | tail -1)
-    (( available >= 2 * 1024**3 )) || fail '/opt 所在磁盘请至少预留 2 GiB。'
     if command -v docker >/dev/null; then
         check_docker
-    else
+    elif command -v apt-get >/dev/null; then
         packages+=(docker.io)
+    else
+        fail '请先安装并启动 Docker Engine 28 或更高版本。'
     fi
-    if [[ -n $revision ]] && ! command -v git >/dev/null; then packages+=(git); fi
+    if [[ -n $revision ]] && ! command -v git >/dev/null; then
+        command -v apt-get >/dev/null || fail '从发布版安装需要 Git，请先安装 Git。'
+        packages+=(git)
+    fi
 }
 
 prepare_server() {
@@ -74,7 +78,7 @@ prepare_server() {
 
 install_service() {
     local source=$stage/source server=$stage/source/server uid gid token
-    useradd --system --user-group --no-create-home --shell /usr/sbin/nologin traaauth
+    useradd --system --user-group --no-create-home --shell "$(command -v nologin)" traaauth
     uid=$(id -u traaauth)
     gid=$(id -g traaauth)
     install -d -m 0700 -o "$uid" -g "$gid" "$server/data" "$server/resources"
@@ -83,7 +87,7 @@ install_service() {
     (umask 077; printf 'TRAAUTH_USER=%s:%s\nTRAAUTH_TOKEN=%s\n' "$uid" "$gid" "$token" > "$source/service.env")
     chmod 0700 "$source"
     mv -T -- "$source" "$home"
-    install -m 0755 "$home/server/deploy/traaauth" "$control"
+    install -D -m 0755 "$home/server/deploy/traaauth" "$control"
     install -m 0644 "$home/server/deploy/traaauth.service" "$unit"
     systemctl daemon-reload
     echo '正在启动 TraaAuth，等待健康检查…'
@@ -102,7 +106,7 @@ main() {
     local packages=() answer
     (( $# <= 1 )) || fail '用法：bash install.sh [--check]'
     case ${1:-} in
-        -h|--help) echo '用法：bash install.sh [--check]   安装 TraaAuth，--check 仅检查新机环境。'; return ;;
+        -h|--help) echo '用法：bash install.sh [--check]   安装 TraaAuth，--check 仅检查安装条件。'; return ;;
         --check|'') ;;
         *) fail '用法：bash install.sh [--check]' ;;
     esac
@@ -120,9 +124,9 @@ main() {
     preflight
     echo "将安装至 $home，创建 traaauth 服务账户，并启用 Docker 和 TraaAuth 开机启动。"
     echo '8080 和 8081 只绑定本机，不修改 SSH 和防火墙。'
-    if (( ${#packages[@]} )); then echo "将从 Ubuntu 软件源安装 ${packages[*]}。"; fi
+    if (( ${#packages[@]} )); then echo "将通过 APT 安装 ${packages[*]}。"; fi
     if [[ ${1:-} == --check ]]; then return; fi
-    if ! read -r -p '确认安装？[y/N] ' answer </dev/tty; then fail '请在 SSH 交互终端中确认。'; fi
+    if ! read -r -p '确认安装？[y/N] ' answer </dev/tty; then fail '请在交互终端中确认。'; fi
     case ${answer,,} in y|yes) ;; *) echo '已取消安装。'; return ;; esac
     if (( ${#packages[@]} )); then
         apt-get update
@@ -130,6 +134,7 @@ main() {
     fi
     systemctl enable --now docker.service
     if [[ ${packages[0]:-} == docker.io ]]; then check_docker; fi
+    mkdir -p /opt
     stage=$(mktemp -d /opt/.traaauth-XXXXXXXX)
     trap 'rm -rf -- "$stage"' EXIT
     prepare_server

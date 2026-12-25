@@ -43,6 +43,10 @@ fn tls_config() -> Result<Arc<ClientConfig>, String> {
 }
 
 impl Remote {
+    pub(super) fn local_management_port(&self) -> Option<u16> {
+        (self.endpoint.scheme_str() == Some("http")).then(|| self.endpoint.port_u16().unwrap_or(80))
+    }
+
     pub fn new(url: &str, token: &str) -> Result<Self, String> {
         let url = url.trim().trim_end_matches('/');
         if url.is_empty() {
@@ -323,7 +327,7 @@ mod tests {
         }
         let tunnel = Remote::new("127.0.0.1:18080", "test").expect("SSH 转发");
         assert_eq!(tunnel.endpoint.scheme_str(), Some("http"));
-        assert_eq!(tunnel.endpoint.port_u16(), Some(18080));
+        assert_eq!(tunnel.local_management_port(), Some(18080));
         assert!(tunnel.auth.is_sensitive());
         assert!(Remote::new("127.0.0.1:18080", "").is_err());
         assert!(Remote::new("http://[::1]:8080", "test").is_ok());

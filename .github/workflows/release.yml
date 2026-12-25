@@ -122,10 +122,10 @@ jobs:
         run: |
           cat > install-notes.md <<EOF
           ## 在服务器上安装
-          用 SSH 登录全新 Ubuntu Server 24.04 x86_64，以 root 或有 sudo 权限的账户安装 $TAG。
+          在运行 systemd 的 Linux 服务器上，以 root 或有 sudo 权限的账户安装 $TAG。没有 APT 时，请先安装 Git 和 Docker Engine 28+ 并启动 Docker。请确认当前目录没有同名的 install.sh。
 
           ~~~bash
-          installer=\$(curl -fsSL https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh) && bash -c "\$installer"
+          curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh && bash install.sh
           ~~~
 
           输入 y 确认，保存管理令牌。也可以先核对附件 install.sh 的 SHA-256 后用 Bash 运行。

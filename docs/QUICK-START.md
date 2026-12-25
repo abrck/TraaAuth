@@ -10,22 +10,23 @@
 
 从[最新发布版](https://github.com/abrck/TraaAuth/releases/latest)下载 Windows 或 Linux 桌面便携包和 `TraaAuth-SDK.zip`，按[发布文件](RELEASE.md#发布文件)核对校验和。
 
-使用 root 或有 sudo 权限的账户登录全新的 Ubuntu Server 24.04 x86_64。
+使用 root 或有 sudo 权限的账户登录 Linux 服务器。自动安装通过 systemd 管理服务。没有 systemd 时，按[从源码启动](#从源码启动)部署。
 
-- 确认 systemd 正在运行，8080 和 8081 端口空闲，`/opt` 所在磁盘至少有 2 GiB 可用空间。
-- 服务器需要访问 GitHub、Ubuntu 软件源、Docker Hub 和 Tarantool 软件源。已有 Docker 需为 28 或更新版本。
+- 确认 8080 和 8081 端口空闲，建议为 `/opt` 预留至少 2 GiB。已有 TraaAuth 实例请按[升级流程](../server/README.md#升级前检查数据和客户端)处理。
+- 发布版安装需要 Git 和 Docker Engine 28+。安装器可通过 APT 补装缺少的包。没有 APT 时，请先安装这两项并启动 Docker。
+- 构建需要访问 GitHub、Docker Hub、容器内的系统软件源和 Tarantool 软件源。基础镜像提供 amd64 和 arm64 版本。
 
-在服务器的空目录中执行以下命令。脚本会保存为 `install.sh`，下载成功后自动运行。
+在没有同名 `install.sh` 的目录中运行以下命令。
 
 ```bash
 curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.sh && bash install.sh
 ```
 
-核对安装提示后输入 `y`。安装器按需安装 Git 和 Docker，构建服务并设置开机启动。看到「服务已就绪」后，将管理令牌存入密码管理器。
+核对安装提示后输入 `y`。安装器构建服务端镜像并设置开机启动。看到「服务已就绪」后，将管理令牌存入密码管理器。
 
 如需先校验安装脚本，请从同一发布页下载 `install.sh` 和 `SHA256SUMS`，[核对校验和](RELEASE.md#发布文件)后再用 Bash 运行脚本。
 
-安装中断时先看[恢复步骤](../server/README.md#安装中断)。已有实例按[升级流程](../server/README.md#升级前检查数据和客户端)处理。
+使用完整源码时，在仓库根目录运行 `bash server/install.sh`。安装中断时先看[恢复步骤](../server/README.md#安装中断)。
 
 ## 连接并创建软件
 

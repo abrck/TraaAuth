@@ -25,13 +25,15 @@
 
 ## 快速安装
 
-自动安装适用于全新的 **Ubuntu Server 24.04 x86_64**。以 root 或有 sudo 权限的账户登录服务器，在空目录中执行以下命令安装最新发布版。
+在运行 systemd 的 Linux 服务器上，以 root 或有 sudo 权限的账户安装。已有源码时，在仓库根目录执行 `bash server/install.sh`。
+
+安装最新发布版时，在没有同名 `install.sh` 的目录中执行以下命令。
 
 ```bash
 curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.sh && bash install.sh
 ```
 
-使用完整源码时，改在仓库根目录执行 `bash server/install.sh`。按提示确认安装，看到「服务已就绪」后保存管理令牌。
+看到「服务已就绪」后保存管理令牌。详见[安装条件](docs/QUICK-START.md#安装服务端)。没有 systemd 时可[用 Docker 手动部署](server/README.md#手动部署)。
 
 ## 接入你的软件
 

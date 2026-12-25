@@ -1,6 +1,6 @@
 # TraaAuth 服务端部署与运维
 
-[新机安装](#新机自动安装) · [手动部署](#手动部署) · [公网授权](#公网授权) · [备份与恢复](#停止备份与升级) · [升级](#升级前检查数据和客户端) · [排障](#日志和诊断) · [接口参考](API.md)
+[自动安装](#自动安装) · [手动部署](#手动部署) · [公网授权](#公网授权) · [备份与恢复](#停止备份与升级) · [升级](#升级前检查数据和客户端) · [排障](#日志和诊断) · [接口参考](API.md)
 
 TraaAuth 在 Linux 上运行，负责各款软件的授权校验、设备绑定和会话管理。安装后，两个端口默认只监听服务器的回环地址。
 
@@ -11,9 +11,9 @@ TraaAuth 在 Linux 上运行，负责各款软件的授权校验、设备绑定�
 
 管理端通过 SSH 访问 8080。对外提供服务时，仅将[授权域名](#公网授权)反向代理到 8081。管理端退出不影响用户登录和续验。
 
-## 新机自动安装
+## 自动安装
 
-全新 Ubuntu Server 24.04 x86_64 可按[发布版安装步骤](../docs/QUICK-START.md#安装服务端)部署。使用完整源码时，在仓库根目录执行以下命令。第一条只检查环境，第二条确认后安装。
+使用 systemd 的 Linux 服务器可按[发布版安装步骤](../docs/QUICK-START.md#安装服务端)部署。没有 systemd 时可[手动部署](#手动部署)。使用完整源码时，在仓库根目录先检查环境，再确认安装。
 
 ```bash
 bash server/install.sh --check
@@ -47,7 +47,7 @@ bash server/install.sh
 
 | 停在哪一步 | 处理办法 |
 | --- | --- |
-| 下载或构建失败 | 检查 GitHub、Ubuntu 软件源、Docker Hub 和 Tarantool 软件源。已安装的软件包会保留 |
+| 下载或构建失败 | 检查 GitHub、Docker Hub、容器内的系统软件源和 Tarantool 软件源。已安装的软件包会保留 |
 | 提示账户或目录已存在 | 用 `getent passwd traaauth` 核对账户，检查 `/opt/traaauth` 和现有服务。保留已有数据，先确认安装阶段 |
 | systemd 连续启动失败 | 查 `sudo traaauth logs`。修复端口或权限问题后运行 `sudo systemctl reset-failed traaauth` 和 `sudo traaauth start` |
 
@@ -67,11 +67,13 @@ sudo systemctl enable --now traaauth
 ```sh
 sudo traaauth https api.example.com --preview
 sudo traaauth https api.example.com
-sudo systemctl status certbot.timer --no-pager
+sudo systemctl list-timers 'certbot*.timer' --all
 sudo certbot renew --cert-name traaauth-api.example.com --dry-run
 ```
 
-第一条只预览。确认后，第二条安装 Nginx 和 Certbot，写入 `/etc/nginx/conf.d/traaauth-public.conf`，配置证书续期后重载。保留 80 端口供 webroot 验证。
+第一条只预览。确认后，第二条使用本机的 Nginx 和 Certbot，为域名申请证书并写入 `/etc/nginx/conf.d/traaauth-public.conf`。有 APT 时按需补装缺少的软件包，其他系统请先自行安装。保留 80 端口供 webroot 验证。
+
+脚本会启用系统提供的 `certbot.timer` 或 `certbot-renew.timer`。若两者都没有，请按本机 Certbot 的安装方式核对自动续期任务。
 
 从外部网络用测试卡登录，等一次自动续验，再退出、重登。`sudo traaauth status` 只检查本机服务。证书申请失败时，先运行 `sudo certbot certificates` 和 `sudo nginx -t`，再查 DNS、防火墙和 Nginx 日志。
 

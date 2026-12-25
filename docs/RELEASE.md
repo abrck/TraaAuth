@@ -14,7 +14,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 
 | 文件 | 在哪里用 |
 | --- | --- |
-| `install.sh` | 全新服务器。脚本固定源码提交，首次安装需联网 |
+| `install.sh` | 在使用 systemd 的 Linux 服务器上首次安装。脚本固定源码提交，安装需联网 |
 | `TraaAuth-Windows-portable.zip` | 解压到可写目录，运行 `TraaAuth/TraaAuth.exe` |
 | `TraaAuth-Linux-portable.zip` | 运行 `TraaAuth/TraaAuth`，需要兼容的图形环境及 XCB、xkbcommon、xkbcommon-x11 等运行库 |
 | `TraaAuth-SDK.zip` | 解压后从 `TraaAuth/server/sdk/c/README.md` 或 `TraaAuth/docs/LUA-SDK.md` 开始 |
@@ -23,7 +23,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 
 ## 构建服务端安装脚本
 
-使用 Linux x86_64 或 WSL，准备 Bash、Git 和 zip。部署联调还需要 Docker 和 Python 3。安装器要从 GitHub 取得指定提交，发布前确认该提交已推送。
+在 Linux 或 WSL 中准备 Bash、Git、GNU coreutils 和 zip。部署联调还需要 Docker 和 Python 3。安装器要从 GitHub 取得指定提交，发布前确认该提交已推送。
 
 ```bash
 bash scripts/package_server.sh "$(git rev-parse HEAD)" build/server-release
@@ -34,7 +34,7 @@ TRAAUTH_TEST_INSTALLER="$PWD/build/server-release/install.sh" \
 
 [打包脚本](../scripts/package_server.sh)生成固定提交的安装器和按清单收集的 SDK 包。上面的联调会从该提交取源码，检查临时空库发卡、重启和独立恢复。省略 `TRAAUTH_TEST_INSTALLER` 则测试当前工作树。
 
-联调不安装系统服务。新机安装、开机启动和证书签发需要在独立测试服务器上验证。
+联调不安装系统服务。系统服务安装、开机启动和证书签发需要在独立测试服务器上验证。
 
 ## 构建原生桌面包
 

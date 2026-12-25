@@ -65,17 +65,29 @@ systemctl is-active --quiet traaauth.service || fail '请先启动 TraaAuth。'
 for path in "$site" "$directory"; do
     [[ ! -e $path && ! -L $path ]] || fail "$path 已存在，请按 --preview 的输出手动合并。"
 done
-if command -v nginx >/dev/null; then check_site; fi
+packages=()
+if command -v nginx >/dev/null; then
+    check_site
+else
+    packages+=(nginx)
+fi
+command -v certbot >/dev/null || packages+=(certbot)
+if (( ${#packages[@]} )); then
+    command -v apt-get >/dev/null || fail "请先安装 ${packages[*]}，再配置 HTTPS。"
+    echo "将通过 APT 安装 ${packages[*]}。"
+fi
 listeners=$(ss -Hltnp 'sport = :80 or sport = :443')
 if [[ -n $listeners ]] && grep -qv '"nginx"' <<< "$listeners"; then
     fail '80 或 443 已由其他程序监听，请在原代理中合并 --preview 配置。'
 fi
 echo '域名的 A 和已设置的 AAAA 记录应指向本机，云安全组和防火墙应允许 TCP 80、443。'
-read -r -p "安装 Nginx、Certbot 并为 $domain 申请证书？[y/N] " reply
+read -r -p "为 $domain 配置 Nginx 并申请证书？[y/N] " reply
 case ${reply,,} in y|yes) ;; *) echo '已取消。'; exit ;; esac
-apt-get update
-apt-get install -y --no-remove nginx certbot
-check_site
+if (( ${#packages[@]} )); then
+    apt-get update
+    apt-get install -y --no-remove "${packages[@]}"
+    check_site
+fi
 systemctl enable --now nginx
 mkdir -p "$webroot"
 (set -C; printf '%s\n' "$http" > "$site")
@@ -83,9 +95,17 @@ trap rollback_site EXIT
 reload_site
 certbot certonly --webroot -w "$webroot" -d "$domain" --cert-name "traaauth-$domain" \
     --deploy-hook 'systemctl reload nginx' --keep-until-expiring
-systemctl enable --now certbot.timer
 printf '%s\n%s\n' "$http" "$public" > "$site"
 reload_site
 trap - EXIT
-echo "已启用 https://$domain 和证书续期。请从外部验证终端登录、自动续验和退出重登。"
+echo "已启用 https://$domain。请从外部验证终端登录、自动续验和退出重登。"
+renewal='请核对本机的 Certbot 自动续期任务。'
+for timer in certbot.timer certbot-renew.timer; do
+    if systemctl cat "$timer" >/dev/null 2>&1; then
+        systemctl enable --now "$timer"
+        renewal="已启用证书续期任务 $timer。"
+        break
+    fi
+done
+echo "$renewal"
 echo '管理端继续使用原来的私有连接。'
