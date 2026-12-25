@@ -7027,7 +7027,6 @@ dependencies = [
  "hyper-util",
  "jiff 1.1.1",
  "mlua",
- "notify",
  "rustls",
  "rustls-native-certs",
  "serde",

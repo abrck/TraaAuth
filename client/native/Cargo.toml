@@ -39,9 +39,6 @@ walkdir = "3.1.1"
 [target.'cfg(windows)'.build-dependencies]
 embed-resource = "3"
 
-[target.'cfg(target_os = "macos")'.dependencies]
-notify = { version = "9.0.1", default-features = false, features = ["macos_kqueue"] }
-
 # 依赖图较大，MSVC 链接器会因 PDB 超限报 LNK1318；开发构建只保留行号。
 [profile.dev]
 debug = 1

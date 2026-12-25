@@ -138,35 +138,20 @@ static int crypto_cases(void) {
         traa_detail_text_field(envelope, "body"), &bodylen);
     CHECK(enc && body);
     static const unsigned char info[]= "TraaAuth/3 login";
-#if OPENSSL_VERSION_NUMBER < 0x40000000L
-    /* OpenSSL 3.x：接收方私钥在创建 ctx 时传入。 */
-    OSSL_HPKE_CTX* rcv= OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, suite,
-                                          OSSL_HPKE_ROLE_RECEIVER, NULL, recv);
-    CHECK(rcv &&
-          OSSL_HPKE_decap(rcv, enc, enclen, info, sizeof(info) - 1) == 1);
-    OSSL_HPKE_CTX* rcv2= OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, suite,
-                                           OSSL_HPKE_ROLE_RECEIVER, NULL, recv);
-#else
-    /* OpenSSL 4.x：接收方私钥在 decap 时传入。 */
     OSSL_HPKE_CTX* rcv= OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, suite,
                                           OSSL_HPKE_ROLE_RECEIVER, NULL, NULL);
     CHECK(rcv &&
           OSSL_HPKE_decap(rcv, enc, enclen, recv, info, sizeof(info) - 1) == 1);
     OSSL_HPKE_CTX* rcv2= OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, suite,
                                            OSSL_HPKE_ROLE_RECEIVER, NULL, NULL);
-#endif
     unsigned char* opened= (unsigned char*)malloc(bodylen ? bodylen : 1);
     size_t openlen= bodylen;
     CHECK(opened && rcv2 &&
           OSSL_HPKE_open(rcv, opened, &openlen, NULL, 0, body, bodylen) == 1 &&
           openlen == strlen(login) && !memcmp(opened, login, openlen));
     /* 篡改密文后解封失败。 */
-#if OPENSSL_VERSION_NUMBER < 0x40000000L
-    CHECK(OSSL_HPKE_decap(rcv2, enc, enclen, info, sizeof(info) - 1) == 1);
-#else
     CHECK(OSSL_HPKE_decap(rcv2, enc, enclen, recv, info, sizeof(info) - 1) ==
           1);
-#endif
     openlen= bodylen;
     body[0]^= 1;
     CHECK(OSSL_HPKE_open(rcv2, opened, &openlen, NULL, 0, body, bodylen) != 1);

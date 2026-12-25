@@ -125,7 +125,7 @@ jobs:
           sudo apt-get install -y \
             libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
             libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-cursor-dev \
-            libwayland-dev libxi-dev libxcursor-dev libglib2.0-dev
+            libwayland-dev libxi-dev libxcursor-dev libglib2.0-dev libfontconfig-dev
       - name: Rust 格式
         if: runner.os == 'Linux'
         run: make fmt
@@ -153,10 +153,12 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
-          token: ${{ secrets.GITHUB_TOKEN }}
-          working-directory: client/native
+          toolchain: "1.100"
+      - run: cargo install cargo-audit --version 0.23.0 --locked
+      - run: cargo audit
+        working-directory: client/native
 
   deny:
     name: 依赖策略与未使用依赖

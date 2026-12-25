@@ -996,7 +996,10 @@ mod tests {
         assert!(valid_page(&data, &json!({})));
         for name in ["start_day", "end_day", "offset"] {
             let mut incomplete = data.clone();
-            incomplete.as_object_mut().unwrap().remove(name);
+            incomplete
+                .as_object_mut()
+                .expect("概览响应对象")
+                .remove(name);
             assert!(!valid_page(&incomplete, &json!({})));
         }
     }
