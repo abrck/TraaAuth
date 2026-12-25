@@ -21,7 +21,7 @@ check_docker() {
 }
 
 preflight() {
-    local path listeners tool
+    local path listeners tool port
     if [[ ! -d /run/systemd/system ]] || ! command -v systemctl >/dev/null; then
         fail '自动安装需要运行中的 systemd。可在源码根目录用 sh server/start.sh 手动部署。'
     fi
@@ -34,9 +34,15 @@ preflight() {
     if getent passwd traaauth >/dev/null || getent group traaauth >/dev/null; then
         fail '已有 traaauth 账户或用户组，已保留原部署。'
     fi
-    listeners=$(ss -Hltn 'sport = :8080 or sport = :8081') ||
+    for port in "$manage_port" "$public_port"; do
+        if [[ ! $port =~ ^[1-9][0-9]{0,4}$ ]] || (( port > 65535 )); then
+            fail '管理端口和授权端口须为 1 到 65535 的整数。'
+        fi
+    done
+    [[ $manage_port != "$public_port" ]] || fail '管理端口和授权端口不能相同。'
+    listeners=$(ss -Hltn "sport = :$manage_port or sport = :$public_port") ||
         fail '无法检查端口，请确认 ss 命令可用。'
-    [[ -z $listeners ]] || fail '8080 或 8081 端口已被占用，请先核对原服务。'
+    [[ -z $listeners ]] || fail "端口 $manage_port 或 $public_port 已被占用，请用 TRAAUTH_PORT 和 TRAAUTH_PUBLIC_PORT 指定空闲端口。"
     if command -v docker >/dev/null; then
         check_docker
     elif command -v apt-get >/dev/null; then
@@ -84,7 +90,11 @@ install_service() {
     install -d -m 0700 -o "$uid" -g "$gid" "$server/data" "$server/resources"
     token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
     [[ $token =~ ^[a-f0-9]{64}$ ]] || fail '管理令牌生成失败。'
-    (umask 077; printf 'TRAAUTH_USER=%s:%s\nTRAAUTH_TOKEN=%s\n' "$uid" "$gid" "$token" > "$source/service.env")
+    (
+        umask 077
+        printf 'TRAAUTH_USER=%s:%s\nTRAAUTH_TOKEN=%s\nTRAAUTH_PORT=%s\nTRAAUTH_PUBLIC_PORT=%s\n' \
+            "$uid" "$gid" "$token" "$manage_port" "$public_port" > "$source/service.env"
+    )
     chmod 0700 "$source"
     mv -T -- "$source" "$home"
     install -D -m 0755 "$home/server/deploy/traaauth" "$control"
@@ -97,12 +107,13 @@ install_service() {
     echo '服务已就绪。'
     printf '管理令牌（请妥善保存）  %s\n' "$token" > /dev/tty
     echo '保存令牌后即可退出 SSH。管理时在电脑上运行并保持连接。'
-    echo 'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 用户名@服务器地址'
+    echo "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:$manage_port 用户名@服务器地址"
     echo '在桌面端点「新建软件」，填写 127.0.0.1:18080 和管理令牌。'
 }
 
 main() {
     local home=/opt/traaauth unit=/etc/systemd/system/traaauth.service control=/usr/local/bin/traaauth
+    local manage_port=${TRAAUTH_PORT:-8080} public_port=${TRAAUTH_PUBLIC_PORT:-8081}
     local packages=() answer
     (( $# <= 1 )) || fail '用法：bash install.sh [--check]'
     case ${1:-} in
@@ -116,14 +127,16 @@ main() {
     if (( EUID != 0 )); then
         command -v sudo >/dev/null || fail '需要 root 或 sudo 权限。'
         if [[ -n ${BASH_EXECUTION_STRING:-} ]]; then
-            exec sudo -- /bin/bash -c "$BASH_EXECUTION_STRING" install.sh "$@"
+            set -- -c "$BASH_EXECUTION_STRING" install.sh "$@"
+        else
+            set -- "$0" "$@"
         fi
-        exec sudo -- /bin/bash "$0" "$@"
+        exec sudo --preserve-env=TRAAUTH_PORT,TRAAUTH_PUBLIC_PORT -- /bin/bash "$@"
     fi
     umask 022
     preflight
     echo "将安装至 $home，创建 traaauth 服务账户，并启用 Docker 和 TraaAuth 开机启动。"
-    echo '8080 和 8081 只绑定本机，不修改 SSH 和防火墙。'
+    echo "管理端口 $manage_port 和授权端口 $public_port 只绑定本机，不修改 SSH 和防火墙。"
     if (( ${#packages[@]} )); then echo "将通过 APT 安装 ${packages[*]}。"; fi
     if [[ ${1:-} == --check ]]; then return; fi
     if ! read -r -p '确认安装？[y/N] ' answer </dev/tty; then fail '请在交互终端中确认。'; fi

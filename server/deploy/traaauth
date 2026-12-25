@@ -29,7 +29,11 @@ resume_service() {
 }
 case ${1:-} in
     -h|--help|help) usage; exit ;;
-    https) shift; exec bash "$deploy/https.sh" "$@" ;;
+    https)
+        shift
+        TRAAUTH_PUBLIC_PORT=$(sed -n 's/^TRAAUTH_PUBLIC_PORT=//p' "$home/service.env")
+        export TRAAUTH_PUBLIC_PORT
+        exec bash "$deploy/https.sh" "$@" ;;
     restore)
         [ "$#" -eq 3 ] || { echo '用法：sudo traaauth restore 可信备份文件 不存在的新目录' >&2; exit 2; }
         exec sh "$deploy/backup.sh" "$@" ;;
@@ -42,7 +46,8 @@ case ${1:-status} in
             echo '服务未运行或尚未就绪。请运行 sudo traaauth logs 查看原因。' >&2
             exit 1
         fi
-        echo '本机服务已就绪，未检查公网授权。在管理电脑运行 bash TraaAuth.sh 用户名@服务器地址。'
+        address=$(docker port traaauth 8080/tcp)
+        echo "本机服务已就绪，未检查公网授权。在管理电脑运行 TRAAUTH_PORT=${address##*:} bash TraaAuth.sh 用户名@服务器地址。"
         echo '默认转发地址 127.0.0.1:18080。查看令牌请运行 sudo traaauth token。'
         if [ "$#" -eq 0 ]; then usage; fi
         ;;

@@ -12,7 +12,7 @@
 
 使用 root 或有 sudo 权限的账户登录 Linux 服务器。自动安装通过 systemd 管理服务。没有 systemd 时，按[从源码启动](#从源码启动)部署。
 
-- 确认 8080 和 8081 端口空闲，建议为 `/opt` 预留至少 2 GiB。已有 TraaAuth 实例请按[升级流程](../server/README.md#升级前检查数据和客户端)处理。
+- 默认使用管理端口 8080 和授权端口 8081，可[指定其他端口](../server/README.md#自动安装)。建议为 `/opt` 预留至少 2 GiB。已有 TraaAuth 实例请按[升级流程](../server/README.md#升级前检查数据和客户端)处理。
 - 发布版安装需要 Git 和 Docker Engine 28+。安装器可通过 APT 补装缺少的包。没有 APT 时，请先安装这两项并启动 Docker。
 - 构建需要访问 GitHub、Docker Hub、容器内的系统软件源和 Tarantool 软件源。基础镜像提供 amd64 和 arm64 版本。
 
@@ -30,7 +30,7 @@ curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.s
 
 ## 连接并创建软件
 
-在管理电脑上打开 Bash。若已按安装器提示转发管理端口，先按 Ctrl+C 结束旧转发。下面的命令同时转发管理和授权端口。将 `user@server.example.com` 换成你的 SSH 地址，核对主机指纹后保持终端打开。
+在管理电脑上打开 Bash。若已按安装器提示转发管理端口，先按 Ctrl+C 结束旧转发。将 `user@server.example.com` 换成你的 SSH 地址。若改过服务器端口，请替换两条 `-L` 末尾的管理端口 `8080` 和授权端口 `8081`。核对主机指纹后保持终端打开。
 
 ```bash
 ssh -N -o ExitOnForwardFailure=yes \

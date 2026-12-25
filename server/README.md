@@ -9,7 +9,7 @@ TraaAuth 在 Linux 上运行，负责各款软件的授权校验、设备绑定�
 | 软件授权 | `127.0.0.1:8081` | `GET /api/realtime`，升级为 `traaauth/3` |
 | 桌面管理 | `127.0.0.1:8080` | `POST /api/manage`，需要管理令牌 |
 
-管理端通过 SSH 访问 8080。对外提供服务时，仅将[授权域名](#公网授权)反向代理到 8081。管理端退出不影响用户登录和续验。
+管理端通过 SSH 访问管理端口。对外提供服务时，仅将[授权域名](#公网授权)反向代理到授权端口。管理端退出不影响用户登录和续验。
 
 ## 自动安装
 
@@ -19,6 +19,14 @@ TraaAuth 在 Linux 上运行，负责各款软件的授权校验、设备绑定�
 bash server/install.sh --check
 bash server/install.sh
 ```
+
+若默认端口已被占用，可在安装时指定两个不同的空闲端口。安装器将它们写入 `/opt/traaauth/service.env`。
+
+```bash
+TRAAUTH_PORT=19080 TRAAUTH_PUBLIC_PORT=19081 bash server/install.sh
+```
+
+发布版将上面的 `server/install.sh` 换成 `install.sh`。运行 `sudo traaauth status` 可查看对应的 SSH 转发命令。
 
 看到「服务已就绪」后保存管理令牌，按[接入指南](../docs/QUICK-START.md#连接并创建软件)创建软件并验证授权。
 
@@ -79,7 +87,7 @@ sudo certbot renew --cert-name traaauth-api.example.com --dry-run
 
 ### 反向代理
 
-[参考配置](deploy/nginx.conf)放在 Nginx 的 `http` 块中。按需选取站点，替换域名和证书。保留原配置，`sudo nginx -t` 通过后再运行 `sudo systemctl reload nginx`。切换失败时恢复原站点和域名。
+[参考配置](deploy/nginx.conf)放在 Nginx 的 `http` 块中。按需选取站点，替换域名和证书，并核对上游端口。保留原配置，`sudo nginx -t` 通过后再运行 `sudo systemctl reload nginx`。切换失败时恢复原站点和域名。
 
 - **授权站点**　只公开 `GET /api/realtime`。向上游转发 HTTP/1.1、`Connection: Upgrade` 和 `Upgrade: traaauth/3`。升级成功返回 `101`，之后双向转发二进制帧。每个终端占用客户端和上游各一条连接。
 - **管理站点**　只供可信管理网络使用。通过 HTTPS 转发 `POST /api/manage`，保留 `Authorization` 和 `X-Traaauth-Software`。管理端口不得直接暴露到公网。

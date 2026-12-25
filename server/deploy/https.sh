@@ -20,6 +20,10 @@ done
 [[ ${#domain} -le 253 && $domain =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] ||
     fail '请填写授权域名，如 api.example.com，不含协议、端口和路径。'
 directory=/etc/letsencrypt/live/traaauth-$domain
+public_port=${TRAAUTH_PUBLIC_PORT:-8081}
+if [[ ! $public_port =~ ^[1-9][0-9]{0,4}$ ]] || (( public_port > 65535 )); then
+    fail 'TRAAUTH_PUBLIC_PORT 须为 1 到 65535 的整数。'
+fi
 http=$(cat <<EOF
 server {
     listen 80;
@@ -32,6 +36,7 @@ EOF
 )
 public=$(sed -n '/^upstream traaauth_public {/,$p' "$template" |
     sed -e "s/api\.example\.test/$domain/g" \
+        -e "s/127\.0\.0\.1:8081;/127.0.0.1:$public_port;/" \
         -e "s|/etc/nginx/traaauth/fullchain.pem|$directory/fullchain.pem|g" \
         -e "s|/etc/nginx/traaauth/private.key|$directory/privkey.pem|g" \
         -e '/listen 443 ssl;/a\    listen [::]:443 ssl;')

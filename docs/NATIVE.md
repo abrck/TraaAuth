@@ -14,6 +14,8 @@
 bash TraaAuth.sh user@server.example.com
 ```
 
+若服务器的管理端口改为 `19080`，运行 `TRAAUTH_PORT=19080 bash TraaAuth.sh user@server.example.com`。本机转发端口仍为 `18080`。
+
 在「快速开始」点「连接服务器」。首次创建软件也可直接点「新建软件」。核对下表中的管理地址，输入管理令牌并按 Enter。改地址会清空令牌，地址栏按 Enter 可转到令牌框。
 
 | 连接方式 | 桌面端填写 |
