@@ -1,10 +1,8 @@
-<h1 align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="client/native/assets/traaauth-dark.svg">
-    <img src="client/native/assets/traaauth.svg" width="64" alt="">
-  </picture><br>
-  TraaAuth
-</h1>
+<p align="center">
+  <img src="client/native/assets/traaauth.svg" width="96" height="96" alt="TraaAuth Logo">
+</p>
+
+<h1 align="center">TraaAuth</h1>
 
 <p align="center"><strong>开源、自托管的在线软件授权服务端</strong></p>
 
