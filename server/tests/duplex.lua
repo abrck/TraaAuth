@@ -1,142 +1,265 @@
--- 在隔离的服务端实例运行，公开请求均经实际加密 HTTP 通道。
-local apps = require('apps')
-local http = require('http.client')
-local json = require('json')
-local fiber = require('fiber')
-local clock = require('clock')
-local digest = require('digest')
-local app = assert(apps.handle{op='create', name='Duplex', settings={
-    description='', free_mode=false, verify_interval=1, session_timeout=5,
-}})
-local other = assert(apps.handle{op='create', name='Other'})
+local apps = require("apps")
+local rt = require("tests.realtime")
+local json = require("json")
+local fiber = require("fiber")
+local digest = require("digest")
+local app = assert(apps.handle({
+    op = "create",
+    name = "Duplex",
+    settings = {
+        description = "",
+        free_mode = false,
+        verify_interval = 1,
+        session_timeout = 5,
+    },
+}))
+local other = assert(apps.handle({ op = "create", name = "Other" }))
 local function invoke(action, input, expected, target)
     target = target or app
-    local result, code, reason = apps.handle({op='invoke', id=target.id, revision=target.revision,
-        action=action, input=input or {}}, target.id)
+    local result, code, reason = apps.handle({
+        op = "invoke",
+        id = target.id,
+        revision = target.revision,
+        action = action,
+        input = input or {},
+    }, target.id)
     assert((code or 200) == (expected or 200), reason or action)
     return result
 end
-local endpoint = 'http://127.0.0.1:' .. (os.getenv('TRAAUTH_PUBLIC_PORT') or '8081')
-local exchange = require('sdk.transport').client(require('core.channel').pin, function(path, data, timeout)
-    local response = http.post(endpoint .. path, next(data) and json.encode(data) or '{}', {
-        timeout=timeout, headers={['Content-Type']='application/json'},
-    })
-    return response.status, json.decode(response.body)
-end)
-local function public(action, input, expected)
-    local status, reply = exchange(app.id, action, input)
-    assert(status == (expected or 200), action .. ' ' .. tostring(status))
-    return reply.data
-end
-local card = invoke('issue', {max_devices=2})
+local pin = require("core.channel").pin
+local public = rt.request
+local card = invoke("issue", { max_devices = 2, max_sessions = 2 })
 local function login(device)
-    return public('login', {key=card.key, device=device}).session
+    return rt.login(app.id, pin, { key = card.key, device = device })
 end
 local function current(device)
-    for _, row in ipairs(invoke('activity', {mode='sessions'}).items) do
-        if row.device == digest.sha256_hex(device) and row.online then return row end
+    for _, row in ipairs(invoke("activity", { mode = "sessions" }).items) do
+        if row.device == digest.sha256_hex(device) and row.online then
+            return row
+        end
     end
 end
-local a, b = login('A'), login('B')
-local first, second = current('A'), current('B')
+local a, b = login("A"), login("B")
+local first, second = current("A"), current("B")
 assert(first.id ~= second.id)
-public('heartbeat', {session=a}, 404)
-local call = {session_id=first.id, method='app_version', params={channel='stable'}}
-invoke('client_call', call, 409, other)
-local job = invoke('client_call', call)
-invoke('client_call', call, 409)
-assert(invoke('client_result', job, 200, other).status == 'expired')
-local msg = public('poll', {session=a})
-assert(msg.type == 'call' and msg.id == job.id and msg.params.channel == 'stable')
-public('reply', {session=b, id=job.id, result={version='B'}}, 409)
-assert(invoke('client_result', job).status == 'pending')
-local answer = {session=a, id=job.id, result={version='A'}}
-assert(public('reply', answer).accepted)
-public('reply', answer, 409)
-assert(invoke('client_result', job).result.version == 'A')
-assert(current('A').deadline == first.deadline)
-print('Two devices and two apps: targeted delivery, one outstanding call, unique receipt, unchanged deadline OK')
-local challenge = public('poll', {session=a})
-assert(challenge.type == 'verify')
-assert(public('poll', {session=a}).challenge == challenge.challenge)
-local waiting = current('A')
+public(a, "heartbeat", {}, 404)
+public(a, "login", {}, 400)
+public(a, "confirm", { session = false }, 400)
+local call = { session_id = first.id, method = "app_version", params = { channel = "stable" } }
+invoke("client_call", call, 409, other)
+local job = invoke("client_call", call)
+local next_job = invoke("client_call", call)
+assert(invoke("client_result", job, 200, other).status == "expired")
+local messages = rt.items(a, 2)
+assert(
+    messages[1].type == "call"
+        and messages[1].id == job.id
+        and messages[1].params.channel == "stable"
+)
+assert(messages[2].type == "call" and messages[2].id == next_job.id)
+assert(public(a, "reply", { items = { { id = next_job.id, error = "test" } } }).accepted)
+assert(invoke("client_result", next_job).error == "test")
+public(b, "reply", { items = { { id = job.id, result = { version = "B" } } } }, 409)
+assert(invoke("client_result", job).status == "pending")
+local answer = { items = { { id = job.id, result = { version = "A" } } } }
+assert(public(a, "reply", answer).accepted)
+public(a, "reply", answer, 409)
+assert(invoke("client_result", job).result.version == "A")
+assert(current("A").deadline == first.deadline)
+print("Two devices and two apps: ordered delivery, independent replies, unchanged deadline OK")
+local challenge = rt.event(a)
+assert(challenge.type == "verify")
+local waiting = current("A")
 assert(waiting.deadline == first.deadline and not waiting.challenge)
-public('confirm', {session=a, challenge='invalid'}, 409)
-public('confirm', {session=b, challenge=challenge.challenge}, 409)
-local confirm = {session=a, challenge=challenge.challenge}
-assert(public('confirm', confirm).valid_for == 5)
-public('confirm', confirm, 409)
-assert(current('A').deadline > first.deadline)
+public(a, "confirm", { challenge = "invalid" }, 409)
+public(b, "confirm", { challenge = challenge.challenge }, 409)
+local confirm = { challenge = challenge.challenge }
+assert(public(a, "confirm", confirm).valid_for == 5)
+public(a, "confirm", confirm, 409)
+assert(current("A").deadline > first.deadline)
 call.params = {}
-local pending = invoke('client_call', call)
-local empty = public('poll', {session=a})
-assert(empty.type == 'call' and json.encode(empty.params) == '{}')
-assert(public('logout', {session=a}).logged_out)
-assert(invoke('client_result', pending).status == 'expired')
-local fresh = login('A')
-invoke('client_call', call, 409)
-public('reply', {session=fresh, id=pending.id, result={}}, 409)
-local wait = fiber.channel(1)
-fiber.create(function()
-    local status = exchange(app.id, 'poll', {session=fresh})
-    wait:put(status)
-end)
-fiber.sleep(0.05)
-assert(invoke('disconnect', {id=current('A').id}).closed)
-assert(wait:get(0.6) == 401)
-print('One-use confirmation, previous login invalidated, pending call cleared, sleeping poll woken OK')
-local abandoned = public('poll', {session=b})
-assert(abandoned.type == 'verify')
-fiber.sleep(math.max(0, second.deadline - clock.time()) + 0.05)
-public('confirm', {session=b, challenge=abandoned.challenge}, 401)
-assert(not current('B'))
-print('No confirmation: expired on the original server deadline OK')
+local pending = invoke("client_call", call)
+local empty = rt.items(a, 1)[1]
+assert(empty.type == "call" and json.encode(empty.params) == "{}")
+assert(public(a, "logout").logged_out)
+rt.closed(a)
+assert(invoke("client_result", pending).status == "expired")
+local fresh = login("A")
+invoke("client_call", call, 409)
+public(fresh, "reply", { items = { { id = pending.id, result = {} } } }, 409)
+assert(invoke("disconnect", { id = current("A").id }).closed)
+rt.closed(fresh, 0.6)
+print(
+    "One-use confirmation, previous login invalidated, pending call cleared, disconnect observed OK"
+)
+local abandoned = rt.event(b)
+assert(abandoned.type == "verify")
+rt.closed(b, 5)
+assert(not current("B"))
+print("No confirmation: expired on the original server deadline OK")
 
--- 挑战发出后到达的调用，和确认后唤醒的调用都不能等到下个确认周期。
-local token = login('A')
-local target = current('A').id
-local verify = public('poll', {session=token})
-local request = {session_id=target, method='app_version', params={}}
-local queued = invoke('client_call', request)
-assert(public('confirm', {session=token, challenge=verify.challenge}).valid_for == 5)
-local message = public('poll', {session=token})
-assert(message.type == 'call' and message.id == queued.id)
-assert(public('reply', {session=token, id=message.id, result={}}).accepted)
-verify = public('poll', {session=token})
-assert(public('confirm', {session=token, challenge=verify.challenge}).valid_for == 5)
-local received = fiber.channel(1)
-fiber.create(function() received:put(public('poll', {session=token})) end)
-fiber.sleep(0.05)
-local pushed = invoke('client_call', request)
-message = assert(received:get(0.6))
-assert(message.type == 'call' and message.id == pushed.id)
-assert(public('logout', {session=token}).logged_out)
-print('Queued and newly pushed callbacks after confirmation OK')
+-- 挑战未确认时继续推送，确认后也无需等到下个确认周期。
+local active = login("A")
+local verify = rt.event(active)
+assert(verify.type == "verify")
+local request = { session_id = current("A").id, method = "app_version", params = {} }
+local queued = invoke("client_call", request)
+local message = rt.items(active, 1)[1]
+assert(message.type == "call" and message.id == queued.id)
+assert(public(active, "reply", { items = { { id = message.id, result = {} } } }).accepted)
+assert(public(active, "confirm", { challenge = verify.challenge }).valid_for == 5)
+local pushed = invoke("client_call", request)
+local received = rt.event(active, 0.6)
+assert(received.type == "batch" and received.items[1].id == pushed.id)
+assert(public(active, "logout").logged_out)
+rt.closed(active)
+print("Callbacks before and after confirmation OK")
+
+do
+    local link = login("A")
+    request.session_id = current("A").id
+    -- 单条调用超过 16 KiB 上限直接拒绝，不占用队列名额。
+    invoke("client_call", {
+        session_id = request.session_id,
+        method = "refresh",
+        params = { blob = string.rep("x", 16384) },
+    }, 413)
+    local first_job = invoke("client_call", request)
+    assert(invoke("client_send", request).accepted)
+    local last_job = invoke("client_call", request)
+    local items = rt.items(link, 3)
+    assert(items[1].id == first_job.id and items[3].id == last_job.id)
+    assert(items[2].type == "notify" and not items[2].id)
+    assert(json.encode(items[2].params) == "{}")
+    local replies =
+        { { id = last_job.id, result = { version = 2 } }, { id = first_job.id, error = "failed" } }
+    public(link, "reply", { items = {} }, 400)
+    public(link, "reply", { items = { replies[1], { error = "no id" } } }, 400)
+    public(link, "reply", { items = { replies[1], replies[1] } }, 409)
+    public(link, "reply", { items = { replies[2], { id = job.id, error = "stale" } } }, 409)
+    assert(invoke("client_result", first_job).status == "pending")
+    assert(invoke("client_result", last_job).status == "pending")
+    assert(public(link, "reply", { items = replies }).accepted)
+    public(link, "reply", { items = replies }, 409)
+    assert(invoke("client_result", first_job).error == "failed")
+    assert(invoke("client_result", last_job).result.version == 2)
+    assert(invoke("client_result", job).result.version == "A")
+    local jobs = {}
+    for i = 1, 16 do
+        jobs[i] = invoke("client_call", request)
+    end
+    invoke("client_call", request, 409)
+    invoke("client_send", request, 409)
+    for i, item in ipairs(rt.items(link, 16)) do
+        assert(item.id == jobs[i].id)
+    end
+    assert(
+        public(link, "reply", { items = { { id = jobs[7].id, result = { ok = true } } } }).accepted
+    )
+    assert(invoke("client_send", request).accepted)
+    assert(rt.items(link, 1)[1].type == "notify")
+    assert(public(link, "logout").logged_out)
+    rt.closed(link)
+    for i, item in ipairs(jobs) do
+        local result = invoke("client_result", item)
+        if i == 7 then
+            assert(result.result.ok)
+        else
+            assert(result.status == "expired")
+        end
+    end
+    print("Atomic batch replies, notify, 16 slots, partial completion and logout cleanup OK")
+end
 
 -- 同卡的并发登录只能产生一个名额，失败的事务不能重复写审查记录。
-local single = invoke('issue', {days=1, max_devices=1})
+local single = invoke("issue", { days = 1, max_devices = 1 })
 local done = fiber.channel(16)
-for i = 1, 16 do
+for _ = 1, 16 do
     fiber.create(function()
-        local status, reply = exchange(app.id, 'login', {key=single.key, device='one'})
-        done:put({status=status, reply=reply})
+        local link, reply = rt.connect(app.id, pin, { key = single.key, device = "one" })
+        done:put({ status = reply.status, link = link })
     end)
 end
 local winner
-for i = 1, 16 do
+for _ = 1, 16 do
     local result = assert(done:get(5))
     if result.status == 200 then
         assert(not winner)
-        winner = result.reply.data.session
+        winner = result.link
     else
         assert(result.status == 409)
     end
 end
 assert(winner)
 local logins = 0
-for _, item in ipairs(invoke('activity', {mode='audit'}).items) do
-    if item.key == single.key and item.action == '登录' then logins = logins + 1 end
+for _, item in ipairs(invoke("activity", { mode = "audit" }).items) do
+    if item.key == single.key and item.action == "登录" then
+        logins = logins + 1
+    end
 end
 assert(logins == 1)
-assert(public('logout', {session=winner}).logged_out)
-print('Concurrent single-card login: one session, one audit record, 15 expected conflicts OK')
+assert(public(winner, "logout").logged_out)
+rt.closed(winner)
+print("Concurrent single-card login: one session, one audit record, 15 expected conflicts OK")
+
+-- 在软件自己的 Lua 业务里按卡密查会话，验证可选通知失败不会撤销业务写入。
+app = other
+local main = "/resources/" .. app.id .. "/backend/main.lua"
+local source = assert(apps.handle({ op = "read_resource", path = main }, app.id)).text
+local extra = [[
+    manage.targets = function(ctx)
+        local rows, after = sessions.for_license(ctx, ctx.input.id, ctx.input.after)
+        return {items=rows, after=after}
+    end
+    manage.update = function(ctx)
+        ctx.data.set('revision', {value=ctx.input.value})
+        local call = calls[ctx.input.action]
+        local result, reason = call(ctx, ctx.input.id, 'refresh', {})
+        return {result=result, reason=reason}
+    end
+    manage.read = function(ctx) return ctx.data.get('revision') end
+]]
+local updated, changes = source:gsub("    manage.activity = activity.list\n", "%0" .. extra)
+assert(changes == 1)
+app = assert(
+    apps.handle({ op = "save_source", path = main, expected = source, source = updated }, app.id).app
+)
+local shared = invoke("issue", { max_devices = 21, max_sessions = 21 })
+local sessions_by_device = {}
+for i = 1, 21 do
+    local device = "device-" .. i
+    sessions_by_device[digest.sha256_hex(device)] =
+        rt.login(app.id, pin, { key = shared.key, device = device })
+end
+local page = invoke("targets", { id = shared.id })
+assert(#page.items == 20 and page.after)
+local last = invoke("targets", { id = shared.id, after = page.after })
+assert(#last.items == 1 and not last.after)
+local row = last.items[1]
+for _, item in ipairs(page.items) do
+    assert(
+        item.id ~= row.id and sessions_by_device[item.device] and not item.slot and not item.digest
+    )
+end
+invoke("targets", { id = shared.id, after = "invalid" }, 400)
+public(sessions_by_device[row.device], "targets", { id = shared.id }, 404)
+local function update(action, value, status)
+    return invoke("update", { id = row.id, action = action, value = value }, status)
+end
+local data = { session_id = row.id, method = "refresh", params = {} }
+assert(update("try_request", 1).result)
+for _ = 2, 16 do
+    assert(invoke("client_call", data).id)
+end
+assert(update("try_request", 2).reason == "busy" and invoke("read").value == 2)
+assert(update("send", 3).reason == "busy" and invoke("read").value == 3)
+update("request", 4, 409)
+assert(invoke("read").value == 3)
+assert(invoke("disconnect", { id = row.id }).closed)
+assert(update("send", 5).reason == "offline" and invoke("read").value == 5)
+assert(update("try_request", 6).reason == "offline" and invoke("read").value == 6)
+assert(not invoke("targets", { id = shared.id }).after)
+for _, link in pairs(sessions_by_device) do
+    link.socket:close()
+end
+print("Account paging, private action, optional vs required calls, offline and full queue OK")

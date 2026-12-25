@@ -1,0 +1,4 @@
+disallowed-methods = [
+    { path = "std::thread::sleep", reason = "请使用异步定时器，避免阻塞执行器线程" },
+    { path = "serde_json::from_reader", reason = "先读入字节再使用 from_slice/from_str" },
+]

@@ -1,131 +1,350 @@
--- post(path, body, timeout) 在当前 fiber 内返回 HTTP 状态码和解码后的 JSON。
-local fiber = require('fiber')
-local clock = require('clock')
+local fiber = require("fiber")
+local clock = require("clock")
+local transport = require("sdk.transport")
+local json = require("json")
+local realtime = require("sdk.realtime")
 local sdk = {}
-local internal = {login=true, logout=true, unbind=true, poll=true, confirm=true, reply=true}
+local internal = { login = true, logout = true, unbind = true, confirm = true, reply = true }
+local object = { __serialize = "map" }
+local max_input = 16 * 1024
+
 local function valid_name(name)
-    return type(name) == 'string' and #name <= 64 and name:match('^[%a_][%w_]*$')
+    return type(name) == "string" and #name <= 64 and name:match("^[%a_][%w_]*$")
 end
 
-function sdk.new(app_id, post, options)
-    assert(type(app_id) == 'string' and app_id:match('^[%x%-]+$'), '软件 ID 无效')
-    assert(type(post) == 'function', '请提供网络请求函数')
-    local exchange = require('sdk.transport').client(assert(options.public_key, '请预置服务端签名公钥'), post)
-    local client, handlers = {}, {}
-    local session, deadline, worker
+-- 回调结果须为具名字段的表（顶层键均为字符串），空表可接受。
+local function valid_object(value)
+    if type(value) ~= "table" then
+        return false
+    end
+    for name in pairs(value) do
+        if type(name) ~= "string" then
+            return false
+        end
+    end
+    return true
+end
 
-    local function stop(reason)
-        if not session then return nil, reason end
-        local running = worker
-        session, worker = nil, nil
-        if running and running ~= fiber.self() and running:status() ~= 'dead' then running:cancel() end
-        if options.on_stop then options.on_stop(reason) end
-        return nil, reason
+local function lease(link, data, start)
+    local ttl = data and data.valid_for
+    if type(ttl) ~= "number" or not (ttl > 0 and ttl <= 86400) then
+        return false
+    end
+    link.deadline = start + ttl
+    return link.deadline > clock.monotonic()
+end
+
+local function response(message)
+    if type(message.status) ~= "number" then
+        return nil, "验证响应无效"
+    end
+    if message.status ~= 200 then
+        local reason = type(message.error) == "string" and message.error or "验证失败"
+        return nil, reason, message.status
+    end
+    if type(message.data) ~= "table" then
+        return nil, "验证响应无效"
+    end
+    return message.data
+end
+
+function sdk.new(app_id, options)
+    assert(
+        type(app_id) == "string" and #app_id == 36 and app_id:match("^[%x%-]+$"),
+        "软件 ID 无效"
+    )
+    assert(
+        type(options.host) == "string" and options.host:match("^[%w_.:%-]+$"),
+        "服务器地址无效"
+    )
+    assert(
+        type(options.port) == "number"
+            and options.port % 1 == 0
+            and options.port >= 1
+            and options.port <= 65535,
+        "端口无效"
+    )
+    assert(pcall(transport.decode, options.public_key, 32), "请预置服务端签名公钥")
+    local client, handlers = {}, {}
+    local current, connecting
+
+    local function stop(link, reason)
+        if current ~= link then
+            return
+        end
+        current = nil
+        -- listen 阻塞在 socket 读取上，close 不会唤醒它；取消该 fiber 使其退出并释放旧连接。
+        if link.listen and link.listen:id() ~= fiber.id() then
+            pcall(link.listen.cancel, link.listen)
+        end
+        pcall(link.socket.close, link.socket)
+        link.events:close()
+        for _, pending in pairs(link.pending) do
+            pending.channel:close()
+        end
+        if options.on_stop then
+            pcall(options.on_stop, reason)
+        end
     end
 
     function client.authorized()
-        if session and clock.monotonic() >= deadline then stop('会话已到期') end
-        return session ~= nil
-    end
-
-    local function request(action, input)
-        local timeout = action == 'poll' and 25 or 5
-        if input.session and action ~= 'logout' then
-            timeout = math.min(timeout, deadline - clock.monotonic())
-            if timeout <= 0 then return nil, '会话已到期' end
+        if current and clock.monotonic() >= current.deadline then
+            stop(current, "会话已到期")
         end
-        local ok, status, body = pcall(exchange, app_id, action, input, timeout)
-        if not ok or type(body) ~= 'table' then return nil, '无法连接验证服务器' end
-        if status ~= 200 then return nil, body.error or '验证失败', status end
-        if body.protocol ~= 'traaauth/1' or type(body.data) ~= 'table' then return nil, '验证响应无效' end
-        return body.data
+        return current ~= nil
     end
 
-    local function lease(data, start)
-        local ttl = data.valid_for
-        if type(ttl) ~= 'number' or not (ttl > 0 and ttl <= 86400) then return false end
-        deadline = start + ttl
-        return deadline > clock.monotonic()
+    local function request(link, action, input)
+        if current ~= link or not client.authorized() then
+            return nil, "请重新登录"
+        end
+        local deadline = math.min(link.deadline, clock.monotonic() + 5)
+        -- 序号分配、加密和整帧写入共用一把锁。等待应答时释放，供其他 fiber 发包。
+        if not link.writer:get(deadline - clock.monotonic()) then
+            stop(link, "发送超时")
+            return nil, "发送超时"
+        end
+        if current ~= link then
+            link.writer:put(true)
+            return nil, "请重新登录"
+        end
+        local id = link.next_id
+        link.next_id = id % 2147483647 + 1
+        local pending = fiber.channel(1)
+        link.pending[id] = { channel = pending, action = action }
+        local ok = pcall(realtime.send, link, { id = id, action = action, input = input }, deadline)
+        link.writer:put(true)
+        local message = ok and pending:get(math.max(0, deadline - clock.monotonic()))
+        if not message then
+            link.pending[id] = nil
+            stop(link, "无法连接验证服务器")
+            return nil, "无法连接验证服务器"
+        end
+        local data, reason, status = response(message)
+        if not data and (not status or status == 401) then
+            stop(link, reason)
+        end
+        return data, reason, status
     end
 
-    local function listen(token)
-        while session == token and client.authorized() do
-            local msg, reason = request('poll', {session=token})
-            if session ~= token or not client.authorized() then return end
-            if not msg then return stop(reason) end
-            if msg.type == 'verify' and type(msg.challenge) == 'string' then
+    local function send_replies(link, replies)
+        local ack, err, status = request(link, "reply", { items = replies })
+        if status ~= 409 and (not ack or not ack.accepted) then
+            stop(link, err or "回执无效")
+        end
+        return current == link
+    end
+
+    local function dispatch(link, items)
+        assert(type(items) == "table" and #items >= 1 and #items <= 16)
+        local replies = {}
+        local overhead = #'{"items":[]}'
+        local bytes = overhead
+        for _, item in ipairs(items) do
+            assert(
+                type(item) == "table"
+                    and valid_name(item.method)
+                    and type(item.params) == "table"
+                    and (
+                        item.type == "notify" or (item.type == "call" and type(item.id) == "string")
+                    )
+            )
+            local handler = handlers[item.method]
+            local ok, result
+            if handler then
+                ok, result = pcall(handler, item.params)
+            end
+            if current ~= link or not client.authorized() then
+                return
+            end
+            if item.type == "call" then
+                local reply = { id = item.id }
+                if not handler then
+                    reply.error = "未注册的函数"
+                elseif ok and valid_object(result) then
+                    reply.result = result
+                elseif ok then
+                    -- 结果不是具名字段的表时只回错误，避免服务端拒绝整批回执并结束会话。
+                    reply.error = "回调结果无效或过大"
+                else
+                    reply.error = "回调失败"
+                end
+                local encoded, text = pcall(json.encode, reply)
+                if not encoded or #text + overhead > max_input then
+                    reply = { id = item.id, error = "回调结果无效或过大" }
+                    text = json.encode(reply)
+                end
+                if bytes + #text > max_input then
+                    if not send_replies(link, replies) then
+                        return
+                    end
+                    replies, bytes = {}, overhead
+                end
+                -- 回调可能复用并修改同一张表，按本次编码保留快照。
+                replies[#replies + 1] = json.decode(text)
+                bytes = bytes + #text + 1
+            end
+        end
+        if #replies > 0 then
+            send_replies(link, replies)
+        end
+    end
+
+    local function listen(link)
+        while current == link and client.authorized() do
+            local msg, err = realtime.receive(link, link.deadline)
+            if current ~= link then
+                return
+            end
+            if not msg then
+                -- 读到截止时间仍无数据：confirm 可能刚续期租约，回到循环按新截止时间重试；确已到期由 authorized() 停止。
+                assert(err == "timeout")
+            elseif msg.id ~= nil then
+                local pending = assert(link.pending[msg.id])
+                link.pending[msg.id] = nil
+                pending.channel:put(msg)
+                -- 成功退出或解绑后服务端立即断开，交给发起方报告正常结束。
+                if
+                    msg.status == 200 and (pending.action == "logout" or pending.action == "unbind")
+                then
+                    return
+                end
+            else
+                assert(msg.type == "batch" or msg.type == "verify")
+                -- 队列满时等待处理 fiber 消化，避免把本地背压误判为断线。
+                assert(link.events:put(msg))
+            end
+        end
+    end
+
+    local function handle(link)
+        while current == link do
+            local msg = link.events:get()
+            if not msg or current ~= link then
+                return
+            end
+            if msg.type == "verify" then
+                assert(type(msg.challenge) == "string")
                 local start = clock.monotonic()
-                local data, err = request('confirm', {session=token, challenge=msg.challenge})
-                if session ~= token or not client.authorized() then return end
-                if not data or not lease(data, start) then return stop(err or '验证响应无效') end
-            elseif msg.type == 'call' and type(msg.id) == 'string' and valid_name(msg.method) and type(msg.params) == 'table' then
-                local reply = {session=token, id=msg.id}
-                local handler = handlers[msg.method]
-                if handler then
-                    local ok, result = pcall(handler, msg.params)
-                    if ok and type(result) == 'table' then reply.result = result
-                    else reply.error = '回调失败' end
-                else reply.error = '未注册的函数' end
-                if session ~= token or not client.authorized() then return end
-                local ack, err, status = request('reply', reply)
-                if session ~= token then return end
-                if status ~= 409 and (not ack or not ack.accepted) then return stop(err or '回执无效') end
-            elseif msg.type ~= 'idle' then return stop('验证响应无效') end
+                local data, err = request(link, "confirm", { challenge = msg.challenge })
+                if not lease(link, data, start) then
+                    return stop(link, err or "验证响应无效")
+                end
+            else
+                dispatch(link, msg.items)
+            end
         end
     end
 
     function client.on(name, fn)
-        assert(valid_name(name) and type(fn) == 'function', '请提供函数名和回调')
+        assert(valid_name(name) and type(fn) == "function", "请提供函数名和回调")
         handlers[name] = fn
     end
 
     function client.login(key, device)
-        if client.authorized() then return nil, '请先退出当前会话' end
-        local start = clock.monotonic()
-        local data, reason = request('login', {key=key, device=device})
-        if not data then return nil, reason end
-        if type(data.session) ~= 'string' or data.session == '' or not lease(data,start) then return nil, '验证响应无效' end
-        session = data.session
-        worker = fiber.new(function(token)
-            local ok = pcall(listen, token)
-            if not ok and token == session then stop('接收消息失败') end
-        end, session)
-        if data.update and options.on_update then options.on_update(data.update.version, data.update.url) end
+        if client.authorized() then
+            return nil, "请先退出当前会话"
+        end
+        if connecting then
+            return nil, "正在登录"
+        end
+        -- 网络让出期间禁止并发登录，避免建立多条连接互相覆盖。
+        connecting = true
+        -- 连接前编码输入并检查上限（与 C SDK 一致），避免大输入触发服务端断连。
+        local input = { key = key, device = device }
+        local encoded, text = pcall(json.encode, input)
+        if not encoded or #text > max_input then
+            connecting = false
+            return nil, "参数无效或过大"
+        end
+        local link, start = {}, clock.monotonic()
+        local ok, msg = pcall(realtime.login, link, options, app_id, input, start + 5)
+        local data, err
+        if ok then
+            data, err = response(msg)
+        end
+        if not data or data.session ~= nil or not lease(link, data, start) then
+            connecting = false
+            if link.socket then
+                pcall(link.socket.close, link.socket)
+            end
+            return nil, err or (ok and "验证响应无效" or "无法连接验证服务器")
+        end
+        link.writer, link.events = fiber.channel(1), fiber.channel(16)
+        link.writer:put(true)
+        link.pending, link.next_id = {}, 1
+        current = link
+        connecting = false
+        local function spawn(run)
+            return fiber.new(function(fn)
+                if not pcall(fn, link) then
+                    stop(link, "接收消息失败")
+                end
+            end, run)
+        end
+        link.listen = spawn(listen)
+        spawn(handle)
         return true
     end
 
     function client.call(action, input)
-        if not client.authorized() then return nil, '请重新登录' end
-        if not valid_name(action) or internal[action] then return nil, '操作名无效或已保留' end
-        if input == nil then input = {} end
-        if type(input) ~= 'table' then return nil, '请提供参数表' end
-        local fields = {session=session}
-        for k,v in pairs(input) do
-            if type(k) ~= 'string' or k == 'session' then return nil, '参数名无效或已保留' end
+        if not client.authorized() then
+            return nil, "请重新登录"
+        end
+        if not valid_name(action) or internal[action] then
+            return nil, "操作名无效或已保留"
+        end
+        if input == nil then
+            input = {}
+        end
+        if type(input) ~= "table" then
+            return nil, "请提供参数表"
+        end
+        local fields = setmetatable({}, object)
+        for k, v in pairs(input) do
+            if type(k) ~= "string" or k == "session" then
+                return nil, "参数名无效或已保留"
+            end
             fields[k] = v
         end
-        local data, reason, status = request(action, fields)
-        if session ~= fields.session or not client.authorized() then return nil, '请重新登录' end
-        if not data and (not status or status == 401) then return stop(reason) end
+        local ok, encoded = pcall(json.encode, fields)
+        if not ok or #encoded > max_input then
+            return nil, "参数无效或过大"
+        end
+        local data, reason = request(current, action, fields)
         return data, reason
     end
 
     function client.unbind()
-        if not client.authorized() then return nil, '请重新登录' end
-        local token = session
-        local result, reason, status = request('unbind', {session=token})
-        if token == session and (result or not status or status == 401) then stop(reason or '设备已解绑') end
-        if not result then return nil, reason end
+        if not client.authorized() then
+            return nil, "请重新登录"
+        end
+        local link = current
+        local result, reason = request(link, "unbind", setmetatable({}, object))
+        if not result then
+            return nil, reason
+        end
+        stop(link, "设备已解绑")
+        if type(result.remaining) ~= "number" then
+            return nil, "验证响应无效"
+        end
         return result.remaining
     end
 
     function client.logout()
-        if not session then return true end
-        local token = session
-        stop('已退出')
-        local result, reason = request('logout', {session=token})
-        if not result then return nil, reason end
-        return result.logged_out == true
+        if not current then
+            return true
+        end
+        local link = current
+        local result, reason = request(link, "logout", setmetatable({}, object))
+        stop(link, "已退出")
+        if not result then
+            return nil, reason
+        end
+        if result.logged_out ~= true then
+            return nil, "验证响应无效"
+        end
+        return true
     end
     return client
 end

@@ -1,0 +1,141 @@
+#!/usr/bin/env bash
+# 支持 bash -c "$(curl ...)" 和已下载到本机的脚本。
+set -euo pipefail
+
+fail() {
+    printf '安装中止。%s\n' "$1" >&2
+    exit 1
+}
+
+check_docker() {
+    local version names
+    version=$(docker version --format '{{.Server.Version}}') ||
+        fail '无法连接 Docker，请先检查 sudo systemctl status docker。'
+    if [[ ! $version =~ ^([0-9]+)\. ]] || (( BASH_REMATCH[1] < 28 )); then
+        fail '请先将 Docker Engine 升级到 28 或更高版本，以保护本机端口。'
+    fi
+    names=$(docker container ls -a --format '{{.Names}}')
+    if grep -Fxq traaauth <<< "$names"; then
+        fail '同名容器 traaauth 已存在，请先核对原部署。'
+    fi
+}
+
+preflight() {
+    local path listeners available
+    # shellcheck source=/dev/null
+    . /etc/os-release
+    [[ $ID == ubuntu && ${VERSION_ID:-} == 24.04 && $(uname -m) == x86_64 ]] ||
+        fail '自动安装适用于 Ubuntu Server 24.04 x86_64。'
+    [[ -d /run/systemd/system ]] || fail '需要运行中的 systemd，请在服务器的 SSH 终端执行。'
+    for path in "$home" "$unit" "$control" /run/traaauth; do
+        [[ ! -e $path && ! -L $path ]] || fail "$path 已存在。已保留原部署，请用 sudo traaauth status 查看。"
+    done
+    if getent passwd traaauth >/dev/null || getent group traaauth >/dev/null; then
+        fail '已有 traaauth 账户或用户组，已保留原部署。'
+    fi
+    listeners=$(ss -Hltn 'sport = :8080 or sport = :8081') ||
+        fail '无法检查端口，请确认已安装 iproute2。'
+    [[ -z $listeners ]] || fail '8080 或 8081 端口已被占用，请先核对原服务。'
+    available=$(df -B1 --output=avail /opt | tail -1)
+    (( available >= 2 * 1024**3 )) || fail '/opt 所在磁盘请至少预留 2 GiB。'
+    if command -v docker >/dev/null; then
+        check_docker
+    else
+        packages+=(docker.io)
+    fi
+    if [[ -n $revision ]] && ! command -v git >/dev/null; then packages+=(git); fi
+}
+
+prepare_server() {
+    local source=$stage/source root image
+    local files=(.dockerignore LICENSE server/Dockerfile server/init.lua server/apps.lua
+        server/core server/sdk server/native server/templates server/start.sh server/run-container.sh
+        server/deploy/{traaauth,traaauth.service,nginx.conf,https.sh,backup.sh})
+    if [[ -n $revision ]]; then
+        echo '正在获取服务端源码…'
+        git init -q "$source"
+        GIT_TERMINAL_PROMPT=0 git -C "$source" fetch -q --no-tags --depth=1 https://github.com/abrck/TraaAuth.git "$revision" ||
+            fail '无法取得服务端源码，请检查服务器到 GitHub 的连接。'
+        [[ $(git -C "$source" rev-parse FETCH_HEAD) == "$revision" ]] || fail '服务端版本不匹配。'
+        git -C "$source" checkout -q FETCH_HEAD -- "${files[@]}"
+        rm -rf -- "$source/.git"
+    else
+        root=$(cd "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
+        mkdir "$source"
+        (cd "$root" && cp -R --parents -- "${files[@]}" "$source")
+    fi
+    echo '正在构建服务端镜像，首次构建可能需要几分钟…'
+    docker build -f "$source/server/Dockerfile" --iidfile "$source/server/image.id" "$source" ||
+        fail '构建失败，请检查 Docker 和软件源连接后重试。'
+    image=$(<"$source/server/image.id")
+    [[ $image =~ ^sha256:[0-9a-f]{64}$ ]] || fail '构建未返回有效的镜像标识。'
+    docker save -o "$source/server/image.tar" "$image"
+}
+
+install_service() {
+    local source=$stage/source server=$stage/source/server uid gid token
+    useradd --system --user-group --no-create-home --shell /usr/sbin/nologin traaauth
+    uid=$(id -u traaauth)
+    gid=$(id -g traaauth)
+    install -d -m 0700 -o "$uid" -g "$gid" "$server/data" "$server/resources"
+    token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
+    [[ $token =~ ^[a-f0-9]{64}$ ]] || fail '管理令牌生成失败。'
+    (umask 077; printf 'TRAAUTH_USER=%s:%s\nTRAAUTH_TOKEN=%s\n' "$uid" "$gid" "$token" > "$source/service.env")
+    chmod 0700 "$source"
+    mv -T -- "$source" "$home"
+    install -m 0755 "$home/server/deploy/traaauth" "$control"
+    install -m 0644 "$home/server/deploy/traaauth.service" "$unit"
+    systemctl daemon-reload
+    echo '正在启动 TraaAuth，等待健康检查…'
+    # systemd 的 ExecStartPost 已等待容器健康检查通过。
+    systemctl enable --now traaauth.service ||
+        fail '文件与配置已保留。请运行 sudo traaauth logs 查看原因。'
+    echo '服务已就绪。'
+    printf '管理令牌（请妥善保存）  %s\n' "$token" > /dev/tty
+    echo '保存令牌后即可退出 SSH。管理时在电脑上运行并保持连接。'
+    echo 'ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 用户名@服务器地址'
+    echo '在桌面端点「新建软件」，填写 127.0.0.1:18080 和管理令牌。'
+}
+
+main() {
+    local home=/opt/traaauth unit=/etc/systemd/system/traaauth.service control=/usr/local/bin/traaauth
+    local packages=() answer
+    (( $# <= 1 )) || fail '用法：bash install.sh [--check]'
+    case ${1:-} in
+        -h|--help) echo '用法：bash install.sh [--check]   安装 TraaAuth，--check 仅检查新机环境。'; return ;;
+        --check|'') ;;
+        *) fail '用法：bash install.sh [--check]' ;;
+    esac
+    if [[ -z $revision && ( -n ${BASH_EXECUTION_STRING:-} || ! -f ${BASH_SOURCE[0]:-} ) ]]; then
+        fail '请使用发布页的安装命令，或在完整源码中运行 bash server/install.sh。'
+    fi
+    if (( EUID != 0 )); then
+        command -v sudo >/dev/null || fail '需要 root 或 sudo 权限。'
+        if [[ -n ${BASH_EXECUTION_STRING:-} ]]; then
+            exec sudo -- /bin/bash -c "$BASH_EXECUTION_STRING" install.sh "$@"
+        fi
+        exec sudo -- /bin/bash "$0" "$@"
+    fi
+    umask 022
+    preflight
+    echo "将安装至 $home，创建 traaauth 服务账户，并启用 Docker 和 TraaAuth 开机启动。"
+    echo '8080 和 8081 只绑定本机，不修改 SSH 和防火墙。'
+    if (( ${#packages[@]} )); then echo "将从 Ubuntu 软件源安装 ${packages[*]}。"; fi
+    if [[ ${1:-} == --check ]]; then return; fi
+    if ! read -r -p '确认安装？[y/N] ' answer </dev/tty; then fail '请在 SSH 交互终端中确认。'; fi
+    case ${answer,,} in y|yes) ;; *) echo '已取消安装。'; return ;; esac
+    if (( ${#packages[@]} )); then
+        apt-get update
+        apt-get install -y --no-remove "${packages[@]}"
+    fi
+    systemctl enable --now docker.service
+    if [[ ${packages[0]:-} == docker.io ]]; then check_docker; fi
+    stage=$(mktemp -d /opt/.traaauth-XXXXXXXX)
+    trap 'rm -rf -- "$stage"' EXIT
+    prepare_server
+    install_service
+}
+
+# 发布时写入对应提交，源码版只读取同一份工作树。
+revision=
+if [[ ${BASH_SOURCE[0]:-$0} == "$0" ]]; then main "$@"; fi

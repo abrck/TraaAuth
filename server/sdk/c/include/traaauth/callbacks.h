@@ -1,55 +1,77 @@
 #ifndef TRAAAUTH_CALLBACKS_H
 #define TRAAAUTH_CALLBACKS_H
 
-#include "state.h"
 #include "json.h"
+#include "state.h"
 
-typedef struct traa_handler {
+typedef struct traa_detail_handler {
     char name[65];
     traa_handler_fn fn;
-    void *user;
-    struct traa_handler *next;
-} traa_handler;
+    void* user;
+    struct traa_detail_handler* next;
+} traa_detail_handler;
 
-struct traa_request {
-    const char *params;
-    void *user;
-    json_object *result;
-};
-
-/* 登录前注册。请求与参数只在当前回调中有效，回调结束前答复一次。 */
-#define TRAA_ON(client, fn, user) traa_on((client), #fn, (fn), (user))
-
-static inline int traa_on(traa_client *c, const char *name, traa_handler_fn fn, void *user) {
-    if (!c || c->started || !traa_name_ok(name) || !fn) return traa_finish_front(c,TRAA_INVALID);
-    for (traa_handler *h=c->handlers; h; h=h->next) if (!strcmp(name,h->name)) return traa_finish_front(c,TRAA_INVALID);
-    traa_handler *h=(traa_handler *)malloc(sizeof(*h));
-    if (!h) return traa_finish_front(c,TRAA_SYSTEM);
-    strcpy(h->name,name);
-    h->fn=fn;
-    h->user=user;
-    h->next=c->handlers;
-    c->handlers=h;
-    return traa_finish_front(c,TRAA_OK);
+/* 调用方持有客户端锁，回调本身在解锁后执行。 */
+static inline traa_detail_handler* traa_detail_find_handler(traa_client* c,
+                                                            const char* name) {
+    for (traa_detail_handler* h= c->handlers; h; h= h->next)
+        if (!strcmp(name, h->name))
+            return h;
+    return NULL;
 }
 
-static inline const char *traa_params(const traa_request *req) { return req->params; }
-static inline void *traa_user(const traa_request *req) { return req->user; }
-static inline int traa_reply(traa_request *req, const char *json) {
-    if (!req || req->result || !json || strlen(json)>15*1024) return TRAA_INVALID;
-    req->result=traa_parse_object(json,strlen(json));
-    return req->result ? TRAA_OK : TRAA_INVALID;
+/* 登录前后均可注册。同名替换不影响已开始的回调，旧 user
+ * 需存活到该回调处理完毕。 */
+static inline int traa_on(traa_client* c, const char* name, traa_handler_fn fn,
+                          void* user) {
+    if (!c || !traa_detail_name_ok(name) || !fn)
+        return traa_detail_finish_front(c, TRAA_INVALID);
+    traa_detail_lock(c);
+    traa_detail_handler* h= traa_detail_find_handler(c, name);
+    if (!h) {
+        h= (traa_detail_handler*)malloc(sizeof(*h));
+        if (!h) {
+            traa_detail_unlock(c);
+            return traa_detail_finish_front(c, TRAA_SYSTEM);
+        }
+        strcpy(h->name, name);
+        h->next= c->handlers;
+        c->handlers= h;
+    }
+    h->fn= fn;
+    h->user= user;
+    traa_detail_unlock(c);
+    return traa_detail_finish_front(c, TRAA_OK);
 }
 
-static inline void traa_dispatch(traa_client *c, json_object *msg, json_object *input) {
-    const char *method=traa_text_field(msg,"method");
-    traa_handler *h=c->handlers;
-    while (h && strcmp(method,h->name)) h=h->next;
-    traa_request req={traa_json_text(traa_field(msg,"params")),h?h->user:NULL,NULL};
-    if (h) h->fn(&req);
-    json_object_object_add(input,"id",json_object_get(traa_field(msg,"id")));
-    if (req.result) json_object_object_add(input,"result",req.result);
-    else json_object_object_add(input,"error",json_object_new_string(h?"no reply":"not registered"));
+static inline void traa_detail_dispatch(traa_client* c, json_object* msg,
+                                        json_object* input) {
+    const char* method= traa_detail_text_field(msg, "method");
+    traa_detail_lock(c);
+    traa_detail_handler* h= traa_detail_find_handler(c, method);
+    traa_handler_fn fn= h ? h->fn : NULL;
+    void* user= h ? h->user : NULL;
+    traa_detail_unlock(c);
+
+    const char* text=
+        fn ? fn(traa_detail_json_text(traa_detail_field(msg, "params")), user)
+           : NULL;
+    if (!input)
+        return;
+    json_object_object_add(input, "id",
+                           json_object_get(traa_detail_field(msg, "id")));
+    size_t len= text ? strlen(text) : 0;
+    json_object* result=
+        len && len <= 15 * 1024 ? traa_detail_parse_object(text, len) : NULL;
+    if (result)
+        json_object_object_add(input, "result", result);
+    else {
+        const char* reason= !fn               ? "not registered"
+                            : !text           ? "no reply"
+                            : len > 15 * 1024 ? "result too large"
+                                              : "invalid reply";
+        json_object_object_add(input, "error", json_object_new_string(reason));
+    }
 }
 
 #endif

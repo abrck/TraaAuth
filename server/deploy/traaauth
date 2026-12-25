@@ -1,0 +1,80 @@
+#!/bin/sh
+# 自动安装实例的本机入口。管理令牌只能在交互终端单独查看。
+set -eu
+home=/opt/traaauth
+deploy=$home/server/deploy
+usage() {
+    cat <<'HELP'
+sudo traaauth status                 查看服务状态和连接方式
+sudo traaauth token                  在当前终端查看管理令牌
+sudo traaauth logs                   查看最近 30 条日志
+sudo traaauth start|stop|restart     启动、停止或重启
+sudo traaauth backup [新文件]        停服备份，原来在运行时重新启动并检查健康
+sudo traaauth restore 备份文件 新目录  仅解包到新目录，保留当前实例
+sudo traaauth https 授权域名          配置终端授权站点
+HELP
+}
+healthy() {
+    systemctl is-active --quiet traaauth.service &&
+        [ "$(docker inspect --format '{{.State.Health.Status}}' traaauth)" = healthy ]
+}
+resume_service() {
+    result=$?
+    if ! systemctl start traaauth.service; then
+        echo '服务未恢复就绪，请运行 sudo traaauth logs。备份文件请单独核对。' >&2
+        exit 1
+    fi
+    echo '原服务已重新启动。'
+    exit "$result"
+}
+case ${1:-} in
+    -h|--help|help) usage; exit ;;
+    https) shift; exec bash "$deploy/https.sh" "$@" ;;
+    restore)
+        [ "$#" -eq 3 ] || { echo '用法：sudo traaauth restore 可信备份文件 不存在的新目录' >&2; exit 2; }
+        exec sh "$deploy/backup.sh" "$@" ;;
+    backup) [ "$#" -le 2 ] || { usage >&2; exit 2; } ;;
+    *) [ "$#" -le 1 ] || { usage >&2; exit 2; } ;;
+esac
+case ${1:-status} in
+    status)
+        if ! healthy; then
+            echo '服务未运行或尚未就绪。请运行 sudo traaauth logs 查看原因。' >&2
+            exit 1
+        fi
+        echo '本机服务已就绪，未检查公网授权。在管理电脑运行 bash TraaAuth.sh 用户名@服务器地址。'
+        echo '默认转发地址 127.0.0.1:18080。查看令牌请运行 sudo traaauth token。'
+        if [ "$#" -eq 0 ]; then usage; fi
+        ;;
+    token)
+        if [ ! -t 1 ] || [ ! -t 0 ]; then
+            echo '请在私密交互终端查看令牌，不能通过管道或重定向读取。' >&2
+            exit 1
+        fi
+        token=$(sed -n 's/^TRAAUTH_TOKEN=//p' "$home/service.env")
+        [ -n "$token" ] || { echo '配置中没有管理令牌。' >&2; exit 1; }
+        printf '%s\n' "$token" > /dev/tty
+        ;;
+    logs) exec journalctl -u traaauth.service -n 30 --no-pager ;;
+    start|stop|restart) exec systemctl "$1" traaauth.service ;;
+    backup)
+        file=${2:-/opt/traaauth-$(date +%Y%m%d-%H%M%S).tar.gz}
+        if [ -e "$file" ] || [ -L "$file" ]; then
+            echo '备份文件已存在，请换一个新文件名。' >&2
+            exit 1
+        fi
+        if systemctl is-active --quiet traaauth.service; then
+            printf '备份期间会暂停服务，完成后自动启动。继续？[y/N] '
+            read -r reply
+            case $reply in y|Y|yes|YES) ;; *) echo '已取消。'; exit ;; esac
+            systemctl stop traaauth.service
+            trap resume_service EXIT
+        fi
+        if ! sh "$deploy/backup.sh" create "$file"; then
+            echo '备份未完成，请核对文件路径、权限和可用空间。' >&2
+            exit 1
+        fi
+        echo '请将归档安全转存到其他主机。服务配置、TLS 和桌面工作区需另行保管。'
+        ;;
+    *) usage >&2; exit 2 ;;
+esac

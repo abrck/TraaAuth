@@ -1,0 +1,22 @@
+[Unit]
+Description=TraaAuth
+Requires=docker.service
+After=docker.service
+PartOf=docker.service
+StartLimitIntervalSec=300
+StartLimitBurst=3
+
+[Service]
+Type=exec
+WorkingDirectory=/opt/traaauth/server
+EnvironmentFile=/opt/traaauth/service.env
+ExecStartPre=/usr/bin/install -d -m 0700 -o traaauth -g traaauth /run/traaauth
+ExecStart=/bin/sh start.sh --offline --foreground
+ExecStartPost=/bin/sh start.sh --wait
+Restart=always
+RestartSec=5
+TimeoutStartSec=120
+TimeoutStopSec=45
+
+[Install]
+WantedBy=multi-user.target

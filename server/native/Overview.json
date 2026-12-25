@@ -1,0 +1,67 @@
+{
+  "id": "overview",
+  "label": "概览",
+  "group": "管理",
+  "blocks": [
+    {
+      "kind": "software"
+    },
+    {
+      "kind": "metrics",
+      "fields": [
+        [
+          "总卡密",
+          "/total"
+        ],
+        [
+          "已激活",
+          "/activated_count"
+        ],
+        [
+          "使用中",
+          "/status/active"
+        ],
+        [
+          "在线会话",
+          "/sessions"
+        ]
+      ]
+    },
+    {
+      "kind": "row",
+      "blocks": [
+        {
+          "kind": "trend",
+          "title": "卡密趋势",
+          "series": "both"
+        },
+        {
+          "kind": "distribution",
+          "title": "当前卡密状态",
+          "fields": [
+            [
+              "未使用",
+              "/status/unused"
+            ],
+            [
+              "使用中",
+              "/status/active"
+            ],
+            [
+              "已过期",
+              "/status/expired"
+            ],
+            [
+              "已冻结",
+              "/status/frozen"
+            ],
+            [
+              "已封禁",
+              "/status/banned"
+            ]
+          ]
+        }
+      ]
+    }
+  ]
+}

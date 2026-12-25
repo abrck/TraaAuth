@@ -1,0 +1,206 @@
+# 软件项目与接口参考
+
+[项目文件](#软件项目) · [Lua 业务](#自定义业务) · [管理接口](#管理接口) · [卡密与概览](#软件与卡密) · [终端协议](#终端接口) · [调用与回执](#服务端调用客户端函数)
+
+| 调用方 | 服务端入口 | 业务入口 |
+| --- | --- | --- |
+| 桌面工作台 | [`POST /api/manage`](core/http.lua) | [软件管理](apps.lua)和 `manage` 操作 |
+| [C11](sdk/c/README.md) 或 [Lua](../docs/LUA-SDK.md) 终端 | `GET /api/realtime`，升级为 `traaauth/3` | `public` 操作 |
+| 服务端自身 | [运行环境](core/runtime.lua) | `internal.push` 下发，`internal.close` 清理断线会话 |
+
+## 软件项目
+
+创建时，服务端把模板复制到 `server/resources/<软件 ID>/`。之后只加载这款软件自己的文件。改动模板只影响新软件。删除软件会清除业务数据和会话，保留磁盘项目目录。
+
+| 项目相对路径 | 默认职责 |
+| --- | --- |
+| `frontend/native/App.json` | [工作台入口和页面](../docs/NATIVE.md#编辑界面) |
+| `backend/main.lua` | [注册操作](templates/main.lua)，引用同目录下的登录、设备、会话和卡密模块 |
+| `config/settings.lua` | [验证间隔和会话有效期](templates/config/settings.lua)。软件选项中显式指定的值优先 |
+| `config/policy.lua` | [选项校验、会话重置和管理操作限制](templates/config/policy.lua) |
+| `resources/` | 图片、文档和业务使用的资源 |
+
+`require` 先查项目根目录，再查 `backend/`。移动模块时，先在新位置创建文件，更新引用，验证成功后再删除旧文件。入口或依赖试加载失败时，原有规则继续运行。
+
+## 自定义业务
+
+在 `backend/main.lua` 中注册操作。`run(ctx)` 用于文本预览，保存入口时会用空输入试运行。管理和终端操作在收到对应请求时执行。只有可信管理员可以提交脚本，Lua 与数据库共享进程。
+
+业务操作返回可编码为 JSON 的表，结果最多 64 KiB。每次调用独立执行事务。抛出异常或调用 `ctx.reject(4xx, message)` 会回滚本次持久和临时数据变更。
+
+| 能力 | 用法 |
+| --- | --- |
+| `ctx.input`、`ctx.settings` | 当前请求的参数、当前软件的选项 |
+| `ctx.name`、`ctx.now` | 软件名称、服务器 Unix 时间（秒） |
+| `ctx.read_resource(path)` | 用项目相对路径读已索引文本，最多 512 KiB |
+| `ctx.json_size(value)`、`ctx.json_object()` | 计算 JSON 字节数、创建按对象编码的空表 |
+| `ctx.random()`、`ctx.sha256(text)` | 32 字节随机数的十六进制文本、SHA-256 摘要 |
+| `ctx.data` | 持久记录。`get(key)`、`set(key, value)`、`delete(key)` |
+| `ctx.live` | 临时记录。写入用 `set(key, value, ttl)`，有效期单位为秒。过期立即不可读，停用软件时清空 |
+| `get_many(keys)`、`page(prefix, after)` | 两种存储都支持。批读至多 20 个键，忽略不存在或过期的记录。按非空前缀分页，每页至多 20 条 |
+| `ctx.live.count(prefix)`、`ctx.live.counts(first, last)` | 统计未过期记录。范围查询使用等长前缀，包含两端 |
+| `ctx.live.delete_prefix(prefix)` | 清除本软件内该前缀的临时记录 |
+
+### 查看和编辑自定义数据
+
+桌面「业务数据」只显示当前软件的 `ctx.data`。键为 1–256 字节 UTF-8 文本。`license:`、`audit:` 前缀和 `audit_serial` 由内置业务使用。
+
+值为完整 JSON，最多 64 KiB。对象键名不可重复，根值不接受 `null`。`false`、`0` 和空字符串均有效。绝对值超过 `9007199254740991` 的数字请用字符串。更新和删除都按字节比较上次读到的原文。
+
+## 管理接口
+
+发送 `POST /api/manage`，使用 `Content-Type: application/json` 和 `Authorization: Bearer <管理令牌>`。非空 JSON 对象须包含 `op`，整个请求体最多 512 KiB，包含旧原文、新内容和转义开销。
+
+成功时 HTTP 200，响应含 `protocol: "traaauth/1"` 和 `data`。失败时读取 HTTP 状态码和 `error`。管理响应中的协议标识与终端长连接版本分别使用。
+
+| `X-Traaauth-Software` | 作用域 |
+| --- | --- |
+| 省略 | 服务器。用于列出或创建软件、查看日志和数据库结构 |
+| 软件 ID | 当前软件。需要 `id` 的操作须与请求头一致。资源路径限于该软件 |
+| `maintenance` | [服务器资源](README.md#服务器资源)，需要开启维护模式 |
+
+管理令牌拥有整台服务器的管理权限。软件作用域由客户端选择，不能用它给不同管理员分配权限。
+
+### 服务器和软件
+
+以下操作由 [HTTP 入口](core/http.lua) 和 [apps.handle](apps.lua) 分派。
+
+| `op` | 请求字段 | 结果 |
+| --- | --- | --- |
+| `server_logs` | 可选 `after`、`started` | 当前进程的事件摘要，仅服务器范围 |
+| `database_schema` | 无 | 空间、字段和索引，仅服务器范围 |
+| `list` | 无 | `apps`，软件范围内只返回当前软件 |
+| `signing_key` | 无 | `public_key`，供终端固定签名公钥 |
+| `create` | `name`，可选 `settings` | 新软件摘要。名称为 1–64 个字符 |
+| `actions` | `id` | 已注册的 `public` 和 `manage` 操作名 |
+| `run` | `id, input` | 文本预览 `output` 和 `revision` |
+
+下表各操作还需传 `id` 和当前软件摘要中的 `revision`。版本不符返回 409。重新读取摘要并核对改动后再提交。
+
+| `op` | 其他字段 | 结果 |
+| --- | --- | --- |
+| `edit` | `name, settings` | 新的软件摘要 |
+| `enable` | 布尔值 `enabled` | 更新启用状态后的摘要 |
+| `delete` | 无 | 删除的软件 ID |
+| `invoke` | `action, input` | 对应 `manage` 操作的结果，`input` 用对象 |
+| `diagnostics_list` | 可选 `input` | 软件范围内的诊断 `items`，按时间倒序。可定位时附 `path`、`line` 和 `stamp` |
+
+### 业务数据操作
+
+下列操作都需要软件作用域、`id`、`revision` 和对象 `input`。自定义管理策略时，在 `before_manage(ctx)` 中核对这些操作。
+
+| `op` | `input` 字段 | 行为 |
+| --- | --- | --- |
+| `data_list` | `prefix`，可选 `after` | 返回 `rows` 和下一页游标，每页至多 20 条 |
+| `data_read` | `key` | 返回 JSON 原文 `source` |
+| `data_create` | `key, source` | 已有同名键返回 409 |
+| `data_save` | `key, expected, source` | 仅当原文与 `expected` 一致时写入 |
+| `data_delete` | `key, expected` | 仅当原文一致时删除 |
+
+### 资源操作
+
+软件范围的协议路径以 `/resources/<软件 ID>/` 开头，目录以 `/` 结尾。工作区的 `version`、单个文件的标记和软件的 `revision` 各自独立。
+
+| `op` | 请求字段 | 行为 |
+| --- | --- | --- |
+| `workspace` | 可选 `version, incremental, watch` | 返回目录、标记和界面内容。版本未变时可省略目录和内容 |
+| `read_resource` | `path`，可选 `binary` | 读 UTF-8 文本或 Base64 文件内容 |
+| `create_source` | `parent, name, folder` | 创建文件或目录 |
+| `save_source` | `path, expected, source` | 核对原文后保存。不一致返回 409 |
+| `move_source` | `path, parent, name` | 移动或改名，校验目录和子项 |
+| `delete_source` | `path` | 删除前检查依赖。Lua 试加载失败返回 422 |
+| `import_resource` | `path, size, offset, source` | 软件项目分块上传，覆盖已有文件时附原标记 `expected` |
+
+普通文件最多 8 MiB，原生界面源码最多 512 KiB，运行时加载的单个业务 Lua 模块最多 64 KiB。分块的 `source` 是 Base64，解码后每块最多 256 KiB。每款软件同时保留一个未完成的上传，3 分钟后过期。
+
+后续分块带回上次的 `transfer` 和 `offset`。空文件也要提交一次。以最终响应返回的 `path` 确认落盘。保存 `backend/main.lua` 后用返回的 `app` 更新软件修订号。
+
+## 软件与卡密
+
+下列规则来自[默认模板](templates/)。已有软件以自己的业务和配置为准。
+
+### 登录选项
+
+| 选项 | 默认值和影响 |
+| --- | --- |
+| `description` | 最多 500 个字符 |
+| `verify_device` | 默认开启。编辑时省略则保留原值。设备标识来自终端，无法证明硬件身份 |
+| `free_mode` | 默认关闭。开启后跳过卡密激活和设备绑定，仍需联网 |
+| `verify_interval` / `session_timeout` | 默认 10 秒 / 30 秒。有效期为 5–86400 秒，验证间隔为正整数且小于有效期 |
+| `unbind_policy` / `unbind_hours` | 默认 `clear` / 1 小时。策略可选 `clear`、`reset`、`add`、`subtract` |
+| `auto_update` | 默认关闭。开启时需提供 `version` 和 HTTPS 的 `update_url` |
+
+改变免费模式、设备校验、验证间隔、会话有效期或停用软件都会结束现有会话。重启清空在线和近期会话。
+
+每个连接占一个并发名额。`max_sessions` 和 `max_devices` 默认均为 1，分别限制会话数和绑定设备数。关闭设备校验后，并发上限仍然有效。新卡默认允许自助解绑一次。
+
+### 发卡与概览
+
+随机卡长 8–64 位，前缀后至少留 6 位随机字符。指定卡密为 1–128 字节，不含空白、逗号和控制字符。桌面端一次最多生成 10,000 张，每批最多提交 100 张。[续期、解绑与导入的影响](../docs/NATIVE.md#管理卡密和设备)见桌面手册。
+
+管理动作 `overview` 默认统计含今天在内的近 7 天。自定义查询同时指定 `start_day` 和 `end_day`，用自 1970-01-01 起的整天数表示。首尾均计入，最多 366 天，结束日不得晚于今天。`offset` 是相对 UTC 的分钟数，范围 −840 到 840，默认 0。
+
+每页必须返回 `today`、`start_day`、`end_day` 和 `offset`。有 `after` 时，带上该游标和首页日期范围、偏移量继续取数，逐项累加各页结果。
+
+- `created` 和 `activated` 按日期升序统计现存卡密的创建和首次激活。
+- `status`、`activated_count` 和 `sessions` 表示当前状态。修改日期范围不改变这些指标。
+
+## 终端接口
+
+从可信管理端的「概览」取得软件 ID 和 Ed25519 签名公钥，随终端发布。迁机时保留原签名身份。上线前核对两端时钟、TLS 证书和主机名。
+
+SDK 通过 `GET /api/realtime` 升级连接，检查签名和临时公钥的有效期，再用 HPKE 封装版本 3 的登录请求。后续双向加密帧各用独立密钥和序号。代理仍可见 IP、时间和报文大小。
+
+| 操作 | 输入 | 成功结果 |
+| --- | --- | --- |
+| `login` | `key`，绑定时还需 `device` | `valid_for`（秒），限时卡另含 `expires` |
+| `confirm` | `challenge` | `valid_for`（秒） |
+| `reply` | 回执数组 `items` | `accepted` |
+| `unbind` | 空对象 | `unbound, remaining` |
+| `logout` | 空对象 | `logged_out` |
+
+登录响应的 `id` 为 0，后续请求用正整数 `id` 匹配响应。会话绑定当前连接，终端不得提交 `session`。业务输入最多 16 KiB。无效会话返回 401，授权拒绝通常返回 403，并发名额已满返回 409。
+
+默认首次确认在登录后 5–10 秒发起，之后每 10 秒一次。SDK 收到 `verify` 后回传本次 `challenge`。默认 30 秒未确认会释放名额。永久卡也需联网。断线、超时或授权失效后，宿主应停止受保护操作，登录成功后再恢复。
+
+## 服务端调用客户端函数
+
+终端用 `traa_on` 或 `client.on` 注册函数。管理端从 `activity` 的 `mode="sessions"` 结果中取得在线会话展示 ID，作为 `session_id`。
+
+| 管理动作 | 输入 | 结果 |
+| --- | --- | --- |
+| `client_call` | `session_id, method, params` | 调用 `id` |
+| `client_result` | 调用 `id` | `pending` 等待，`done` 含 `result`，`error` 含 `error`，`expired` 表示已过期或不存在 |
+| `client_send` | `session_id, method, params` | 单向通知。`accepted=true` 表示已登记，没有回执 |
+
+开启版本通知后，登录成功会向当前会话发送 `update`，参数为 `version` 和 `url`。在登录前注册处理函数，宿主决定怎样提示用户。
+
+### 按卡密通知一页在线终端
+
+把下面的函数放在[默认入口](templates/main.lua)的管理分支内，与 `manage.client_call` 同级。可从[卡密行操作](../docs/NATIVE.md#给卡密或会话添加操作)传入 `license_id`。终端需注册 `refresh_config`。
+
+```lua
+manage.refresh_config = function(ctx)
+    local input = ctx.input
+    local targets, after = sessions.for_license(ctx, input.license_id, input.after)
+    local accepted = 0
+    for _, target in ipairs(targets) do
+        if calls.send(ctx, target.id, "refresh_config", {}) then
+            accepted = accepted + 1
+        end
+    end
+    return { accepted = accepted, total = #targets, after = after }
+end
+```
+
+每页最多 20 条，只涉及当前软件的这张卡。首次省略 `after`，需要继续时传回上一页游标。免费会话不关联卡密。公开业务先用 `sessions.check(ctx)` 校验连接，从第二个返回值的 `info` 读取当前身份。
+
+### 投递与失败处理
+
+- `calls.request` 返回调用 ID。队列已满或会话结束时拒绝事务，撤销同一请求中的写入。
+- `calls.try_request` 遇到上述情况返回 `nil, "busy"` 或 `nil, "offline"`。业务可继续提交。用 `calls.result(ctx, id)` 查询结果。
+- `calls.send` 登记通知，成功返回 `true`。队列满或离线时的返回值与 `try_request` 相同。参数错误或授权失败仍会拒绝事务。
+
+每个会话最多容纳 16 条未投递消息和已投递待答调用。单条含封装最多 16 KiB，登记后 30 秒过期。结果保留 60 秒。按登记顺序推送，已下发的消息不重发。
+
+一批最多 16 条、60 KiB。回执的 `items` 含 1–16 项，每项带调用 `id` 和 `result` 对象或 `error` 字符串。整个 `input` 最多 16 KiB。回执可乱序，格式错误、重复、过期或属于其他会话的 ID 会导致整批回滚。

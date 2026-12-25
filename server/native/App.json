@@ -1,0 +1,55 @@
+{
+  "home": "overview",
+  "pages": [
+    "Overview.json",
+    "Licenses.json",
+    {
+      "id": "sessions", "label": "会话", "group": "管理",
+      "blocks": [{
+        "kind": "sessions",
+        "columns": [
+          ["状态", "/status"],
+          ["关联卡密", "/key"],
+          ["设备", "/device"],
+          ["IP 地址", "/ip"],
+          ["最近活动", "/touched"],
+          ["登录时间", "/started"],
+          ["会话 ID", "/id"]
+        ]
+      }]
+    },
+    {
+      "id": "devices", "label": "设备", "group": "管理",
+      "blocks": [{
+        "kind": "devices",
+        "columns": [
+          ["设备", "/device"],
+          ["状态", "/online"],
+          ["关联卡密", "/key"],
+          ["最近 IP", "/ip"],
+          ["使用次数", "/uses"],
+          ["最近使用", "/touched"]
+        ]
+      }]
+    },
+    { "id": "data", "label": "业务数据", "group": "管理", "blocks": [{ "kind": "data" }] },
+    {
+      "id": "audit", "label": "审计记录", "group": "管理",
+      "blocks": [{
+        "kind": "audit",
+        "columns": [
+          ["时间", "/time"],
+          ["操作", "/action"],
+          ["关联卡密", "/key"],
+          ["设备", "/device"],
+          ["会话 ID", "/session_id"],
+          ["来源", "/ip"]
+        ]
+      }]
+    },
+    { "id": "settings", "label": "软件设置", "group": "管理", "blocks": [{ "kind": "settings" }] },
+    { "id": "resources", "label": "资源管理器", "group": "开发", "blocks": [{ "kind": "explorer" }] },
+    { "id": "modules", "label": "业务模块", "group": "开发", "blocks": [{ "kind": "modules" }] },
+    { "id": "diagnostics", "label": "运行诊断", "group": "开发", "blocks": [{ "kind": "diagnostics" }] }
+  ]
+}

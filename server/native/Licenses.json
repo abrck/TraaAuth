@@ -1,0 +1,40 @@
+{
+  "id": "licenses",
+  "label": "卡密管理",
+  "group": "管理",
+  "blocks": [
+    {
+      "kind": "licenses",
+      "columns": [
+        [
+          "卡密",
+          "/key"
+        ],
+        [
+          "状态",
+          "/status"
+        ],
+        [
+          "激活时间",
+          "/activated"
+        ],
+        [
+          "到期时间",
+          "/expires"
+        ],
+        [
+          "已用设备",
+          "/bound"
+        ],
+        [
+          "在线会话",
+          "/sessions"
+        ],
+        [
+          "备注",
+          "/note"
+        ]
+      ]
+    }
+  ]
+}

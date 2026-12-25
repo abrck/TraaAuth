@@ -1,0 +1,45 @@
+{
+  "home": "servers",
+  "pages": [
+    {
+      "id": "servers",
+      "label": "服务器",
+      "group": "工作台",
+      "blocks": [
+        {
+          "kind": "servers"
+        }
+      ]
+    },
+    {
+      "id": "resources",
+      "label": "本地资源",
+      "group": "工作台",
+      "blocks": [
+        {
+          "kind": "explorer"
+        }
+      ]
+    },
+    {
+      "id": "preferences",
+      "label": "偏好设置",
+      "group": "工具",
+      "blocks": [
+        {
+          "kind": "preferences"
+        }
+      ]
+    },
+    {
+      "id": "manual",
+      "label": "使用手册",
+      "group": "工具",
+      "blocks": [
+        {
+          "kind": "manual"
+        }
+      ]
+    }
+  ]
+}

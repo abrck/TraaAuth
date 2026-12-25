@@ -1,0 +1,284 @@
+name: CI
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+    branches: ["main"]
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_PROFILE_DEV_DEBUG: "0"
+
+jobs:
+  changes:
+    name: 变更范围
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.filter.outputs.code }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 检查 PR 标题
+        if: github.event_name == 'pull_request'
+        env:
+          PR_TITLE: ${{ github.event.pull_request.title }}
+        run: |
+          pattern='^(feat|fix|docs|style|refactor|perf|test|build|ci|chore|revert)(\([a-z0-9._/-]+\))?!?: .+'
+          [[ "$PR_TITLE" =~ $pattern ]] || { echo '请使用 Conventional Commits 标题' >&2; exit 1; }
+      - id: filter
+        name: 判断是否需要构建
+        env:
+          EVENT: ${{ github.event_name }}
+          BASE: ${{ github.event.pull_request.base.sha }}
+        run: |
+          if [ "$EVENT" != "pull_request" ]; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          files=$(git diff --name-only "$BASE"...HEAD)
+          if [ -z "$files" ] || echo "$files" | grep -qvE '^(docs/|.*\.md$|LICENSE$)'; then
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "code=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  workflows:
+    name: 工作流检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: 校验 Cargo.toml、rust-toolchain.toml 与工作流版本一致
+        run: |
+          cargo_version=$(sed -n 's/^rust-version = "\(.*\)"$/\1/p' client/native/Cargo.toml)
+          file_version=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          workflow_versions=$(sed -n 's/^[[:space:]]*toolchain: "\([^"]*\)"[[:space:]]*$/\1/p' .github/workflows/*.yml | sort -u)
+          if [[ -z "$cargo_version" || "$file_version" != "$cargo_version" || "$workflow_versions" != "$cargo_version" ]]; then
+            echo "Rust 版本不一致，请核对 Cargo.toml、rust-toolchain.toml 和工作流" >&2
+            exit 1
+          fi
+          if grep -hE '^[[:space:]-]*uses:' .github/workflows/*.yml | grep -vE '@[0-9a-f]{40}([[:space:]]|$)'; then
+            echo "请将外部 action 固定到提交 SHA" >&2
+            exit 1
+          fi
+      - name: 安装 zizmor
+        run: python -m pip install --disable-pip-version-check zizmor==1.33.1
+      - name: 安全审计工作流
+        run: zizmor .github/workflows
+
+  dependency-review:
+    name: 依赖变更审查
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/dependency-review-action@2031cfc080254a8a887f58cffee85186f0e49e48 # v4.9.0
+        with:
+          license-check: false
+
+  test:
+    name: 桌面端（Rust，${{ matrix.os }}）
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "windows-latest", "macos-latest"]') }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100"
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: client/native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: 安装 Linux 依赖
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
+            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-cursor-dev \
+            libwayland-dev libxi-dev libxcursor-dev libglib2.0-dev
+      - name: Rust 格式
+        if: runner.os == 'Linux'
+        run: make fmt
+      - name: Clippy
+        if: runner.os == 'Linux'
+        run: make clippy
+      - name: 运行单元测试
+        if: runner.os != 'Windows'
+        run: make test
+      - name: 运行单元测试（Windows）
+        if: runner.os == 'Windows'
+        working-directory: client/native
+        run: cargo test --release --locked
+      - name: 构建桌面端
+        if: runner.os == 'Linux'
+        run: make build
+
+  audit:
+    name: 安全审计（cargo audit）
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
+        with:
+          token: ${{ secrets.GITHUB_TOKEN }}
+          working-directory: client/native
+
+  deny:
+    name: 依赖策略与未使用依赖
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: client/native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo install cargo-deny --version 0.22.3 --locked
+      - run: cargo install cargo-shear --version 1.14.1 --locked
+      - run: make deny shear
+
+  lua-lint:
+    name: Lint（Lua）
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: client/native
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: 安装 luacheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y luarocks
+          sudo luarocks install luacheck 1.2.0
+      - name: 安装 stylua
+        run: cargo install stylua --version 2.7.0 --locked
+      - run: make lua-lint
+
+  sdk-c:
+    name: 格式、构建与测试（C11 SDK）
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --disable-pip-version-check clang-format==22.1.3
+      - run: make c-format
+      - name: 安装依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y cmake libcurl4-openssl-dev libssl-dev libjson-c-dev
+      - run: cmake -S server/sdk/c -B build/sdk-c
+      - run: cmake --build build/sdk-c
+      - run: ctest --test-dir build/sdk-c --output-on-failure
+
+  server-test:
+    name: 测试（服务端）
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - name: 构建服务端镜像
+        run: docker build -f server/Dockerfile -t traaauth:ci .
+      - name: 运行服务端测试
+        run: >
+          TRAAUTH_TEST_IMAGE=traaauth:ci
+          bash client/native/tests/live.sh
+          data activity diagnostics hpke sdk-call
+          manage management projects online duplex encrypted sdk-timing
+
+  typos:
+    name: 拼写检查（typos）
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: crate-ci/typos@530a344fe896d73d3051f14d9985d10463c95fba # v1.53.0
+
+  ci-ok:
+    name: 全部检查通过
+    if: always()
+    needs:
+      - changes
+      - workflows
+      - dependency-review
+      - test
+      - audit
+      - deny
+      - lua-lint
+      - sdk-c
+      - server-test
+      - typos
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 汇总各检查结果
+        env:
+          RESULTS: ${{ toJSON(needs) }}
+        run: |
+          if ! echo "$RESULTS" | jq -e 'to_entries | all(.value.result == "success" or .value.result == "skipped")' > /dev/null; then
+            echo "$RESULTS" | jq -r 'to_entries[] | select(.value.result != "success" and .value.result != "skipped") | "\(.key): \(.value.result)"' >&2
+            exit 1
+          fi

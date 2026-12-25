@@ -1,0 +1,14 @@
+[files]
+extend-exclude = [
+    "Cargo.lock",
+    "target/",
+    "dist/",
+    "*.svg",
+    "*.ico",
+    "*.zip",
+    "server/sdk/c/include/**",
+]
+
+[default]
+# 忽略文档中的提交哈希等十六进制串（数字会把 ba 之类的片段拆成“单词”误报）。
+extend-ignore-re = ["\\b[0-9a-f]{7,40}\\b"]

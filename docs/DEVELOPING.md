@@ -1,43 +1,86 @@
 # 开发指南
 
-TraaAuth 的桌面端和服务端工作台共用编辑器与组件。修改前先确定作用范围，尤其要区分新软件模板和已经创建的软件项目。
+从仓库根目录运行命令。找不到根目录时执行 `git rev-parse --show-toplevel`。先看[工程规范](../AGENTS.md)，再按改动选择源码和验证范围。
+
+[桌面构建](#桌面客户端) · [验证范围](#按改动选择验证) · [提交改动](../CONTRIBUTING.md) · [发布](RELEASE.md)
 
 ## 源码目录
 
-| 要改什么 | 源码入口 | 何时生效 |
+| 要改什么 | 从哪里开始 | 如何看到变化 |
 | --- | --- | --- |
-| 桌面主窗口 | [client/src/](../client/src/) | 在本地工作台保存已引用的模块后更新 |
-| 本地 Lua 命令 | [client/lua/](../client/lua/) | 保存后下一次调用 |
-| 桌面宿主与原生能力 | [client/host/](../client/host/)、[client/src-tauri/](../client/src-tauri/) | 重新构建客户端 |
-| 共享编辑器、工作台和加载器 | [shared/](../shared/) | 重新构建使用它的两端 |
-| 新软件的界面和业务 | [server/ui/src/](../server/ui/src/)、[server/templates/](../server/templates/) | 创建软件时复制，独立的 `server/ui/template/` 优先 |
-| 已有软件的界面和业务 | `server/resources/<软件 ID>/` 下的 `frontend/`、`backend/` 和 `config/` | 保存后查看原窗口或重发请求 |
-| 服务端核心 | [init.lua](../server/init.lua)、[apps.lua](../server/apps.lua)、[core/](../server/core/) | [重建并部署](../server/README.md#停止备份与升级) |
-| 终端接入 | [C11 SDK](../server/sdk/c/README.md)、[Lua SDK](LUA-SDK.md) | 更新接入程序 |
+| 主工作台 | [App.json](../client/native/workspace/src/App.json)、[commands.lua](../client/native/workspace/lua/commands.lua) | 保存后在原窗口查看页面、菜单和快捷键 |
+| 原生窗口与控件 | [程序入口](../client/native/src/main.rs)、[工作台](../client/native/src/studio.rs)、[页面加载](../client/native/src/catalog.rs) | 重新编译桌面端 |
+| 管理请求和文件访问 | [remote.rs](../client/native/src/remote.rs)、[workspace.rs](../client/native/src/workspace.rs) | 用临时服务测试目标软件和对照软件 |
+| 新软件默认值 | [工作台模板](../server/native/)、[Lua 和配置模板](../server/templates/) | 新建软件。启用过[定制模板](../server/README.md#服务器资源)时检查实际来源 |
+| 已有软件 | `server/resources/<软件 ID>/` 下的 `frontend/native/`、`backend/`、`config/` | 在测试软件中保存，查看原窗口或重发相同请求 |
+| 服务端核心 | [启动](../server/init.lua)、[操作分派](../server/apps.lua)、[运行环境](../server/core/runtime.lua)、[项目装载](../server/core/workspace.lua) | 重建镜像并重新部署 |
+| 终端 | [C11 SDK](../server/sdk/c/README.md)、[Lua SDK](LUA-SDK.md) | 更新接入程序，测试登录到退出 |
+| 安装与发布 | [安装器](../server/install.sh)、[启动脚本](../server/start.sh)、[运维工具](../server/deploy/)、[服务端打包](../scripts/package_server.sh)、[桌面打包](../client/native/package.py) | 从干净目录检查实际分发包 |
 
-授权规则写在业务 Lua 中。软件的 `backend/main.lua` 注册管理和公开操作，`frontend/App.svelte` 加载工作台。新建文件后，由对应入口引用才能参与运行。
+授权判断写在软件业务 Lua 中，通过 `backend/main.lua` 注册。添加文件后要由对应入口引用。接口、事务和生效范围见[软件项目与接口](../server/API.md)。
 
 ## 桌面客户端
 
-准备 Node.js 22.12+、npm、Rust 1.92+ 和 Tauri 2 开发环境。Windows 还需要 WebView2 Runtime、MSVC C++ 构建工具和 CMake（TLS 依赖 aws-lc 构建时需要）。
+[工具链文件](../rust-toolchain.toml)固定 Rust 1.100、rustfmt 和 clippy。LuaJIT 由 mlua 构建。
 
-在 `client/` 下首次运行 `npm ci`，然后按需选择命令。
+- Windows 使用 Git Bash、MSVC x64、Windows SDK 和 CMake，图形后端使用 D3D11。
+- Linux 构建启用 X11。系统依赖清单见 [CI 工作流](../.github/workflows/ci.yml)的「安装 Linux 依赖」。
+- macOS 使用原生后端，在 macOS 上构建和验证。当前发行工作流只生成 Windows 和 Linux 便携包。
 
-| 命令 | 用途 |
+```sh
+cd client/native
+cargo test --release --locked
+cargo build --release --locked
+cargo run --release --locked
+```
+
+前两条 Cargo 命令测试和构建，最后一条启动桌面端。只需连接测试服务时见[从源码启动](QUICK-START.md#从源码启动)。
+
+## 按改动选择验证
+
+服务端联调需要 Linux 或 WSL、Docker 和 Bash。先按[独立测试](../server/README.md#独立测试)准备镜像。下表中的套件名接在 `bash client/native/tests/live.sh` 后面，脚本按套件创建临时空库。
+
+| 改动 | 套件或入口 | 关键结果 |
+| --- | --- | --- |
+| 原生界面、菜单、快捷键 | 桌面测试和构建，再运行无参数 `live.sh` | 独立窗口、分栏草稿、刷新、关闭释放。保存命令后同一操作只触发一次 |
+| 软件项目、资源、诊断 | `projects maintenance diagnostics` | 修改只影响目标项目，试加载失败保留可用实例 |
+| 数据、授权策略、管理操作 | `data activity manage management` | 原文冲突、分页、有效期、设备和并发上限 |
+| 公开协议、Lua SDK | `hpke encrypted online duplex sdk-call sdk-timing` | 登录、自动确认、错误、回调、断线与重登 |
+| C11、协议互通 | [构建示例、CTest 和 sdk-c](../server/sdk/c/README.md#开发验证) | 生命周期、跨文件注册、线程并发和回调替换 |
+| 安装与恢复 | [部署测试](RELEASE.md#构建服务端安装脚本) | 重启与独立恢复后，软件 ID、签名公钥和卡密一致 |
+| 文档与分发 | [发布清单](RELEASE.md) | 按指定目录运行示例，在仓库和离线包分别检查目录、链接与校验和 |
+
+### 窗口联调
+
+`cargo test` 默认跳过需要真实窗口的测试。以下命令要求可用的图形会话。
+
+```bash
+TRAAUTH_TEST_HIDDEN=1 bash client/native/tests/live.sh
+```
+
+隐藏模式可检查软件隔离、分栏保存、跨页选择和关闭释放。键盘焦点、读屏、系统输入和可见窗口日志跟踪仍需在目标平台实测。WSL 在 Windows 挂载目录下优先使用 `cargo.exe`，验证 Linux 时先确认运行的目标平台。
+
+### 模板与存量项目
+
+在空库先创建软件 A，修改临时模板，再创建软件 B。核对 A 的定制仍在、B 使用新模板。要验证动态生效，在 B 原窗口保存并观察变化，或向同一实例重发请求，再核对 A。
+
+## 本地检查
+
+根目录的 [Makefile](../Makefile) 和 CI 共用检查命令。工具版本以[工作流](../.github/workflows/ci.yml)为准。
+
+| 命令 | 覆盖范围 |
 | --- | --- |
-| `npm run tauri dev` | 启动桌面开发窗口 |
-| `npm run check` | 检查 Svelte 和 TypeScript |
-| `npm run build` | 检查并构建前端 |
-| `npm run tauri build` | 构建原生客户端，Windows 目标为 NSIS 安装包 |
+| `make fmt clippy` | Rust 格式和静态检查 |
+| `make lua-lint` | Luacheck 1.2.0、StyLua 2.7.0 |
+| `make c-format` | clang-format 22.1.3 |
+| `make typos` | 拼写检查 |
+| `make lint` | 以上检查的合集 |
+| `make test build` | 桌面发布模式测试和构建 |
+| `make msrv` | 当前工具链的全目标编译检查 |
+| `make deny shear` | 依赖策略和未使用的直接依赖 |
 
-## 移动端
+只修改 `docs/`、Markdown 或 `LICENSE` 的 PR 会跳过构建类任务。改动 `client/native/help.txt` 需要重新构建，F1 手册编入程序。
 
-在已配置原生 SDK 的开发机上进入 `client/`。首次构建 Android 运行 `npm run tauri android init`，然后执行 `npm run tauri android build`。在 macOS 上构建 iOS 时，将两条命令中的 `android` 换为 `ios`。两端都会在构建前运行 `npm run build:mobile`。
+## 实时通信验证与容量评估
 
-## 服务端工作台
-
-正常部署由 Docker 构建界面。单独开发时，在 `server/ui/` 执行 `npm ci`，然后运行 `npm run build` 或 `npm run watch`。构建已包含类型检查。
-
-两端都通过 [prepare.mjs](../shared/loader/prepare.mjs) 生成 `host/shared/` 和 `src/shared/`。改共享实现请编辑根目录的 `shared/`，然后重新启动开发命令。已有软件使用自己的 `frontend/shared/` 副本。
-
-[独立测试](../server/README.md#独立测试) · [提交改动](../CONTRIBUTING.md#提交改动)
+[历史测量和限制](ENGINEERING.md#实时通信测量)记录短时回环测试的负载、延迟和适用范围。评估生产容量时，按实际网络、代理、业务和峰值并发重测。

@@ -2,35 +2,346 @@
 #include <stdio.h>
 #include <string.h>
 
-#define CHECK(v) do { if (!(v)) { fprintf(stderr,"failed at line %d\n",__LINE__); return 1; } } while (0)
-int register_version(traa_client *client, traa_handler_fn fn);
+#define CHECK(v)                                                               \
+    do {                                                                       \
+        if (!(v)) {                                                            \
+            fprintf(stderr, "failed at line %d\n", __LINE__);                  \
+            return 1;                                                          \
+        }                                                                      \
+    } while (0)
+int register_version(traa_client* client, traa_handler_fn fn);
 
-static void version(traa_request *r) { (void)r; }
+static const char* echo(const char* params, void* user) {
+    (void)user;
+    return params;
+}
+static const char* notice(const char* params, void* user) {
+    if (!strcmp(params, "{}"))
+        (*(int*)user)++;
+    return "{}";
+}
+static const char* version(const char* params, void* user) {
+    (void)params;
+    return (const char*)user;
+}
+static json_object* dispatch(traa_client* c, json_object* msg) {
+    json_object* reply= json_object_new_object();
+    traa_detail_dispatch(c, msg, reply);
+    return reply;
+}
+/* 字段缺失时 text_field 返回 NULL，先判空再比较，避免回归时直接崩溃。 */
+static int text_is(json_object* obj, const char* key, const char* want) {
+    const char* v= traa_detail_text_field(obj, key);
+    return v && !strcmp(v, want);
+}
+/* 用临时 Ed25519 密钥按协议格式构造签名 offer。 */
+static json_object* signed_offer(EVP_PKEY* key, const unsigned char pub[32],
+                                 long long expires) {
+    /* 签名原文：前缀、零字节分隔、接收方公钥、十进制到期时间。 */
+    unsigned char msg[sizeof("TraaAuth/3 signing") + 32 + 24]=
+        "TraaAuth/3 signing";
+    size_t off= sizeof("TraaAuth/3 signing");
+    memcpy(msg + off, pub, 32);
+    off+= 32;
+    int digits= snprintf((char*)msg + off, 24, "%lld", (long long)expires);
+    unsigned char sig[64];
+    size_t n= sizeof(sig);
+    EVP_MD_CTX* ctx= EVP_MD_CTX_new();
+    if (!ctx || digits <= 0 ||
+        EVP_DigestSignInit(ctx, NULL, NULL, NULL, key) != 1 ||
+        EVP_DigestSign(ctx, sig, &n, msg, off + (size_t)digits) != 1 ||
+        n != sizeof(sig)) {
+        EVP_MD_CTX_free(ctx);
+        return NULL;
+    }
+    EVP_MD_CTX_free(ctx);
+    char text[128];
+    json_object* offer= json_object_new_object();
+    int keylen= EVP_EncodeBlock((unsigned char*)text, pub, 32);
+    json_object_object_add(offer, "key",
+                           json_object_new_string_len(text, keylen));
+    int siglen= EVP_EncodeBlock((unsigned char*)text, sig, 64);
+    json_object_object_add(offer, "signature",
+                           json_object_new_string_len(text, siglen));
+    json_object_object_add(offer, "expires", json_object_new_int64(expires));
+    return offer;
+}
+/* 无连接覆盖：Base64 规范校验、offer 验签、密封与 AEAD 防篡改。 */
+static int crypto_cases(void) {
+    size_t n= 0;
+    unsigned char* raw= traa_detail_unbase64("TQ==", &n);
+    CHECK(raw && n == 1 && raw[0] == 'M');
+    free(raw);
+    CHECK(!traa_detail_unbase64("AB==", &n) && /* 非规范填充位 */
+          !traa_detail_unbase64("A A=", &n) && /* 带空白 */
+          !traa_detail_unbase64("AAA", &n) &&  /* 长度非 4 的倍数 */
+          !traa_detail_unbase64("", &n));      /* 空串 */
+    EVP_PKEY_CTX* pctx= EVP_PKEY_CTX_new_from_name(NULL, "ED25519", NULL);
+    EVP_PKEY* key= NULL;
+    CHECK(pctx && EVP_PKEY_keygen_init(pctx) > 0 &&
+          EVP_PKEY_keygen(pctx, &key) > 0);
+    EVP_PKEY_CTX_free(pctx);
+    unsigned char pin[32];
+    size_t pinlen= sizeof(pin);
+    CHECK(EVP_PKEY_get_raw_public_key(key, pin, &pinlen) == 1 &&
+          pinlen == sizeof(pin));
+    traa_detail_wire w;
+    memset(&w, 0, sizeof(w));
+    memcpy(w.pin, pin, sizeof(pin));
+    json_object* offer= signed_offer(key, pin, time(NULL) + 60);
+    CHECK(offer && traa_detail_verify_offer(&w, offer) &&
+          !memcmp(w.receiver, pin, sizeof(pin)));
+    json_object_put(offer);
+    /* 篡改 key、签名或签名长度、到期时间都被拒绝。 */
+    offer= signed_offer(key, pin, time(NULL) + 60);
+    CHECK(offer);
+    char* text= (char*)json_object_get_string(traa_detail_field(offer, "key"));
+    text[0]= text[0] == 'A' ? 'B' : 'A';
+    CHECK(!traa_detail_verify_offer(&w, offer));
+    json_object_put(offer);
+    offer= signed_offer(key, pin, time(NULL) + 60);
+    CHECK(offer);
+    text= (char*)json_object_get_string(traa_detail_field(offer, "signature"));
+    text[0]= text[0] == 'A' ? 'B' : 'A';
+    CHECK(!traa_detail_verify_offer(&w, offer));
+    json_object_put(offer);
+    offer= signed_offer(key, pin, time(NULL) + 60);
+    CHECK(offer);
+    json_object_object_del(offer, "signature");
+    json_object_object_add(offer, "signature", json_object_new_string("TQ=="));
+    CHECK(!traa_detail_verify_offer(&w, offer));
+    json_object_put(offer);
+    offer= signed_offer(key, pin, time(NULL) - 1);
+    CHECK(offer && !traa_detail_verify_offer(&w, offer));
+    json_object_put(offer);
+    /* 密封登录可被对端解封，导出的会话密钥加密回读一致。 */
+    EVP_PKEY_CTX* xctx= EVP_PKEY_CTX_new_from_name(NULL, "X25519", NULL);
+    EVP_PKEY* recv= NULL;
+    CHECK(xctx && EVP_PKEY_keygen_init(xctx) > 0 &&
+          EVP_PKEY_keygen(xctx, &recv) > 0);
+    EVP_PKEY_CTX_free(xctx);
+    unsigned char recv_pub[32];
+    size_t publen= sizeof(recv_pub);
+    CHECK(EVP_PKEY_get_raw_public_key(recv, recv_pub, &publen) == 1 &&
+          publen == sizeof(recv_pub));
+    const char* login= "{\"version\":3}";
+    json_object* envelope= json_object_new_object();
+    OSSL_HPKE_CTX* snd= traa_detail_seal_login(recv_pub, login, envelope);
+    CHECK(snd);
+    static const OSSL_HPKE_SUITE suite= {OSSL_HPKE_KEM_ID_X25519,
+                                         OSSL_HPKE_KDF_ID_HKDF_SHA256,
+                                         OSSL_HPKE_AEAD_ID_CHACHA_POLY1305};
+    size_t enclen= 0, bodylen= 0;
+    unsigned char* enc=
+        traa_detail_unbase64(traa_detail_text_field(envelope, "enc"), &enclen);
+    unsigned char* body= traa_detail_unbase64(
+        traa_detail_text_field(envelope, "body"), &bodylen);
+    CHECK(enc && body);
+    static const unsigned char info[]= "TraaAuth/3 login";
+#if OPENSSL_VERSION_NUMBER < 0x40000000L
+    /* OpenSSL 3.x：接收方私钥在创建 ctx 时传入。 */
+    OSSL_HPKE_CTX* rcv= OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, suite,
+                                          OSSL_HPKE_ROLE_RECEIVER, NULL, recv);
+    CHECK(rcv &&
+          OSSL_HPKE_decap(rcv, enc, enclen, info, sizeof(info) - 1) == 1);
+    OSSL_HPKE_CTX* rcv2= OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, suite,
+                                           OSSL_HPKE_ROLE_RECEIVER, NULL, recv);
+#else
+    /* OpenSSL 4.x：接收方私钥在 decap 时传入。 */
+    OSSL_HPKE_CTX* rcv= OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, suite,
+                                          OSSL_HPKE_ROLE_RECEIVER, NULL, NULL);
+    CHECK(rcv &&
+          OSSL_HPKE_decap(rcv, enc, enclen, recv, info, sizeof(info) - 1) == 1);
+    OSSL_HPKE_CTX* rcv2= OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, suite,
+                                           OSSL_HPKE_ROLE_RECEIVER, NULL, NULL);
+#endif
+    unsigned char* opened= (unsigned char*)malloc(bodylen ? bodylen : 1);
+    size_t openlen= bodylen;
+    CHECK(opened && rcv2 &&
+          OSSL_HPKE_open(rcv, opened, &openlen, NULL, 0, body, bodylen) == 1 &&
+          openlen == strlen(login) && !memcmp(opened, login, openlen));
+    /* 篡改密文后解封失败。 */
+#if OPENSSL_VERSION_NUMBER < 0x40000000L
+    CHECK(OSSL_HPKE_decap(rcv2, enc, enclen, info, sizeof(info) - 1) == 1);
+#else
+    CHECK(OSSL_HPKE_decap(rcv2, enc, enclen, recv, info, sizeof(info) - 1) ==
+          1);
+#endif
+    openlen= bodylen;
+    body[0]^= 1;
+    CHECK(OSSL_HPKE_open(rcv2, opened, &openlen, NULL, 0, body, bodylen) != 1);
+    /* AEAD 帧：两个方向各自封帧后对端开帧一致，方向误用与篡改必须被拒绝。 */
+    CHECK(traa_detail_keys(&w, snd));
+    traa_detail_wire peer;
+    memset(&peer, 0, sizeof(peer));
+    CHECK(traa_detail_keys(&peer, rcv));
+    char frame[96], saved[96];
+    const char* payload= "payload for AEAD check";
+    size_t plen= strlen(payload);
+    memcpy(frame, payload, plen);
+    CHECK(traa_detail_cipher(&w, 0, 1, (unsigned char*)frame, (int)plen) &&
+          w.tx == 1);
+    memcpy(saved, frame, plen + 16);
+    CHECK(traa_detail_cipher(&peer, 0, 0, (unsigned char*)frame, (int)plen) &&
+          peer.tx == 1 && !memcmp(frame, payload, plen));
+    memcpy(frame, payload, plen);
+    CHECK(traa_detail_cipher(&peer, 1, 1, (unsigned char*)frame, (int)plen) &&
+          peer.rx == 1);
+    CHECK(traa_detail_cipher(&w, 1, 0, (unsigned char*)frame, (int)plen) &&
+          w.rx == 1 && !memcmp(frame, payload, plen));
+    /* 失败的尝试同样消耗序号：协议要求失败后整条连接丢弃，序号不再复用。 */
+    memcpy(frame, saved, plen + 16);
+    CHECK(!traa_detail_cipher(&w, 1, 0, (unsigned char*)frame,
+                              (int)plen)); /* s2c 槽开 c2s 帧必须失败 */
+    memcpy(frame, saved, plen + 16);
+    frame[0]^= 1;
+    peer.tx= 0; /* 用原 nonce 重放篡改帧，必须失败。 */
+    CHECK(!traa_detail_cipher(&peer, 0, 0, (unsigned char*)frame, (int)plen));
+    OSSL_HPKE_CTX_free(snd);
+    OSSL_HPKE_CTX_free(rcv);
+    OSSL_HPKE_CTX_free(rcv2);
+    EVP_PKEY_free(recv);
+    EVP_PKEY_free(key);
+    free(opened);
+    free(enc);
+    free(body);
+    json_object_put(envelope);
+    return 0;
+}
 int main(void) {
-    traa_config cfg=TRAA_CONFIG_INIT("https://example.test","00000000-0000-0000-0000-000000000000",
-                                     "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
-    CHECK(!cfg.on_stop && !cfg.user && !cfg.on_update);
-    CHECK(*traa_strerror(TRAA_OK) && *traa_strerror(403) && *traa_strerror(-99));
-    CHECK(!strcmp(traa_last_error(NULL),traa_strerror(TRAA_INVALID)));
-    traa_client *c=NULL;
-    CHECK(traa_create(&cfg,&c)==0 && !traa_authorized(c));
+    traa_config cfg= TRAA_CONFIG_INIT(
+        "https://example.test", "00000000-0000-0000-0000-000000000000",
+        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    CHECK(!cfg.on_stop && !cfg.user);
+    CHECK(*traa_strerror(TRAA_OK) && *traa_strerror(403) &&
+          *traa_strerror(-99));
+    CHECK(!strcmp(traa_last_error(NULL), traa_strerror(TRAA_INVALID)));
+    traa_client* c= NULL;
+    CHECK(traa_create(&cfg, &c) == 0 && !traa_authorized(c));
     CHECK(!*traa_last_error(c));
-    int count=0;
-    CHECK(TRAA_ON(c,version,(count++,NULL))==0 && count==1);
-    CHECK(register_version(c,version)==TRAA_INVALID);
-    CHECK(!strcmp(traa_last_error(c),traa_strerror(TRAA_INVALID)));
-    CHECK(traa_on(c,"app_version",version,NULL)==0 && !*traa_last_error(c));
-    char *out=NULL;
-    CHECK(traa_call(c,"test","{}",&out)==TRAA_SESSION && !out);
-    CHECK(!traa_authorized(c) && !strcmp(traa_last_error(c),traa_strerror(TRAA_SESSION)));
-    CHECK(traa_call(c,"test","{\"session\":null}",&out)==TRAA_INVALID);
-    CHECK(traa_call(c,"confirm",NULL,&out)==TRAA_INVALID);
-    CHECK(traa_call(c,"test","[]",&out)==TRAA_INVALID);
-    CHECK(!strcmp(traa_last_error(c),traa_strerror(TRAA_INVALID)));
-    CHECK(traa_logout(c)==0 && !*traa_last_error(c));
+    char name[66];
+    memset(name, 'a', 65);
+    name[65]= 0;
+    CHECK(traa_on(c, name, echo, NULL) == TRAA_INVALID);
+    name[64]= 0;
+    CHECK(traa_on(c, name, echo, NULL) == TRAA_OK);
+    CHECK(traa_on(c, "9version", echo, NULL) == TRAA_INVALID);
+    const char* call= "{\"method\":\"version\",\"params\":{},\"id\":\"one\"}";
+    json_object *req= traa_detail_parse_object(call, strlen(call)),
+                *reply= NULL;
+    CHECK(traa_on(c, "version", echo, NULL) == TRAA_OK);
+    CHECK(register_version(c, NULL) == TRAA_INVALID);
+    CHECK(!strcmp(traa_last_error(c), traa_strerror(TRAA_INVALID)));
+    /* 失败的注册不得破坏同名 handler。 */
+    reply= dispatch(c, req);
+    CHECK(traa_detail_field(reply, "result"));
+    json_object_put(reply);
+    CHECK(register_version(c, version) == TRAA_OK && !*traa_last_error(c));
+    reply= dispatch(c, req);
+    CHECK(text_is(reply, "error", "no reply"));
+    json_object_put(reply);
+    char buffer[15 * 1024 + 2]= "{\"n\":1}";
+    CHECK(traa_on(c, "version", version, buffer) == TRAA_OK);
+    reply= dispatch(c, req);
+    strcpy(buffer, "[]");
+    CHECK(json_object_get_int(
+              traa_detail_field(traa_detail_field(reply, "result"), "n")) == 1);
+    CHECK(text_is(reply, "id", "one"));
+    json_object_put(reply);
+    reply= dispatch(c, req);
+    CHECK(text_is(reply, "error", "invalid reply"));
+    json_object_put(reply);
+    memset(buffer, ' ', sizeof(buffer) - 1);
+    buffer[0]= '{';
+    buffer[1]= '}';
+    buffer[sizeof(buffer) - 1]= 0;
+    reply= dispatch(c, req);
+    CHECK(text_is(reply, "error", "result too large"));
+    json_object_put(reply);
+    buffer[15 * 1024]= 0;
+    reply= dispatch(c, req);
+    CHECK(traa_detail_field(reply, "result"));
+    json_object_put(reply);
+    json_object_put(req);
+    int notifications= 0;
+    CHECK(traa_on(c, "notice", notice, &notifications) == TRAA_OK);
+    const char* batch=
+        "{\"type\":\"batch\",\"items\":["
+        "{\"type\":\"notify\",\"method\":\"notice\",\"params\":{}},"
+        "{\"type\":\"notify\",\"method\":\"unknown\",\"params\":{}},"
+        "{\"type\":\"notify\",\"method\":\"notice\",\"params\":{}}]}";
+    json_object* msg= traa_detail_parse_object(batch, strlen(batch));
+    atomic_store(&c->deadline, traa_detail_now_ms() + 5000);
+    CHECK(traa_detail_handle_message(c, msg) == TRAA_OK && notifications == 2 &&
+          !c->wire.http && !c->controls);
+    atomic_store(&c->deadline, 0);
+    json_object_put(msg);
+    /* 批次数、条目结构与未授权会话在本地校验，无需连接。 */
+    const char* invalid_batches[]= {
+        "{\"type\":\"batch\",\"items\":[]}",
+        "{\"type\":\"batch\",\"items\":[{\"type\":\"wat\",\"method\":\"test\","
+        "\"params\":{}}]}",
+        "{\"type\":\"batch\",\"items\":[{\"type\":\"call\",\"method\":\"test\","
+        "\"params\":{}}]}",
+        "{\"type\":\"batch\",\"items\":[{\"type\":\"call\",\"id\":\"one\","
+        "\"method\":\"9bad\",\"params\":{}}]}",
+        "{\"type\":\"batch\",\"items\":[{\"type\":\"call\",\"id\":\"one\","
+        "\"method\":\"test\",\"params\":[]}]}",
+    };
+    for (size_t i= 0; i < sizeof(invalid_batches) / sizeof(*invalid_batches);
+         i++) {
+        msg= traa_detail_parse_object(invalid_batches[i],
+                                      strlen(invalid_batches[i]));
+        CHECK(msg && traa_detail_handle_message(c, msg) == TRAA_VERIFY);
+        json_object_put(msg);
+    }
+    char many[2048];
+    int off= sprintf(many, "{\"type\":\"batch\",\"items\":[");
+    for (int i= 0; i < 17; i++)
+        off+= sprintf(many + off,
+                      "%s{\"type\":\"notify\",\"method\":\"notice\","
+                      "\"params\":{}}",
+                      i ? "," : "");
+    sprintf(many + off, "]}");
+    msg= traa_detail_parse_object(many, strlen(many));
+    CHECK(msg && traa_detail_handle_message(c, msg) == TRAA_VERIFY);
+    json_object_put(msg);
+    msg= traa_detail_parse_object(
+        "{\"type\":\"batch\",\"items\":[{\"type\":\"call\",\"id\":\"one\","
+        "\"method\":\"test\",\"params\":{}}]}",
+        strlen("{\"type\":\"batch\",\"items\":[{\"type\":\"call\",\"id\":"
+               "\"one\",\"method\":\"test\",\"params\":{}}]}"));
+    CHECK(msg && traa_detail_handle_message(c, msg) == TRAA_SESSION);
+    json_object_put(msg);
+    char* out= NULL;
+    CHECK(traa_call(c, "test", "{}", &out) == TRAA_SESSION && !out);
+    CHECK(!traa_authorized(c) &&
+          !strcmp(traa_last_error(c), traa_strerror(TRAA_SESSION)));
+    CHECK(traa_call(c, "test", "{\"session\":null}", &out) == TRAA_INVALID);
+    CHECK(traa_call(c, "confirm", NULL, &out) == TRAA_INVALID);
+    CHECK(traa_call(c, "test", "[]", &out) == TRAA_INVALID);
+    CHECK(!strcmp(traa_last_error(c), traa_strerror(TRAA_INVALID)));
+    /* 超过 16 KiB 的业务输入在写帧前拒绝，无需连接。 */
+    char oversized[16386]= "{\"x\":\"";
+    memset(oversized + 6, 'a', 16377);
+    oversized[16383]= '"';
+    oversized[16384]= '}';
+    oversized[16385]= 0;
+    atomic_store(&c->deadline, traa_detail_now_ms() + 5000);
+    CHECK(traa_call(c, "test", oversized, &out) == TRAA_INVALID && !out);
+    atomic_store(&c->deadline, 0);
+    /* 超过 98304 字节的帧上限在解析前拒绝。 */
+    char huge[98306]= "[";
+    memset(huge + 1, ' ', 98304);
+    huge[98305]= 0;
+    CHECK(traa_call(c, "test", huge, &out) == TRAA_INVALID && !out);
+    CHECK(traa_logout(c) == 0 && !*traa_last_error(c));
     traa_destroy(c);
-    cfg.public_key="invalid";
-    CHECK(traa_create(&cfg,&c)==TRAA_INVALID && !c);
-    puts("C11 lifecycle, reserved actions, pin and input checks OK");
+    cfg.public_key= "invalid";
+    CHECK(traa_create(&cfg, &c) == TRAA_INVALID && !c);
+    if (crypto_cases())
+        return 1;
+    puts("C11 callback replacement, snapshots, invalid and oversized results, "
+         "notifications, protocol bounds, crypto and lifecycle OK");
     return 0;
 }

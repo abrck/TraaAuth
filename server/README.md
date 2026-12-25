@@ -1,283 +1,223 @@
-# TraaAuth 服务端
+# TraaAuth 服务端部署与运维
 
-[首次部署](../docs/QUICK-START.md) · [备份与升级](#停止备份与升级) · [服务器维护](#服务器资源) · [软件项目](#软件项目) · [终端接口](#终端接口) · [管理接口](#管理接口) · [独立测试](#独立测试)
+[新机安装](#新机自动安装) · [手动部署](#手动部署) · [公网授权](#公网授权) · [备份与恢复](#停止备份与升级) · [升级](#升级前检查数据和客户端) · [排障](#日志和诊断) · [接口参考](API.md)
 
-## 部署
+TraaAuth 在 Linux 上运行，负责各款软件的授权校验、设备绑定和会话管理。安装后，两个端口默认只监听服务器的回环地址。
 
-在 Linux 服务器上使用服务账户启动。桌面端经管理接口连接：远程使用 HTTPS 代理，本机使用回环地址。终端 SDK 连接授权接口，默认地址为 `http://127.0.0.1:8081`。
-
-从项目根目录选择一种启动方式。
-
-| 部署方式 | 命令 | 需要的文件 |
+| 用途 | 宿主机默认地址 | 接口 |
 | --- | --- | --- |
-| 源码 | `TRAAUTH_TOKEN=… sh server/start.sh` | 同一版本的 `server/`、`shared/` 和根目录的 `.dockerignore`。首次构建需要联网，Docker 负责构建 HTTP 模块和工作台。 |
-| [离线包](../docs/RELEASE.md) | `TRAAUTH_TOKEN=… sh server/start.sh --offline` | 完整解压的服务端包。脚本加载 `server/image.tar` 并核对 `server/image.id`。 |
+| 软件授权 | `127.0.0.1:8081` | `GET /api/realtime`，升级为 `traaauth/3` |
+| 桌面管理 | `127.0.0.1:8080` | `POST /api/manage`，需要管理令牌 |
 
-脚本会保留已有的同名容器。首次创建套接字目录可能需要 `sudo`，也可请管理员提前创建，所有者为服务账户，权限为 `700`。设置 `TRAAUTH_TOKEN` 后即可用桌面端[连接服务器](../docs/QUICK-START.md#连接并创建软件)。
+管理端通过 SSH 访问 8080。对外提供服务时，仅将[授权域名](#公网授权)反向代理到 8081。管理端退出不影响用户登录和续验。
 
-### 启动参数
+## 新机自动安装
 
-在启动前设置环境变量。修改后需重新创建容器。主机重启后，使用原账户和配置再次运行启动脚本。
+全新 Ubuntu Server 24.04 x86_64 可按[发布版安装步骤](../docs/QUICK-START.md#安装服务端)部署。使用完整源码时，在仓库根目录执行以下命令。第一条只检查环境，第二条确认后安装。
 
-| 环境变量 | 默认值 | 用途 |
-| --- | --- | --- |
-| `TRAAUTH_CONTAINER` | `traaauth` | 容器名。下文的 Docker 命令使用默认名称。 |
-| `TRAAUTH_IMAGE` | `traaauth:source` | 源码构建的镜像名 |
-| `TRAAUTH_PUBLIC_PORT` | `8081` | 宿主机回环地址上的授权端口 |
-| `TRAAUTH_TOKEN` | 无 | 管理令牌，至少 24 个字符且不含空白。桌面端连接必需 |
-| `TRAAUTH_PORT` | `8080` | 设置 `TRAAUTH_TOKEN` 后，宿主机回环地址上的管理端口 |
-| `TRAAUTH_DATA` | `server/data/` | 数据库和签名身份。自定义目录建议使用绝对路径。 |
-| `TRAAUTH_USER` | 当前 UID 和 GID | 格式为 `UID:GID`。该用户需要读写数据、软件项目及模板，并拥有套接字目录。 |
-| `TRAAUTH_SOCKET_DIR` | `/run/traaauth` | 宿主机上的管理套接字目录，修改时需同步更新代理配置中的路径 |
-| `TRAAUTH_NOFILE` | `65536` | 容器进程可打开的文件描述符上限 |
+```bash
+bash server/install.sh --check
+bash server/install.sh
+```
+
+看到「服务已就绪」后保存管理令牌，按[接入指南](../docs/QUICK-START.md#连接并创建软件)创建软件并验证授权。
+
+安装器在 `/opt/traaauth` 部署服务，使用专用账户。systemd 开机时从本地镜像启动。以下命令在服务器终端运行，适用于自动安装的实例。
+
+| 任务 | 命令 |
+| --- | --- |
+| 检查本机服务 | `sudo traaauth status` |
+| 查看最近 30 条日志 | `sudo traaauth logs` |
+| 启动、停止、重启 | `sudo traaauth start`、`sudo traaauth stop`、`sudo traaauth restart` |
+| 在私密交互终端查看令牌 | `sudo traaauth token` |
+| 停服备份 | `sudo traaauth backup` |
+| 解包到新目录 | `sudo traaauth restore 备份文件 新目录` |
+| 预览授权站点 | `sudo traaauth https api.example.com --preview` |
+
+### 管理令牌
+
+管理令牌能管理整台服务器。限制 Docker 访问权，妥善保管权限为 `0600` 的 `/opt/traaauth/service.env`。怀疑令牌泄露时先限制管理入口，然后轮换令牌。
+
+1. 通知管理员保存草稿并关闭管理窗口。重启会结束在线会话。
+2. 用密码管理器生成随机令牌，例如 32 字节随机值的十六进制表示。
+3. 运行 `sudoedit /opt/traaauth/service.env`，只替换 `TRAAUTH_TOKEN`。保留 `TRAAUTH_USER`、文件属主、权限和服务端签名身份。
+4. 运行 `sudo traaauth restart` 和 `sudo traaauth status`。重新打开桌面端，确认旧令牌被拒绝，新令牌可连接，签名公钥未变。
+
+### 安装中断
+
+| 停在哪一步 | 处理办法 |
+| --- | --- |
+| 下载或构建失败 | 检查 GitHub、Ubuntu 软件源、Docker Hub 和 Tarantool 软件源。已安装的软件包会保留 |
+| 提示账户或目录已存在 | 用 `getent passwd traaauth` 核对账户，检查 `/opt/traaauth` 和现有服务。保留已有数据，先确认安装阶段 |
+| systemd 连续启动失败 | 查 `sudo traaauth logs`。修复端口或权限问题后运行 `sudo systemctl reset-failed traaauth` 和 `sudo traaauth start` |
+
+仅当账户、服务目录、`service.env` 和镜像已经就位，且确认缺少命令和服务单元时，才补装这两个文件。
+
+```sh
+sudo install -m 0755 /opt/traaauth/server/deploy/traaauth /usr/local/bin/traaauth
+sudo install -m 0644 /opt/traaauth/server/deploy/traaauth.service /etc/systemd/system/traaauth.service
+sudo systemctl daemon-reload
+sudo systemctl enable --now traaauth
+```
+
+## 公网授权
+
+先把授权域名的 A 记录和使用中的 AAAA 记录指向服务器，允许 TCP 80、443。把下列示例域名换成自己的域名。已有站点或证书时，先看[反向代理](#反向代理)，手工合并所需配置。
+
+```sh
+sudo traaauth https api.example.com --preview
+sudo traaauth https api.example.com
+sudo systemctl status certbot.timer --no-pager
+sudo certbot renew --cert-name traaauth-api.example.com --dry-run
+```
+
+第一条只预览。确认后，第二条安装 Nginx 和 Certbot，写入 `/etc/nginx/conf.d/traaauth-public.conf`，配置证书续期后重载。保留 80 端口供 webroot 验证。
+
+从外部网络用测试卡登录，等一次自动续验，再退出、重登。`sudo traaauth status` 只检查本机服务。证书申请失败时，先运行 `sudo certbot certificates` 和 `sudo nginx -t`，再查 DNS、防火墙和 Nginx 日志。
 
 ### 反向代理
 
-[示例配置](deploy/nginx.conf)分开处理授权和管理请求。将需要的配置放入 Nginx 的 `http` 块，替换域名、证书和密码文件。
+[参考配置](deploy/nginx.conf)放在 Nginx 的 `http` 块中。按需选取站点，替换域名和证书。保留原配置，`sudo nginx -t` 通过后再运行 `sudo systemctl reload nginx`。切换失败时恢复原站点和域名。
 
-- **终端授权**只需转发 `POST /api/key` 和 `POST /api/call`。对外使用 HTTPS。长轮询最长等待 20 秒，代理读取超时应更长。检查代理的 `worker_connections` 和进程上限，给客户端与上游连接都留出余量。
-- **桌面管理**使用 HTTPS 和管理令牌。由代理透传 `Authorization` 与 `X-Traaauth-Software`，转发到本机令牌接口。客户端自行声明软件作用域，令牌持有者已具备全部管理权限。管理接口请勿直接暴露到公网。
-- **Web 和移动管理**使用 HTTPS、独立的 HTTP Basic 身份验证和软件子域名。由代理覆盖 `X-Traaauth-Software`。仅允许可信的代理进程访问私有套接字，不要放宽目录权限或转发维护请求。
-- **记录来源 IP**时，将 `TRAAUTH_TRUSTED_PROXY` 设为服务端实际看到的代理 IP，由该代理覆盖 `X-Real-IP`。其他来源的转发地址会被忽略。卡密记录首次绑定 IP，会话和操作记录显示各自的请求 IP。
+- **授权站点**　只公开 `GET /api/realtime`。向上游转发 HTTP/1.1、`Connection: Upgrade` 和 `Upgrade: traaauth/3`。升级成功返回 `101`，之后双向转发二进制帧。每个终端占用客户端和上游各一条连接。
+- **管理站点**　只供可信管理网络使用。通过 HTTPS 转发 `POST /api/manage`，保留 `Authorization` 和 `X-Traaauth-Software`。管理端口不得直接暴露到公网。
+- **来源地址**　需要记录来源 IP 时，把 `TRAAUTH_TRUSTED_PROXY` 设为服务实际看到的代理 IP，由该代理覆盖 `X-Real-IP`。其他来源的转发地址会被忽略。
+- **健康检查**　在服务器本机请求 `GET /health`。私有管理套接字目录保持 `0700`。
 
-### 在宿主机手工构建
+## 手动部署
 
-需要自行编译 HTTP 模块和前端时，可直接挂载源码运行。准备 Docker、C 编译器、LuaJIT 2.1 开发头文件、curl、tar、sha256sum、Node.js 和 npm。先停止原容器，在项目根目录执行。
+在 Linux 上用能执行 `docker info` 的服务账户，从仓库根目录按[源码启动步骤](../docs/QUICK-START.md#从源码启动)设置管理令牌。脚本遇到同名容器会停止，不会替换已有容器。
 
-```sh
-(
-    set -e
-    cd server
-    sh install-http.sh
-    (cd ui && npm ci && npm run build)
-    sh run-container.sh
-)
-```
+| 场景 | 命令 |
+| --- | --- |
+| 从同版 `server/` 和根目录 `.dockerignore` 构建 | `sh server/start.sh` |
+| 使用备份中的 `server/image.tar` 和 `server/image.id` | `sh server/start.sh --offline` |
+| 在前台查看错误 | 在上述启动命令末尾加 `--foreground` |
+| 停止默认容器 | `docker stop traaauth`，宿主机上的数据和项目保留 |
 
-这种方式在前台运行，直接挂载宿主机的 `server/`。请提前准备好套接字目录。核心改动需重启，界面宿主改动需重新构建前端。
+主机重启后用原账户和配置再次启动。需要直接挂载源码时，在 `server/` 下用 `tt rocks install http 1.9.1` 安装依赖，再运行 `sh run-container.sh`。此方式还需 C 编译器和 Tarantool 开发头文件。
+
+### 启动参数
+
+启动前设置。更改后重新创建容器。自动安装的服务从 `/opt/traaauth/service.env` 读取环境变量。
+
+| 变量 | 默认值 | 影响 |
+| --- | --- | --- |
+| `TRAAUTH_TOKEN` | 未设置 | 至少 24 个无空白的可见 ASCII 字符。未设置时不开启桌面管理端口 |
+| `TRAAUTH_PORT` / `TRAAUTH_PUBLIC_PORT` | `8080` / `8081` | 宿主机回环地址上的管理端口和授权端口 |
+| `TRAAUTH_CONTAINER` / `TRAAUTH_IMAGE` | `traaauth` / `traaauth:source` | 容器名和源码构建镜像名 |
+| `TRAAUTH_DATA` | `server/data/` | 数据库和签名身份。自定义目录建议使用绝对路径 |
+| `TRAAUTH_USER` | 当前 UID:GID | 需能读写数据、项目和模板，并拥有套接字目录 |
+| `TRAAUTH_SOCKET_DIR` | `/run/traaauth` | 私有套接字目录，权限 `0700`。首次创建可能需要 sudo |
+| `TRAAUTH_NOFILE` | `65536` | 容器进程的文件描述符上限 |
+| `TRAAUTH_TRUSTED_PROXY` | 未设置 | 可信代理地址 |
+| `TRAAUTH_MAINTENANCE` | 关闭 | 设为 `1` 后允许[维护服务器资源](#服务器资源) |
 
 ## 停止、备份与升级
 
-1. 保存草稿，记录服务账户、版本和启动参数。用 `docker stop traaauth` 停服。容器会自动移除，数据和软件项目保留在宿主机。
-2. 一起备份数据库、签名身份、软件项目、模板和当前版本源码。默认都在 `server/` 下，源码部署还需保留 `shared/` 和 `.dockerignore`。如设置了 `TRAAUTH_DATA`，在同一次停服期间备份实际数据目录。**备份包含签名私钥和卡密原文**，请限制访问，单独保管。
-3. 在新目录恢复同一次备份的数据库和 `server/resources/`。合并自定义核心、`server/templates/` 与 `server/ui/template/`。旧版直接定制过 `server/ui/src/` 时，把定制版放到 `server/ui/template/`，让新版 `ui/src/` 参与构建。
-4. 按原配置启动，核对签名公钥、软件项目、卡密和设备，再从终端登录。需要回退时先停新服务，另存新数据，再恢复旧版本和升级前的整套备份。回退会丢失备份后的写入。
+**备份包含签名私钥和卡密原文。** 在业务空闲时操作，先保存草稿、收齐需要保留的回执。把备份转存到受保护的异地位置，核对两端的 SHA-256。
+
+### 自动安装实例
+
+选择尚不存在的归档路径。省略文件名时，备份写入 `/opt/traaauth-年月日-时分秒.tar.gz`。
+
+```sh
+sudo traaauth backup /opt/traaauth-backup.tar.gz
+sudo traaauth status
+sudo sha256sum /opt/traaauth-backup.tar.gz
+```
+
+运行中的服务会请求确认并短暂停服。即使归档失败，命令也会尝试恢复原服务。分别检查归档结果和服务状态。原先已停服的实例会保持停止。
+
+| 归档包含 | 需要另存 |
+| --- | --- |
+| 服务端目录、本地镜像、默认数据目录、签名身份、模板和软件项目 | `service.env`、系统服务、TLS 配置与证书、外部数据目录、桌面端 `workspace/` 和 `.local/` |
 
 ### 在空目录演练同版恢复
 
-以下命令适用于已停服、使用默认目录的源码部署。从项目根目录执行，保持原实例停止，避免占用同一套接字、端口或容器名。
+恢复只接受可信归档。指定一个**尚不存在**的目录。下列命令只解包，不启动副本，也不切换原服务。
 
 ```sh
-(
-    set -eu
-    umask 077
-    mkdir ../recovery-check
-    tar -czf ../recovery-check/backup.tar.gz server shared .dockerignore
-    cd ../recovery-check
-    mkdir restored
-    tar -xzf backup.tar.gz -C restored
-    cd restored
-    sh server/start.sh
-)
+sudo traaauth restore /opt/traaauth-backup.tar.gz /opt/traaauth-check
 ```
 
-离线部署请归档完整解压目录，恢复后运行 `sh server/start.sh --offline`。外部数据目录需恢复到独立路径并重新设置 `TRAAUTH_DATA`。核对持久数据和原项目后再登录，重启后临时会话应为空。卡密导出、源码包和镜像都无法单独恢复业务。
+在原机演练时先停原服务，避免端口和套接字冲突。**以下命令只适用于默认数据目录和同版镜像。** 设置了 `TRAAUTH_DATA` 时，先恢复外部数据到独立路径。核对副本使用的变量指向恢复目录，防止读写原库。
+
+```sh
+sudo traaauth stop &&
+sudo sh -c 'set -a; . /opt/traaauth/service.env; sh /opt/traaauth-check/server/start.sh --offline'
+```
+
+先核对软件 ID、签名公钥、卡密、设备和项目文件。重启后临时会话应为空。再用测试卡登录。确认副本使用默认容器名后，停止副本并恢复原服务。
+
+```sh
+sudo docker stop traaauth &&
+sudo traaauth start &&
+sudo traaauth status
+```
+
+换机时先在新机完成同版安装并停服，核对专用账户 UID、GID 和文件归属。保留新机原目录，再用恢复出的 `server/` 切换服务。使用新机管理令牌，签名公钥应与原机一致。避免两份副本同时对外服务。
+
+### 源码部署的备份
+
+1. 记录服务账户、版本和启动参数，停止容器。
+2. 同一次停服期间备份 `server/`、根目录 `.dockerignore` 和实际的 `TRAAUTH_DATA`。确保包含数据库、签名身份、`resources/` 和定制模板。
+3. 恢复到独立目录，核对权限。若数据目录在项目外，显式指定恢复后的路径。保持原服务停止，按原方式启动并核对数据。
 
 ### 升级前检查数据和客户端
 
-- **数据库**支持空库或六字段的 `applications` 表，字段依次为 `id, name, enabled, revision, source, settings`。`source` 为空字符串，`settings` 是映射。旧库仍用五字段、内嵌源码或缺少项目配置时，请先在旧版副本完成迁移，勿直接清空字段或覆盖各软件的策略。
-- **授权协议**要求 `version=2`。服务端、软件业务和终端 SDK 需配套更新。核对 [main.lua](templates/main.lua) 注册的 `poll`、`confirm`、`reply` 及其依赖，保留各软件的定制逻辑。升级后终端需重新登录。
-- **工作台**按软件保留源码。先核对已有软件的 `backend/` 和 `config/`，再合并所需的 `frontend/` 及其中的 `shared/`。例如，旧软件要支持拖放目录，需合入 `files.ts`、`ResourceTree.svelte` 和 `Explorer.svelte`。独立模板也需同步。
-- **桌面端**涉及原生命令时需[重新打包](../docs/DEVELOPING.md#桌面客户端)。升级前备份本地工作区，安装后按需合并 `client/src/workbench/` 的改动。只构建前端不会更新原生命令。
-
-## 日志和诊断
-
-| 要查什么 | 从哪里看 |
+| 检查对象 | 切换条件 |
 | --- | --- |
-| 进程启动失败 | `docker logs --tail 100 traaauth`。容器已移除时，在原启动命令末尾加 `--foreground` 查看错误。 |
-| 启动、监听、保存及错误摘要 | 主窗口的「服务器日志」。当前进程保留最近 512 条，重启后清空。 |
-| 公开业务提示「软件处理失败」 | 当前软件的「运行诊断」。按操作和时间定位，点「打开源码」，保存修复后用原输入重试。每款软件保留最近 50 组运行错误，重启后清空。 |
-| 表结构、字段与索引 | 主窗口的「数据库结构」。只读，不显示业务行或密钥值。 |
+| 数据库 | 空库，或 `applications` 按顺序包含 `id, name, enabled, revision, source, settings`。`source` 为空字符串，`settings` 为映射。格式不符先在副本迁移 |
+| 软件项目 | 逐款合并定制。核对 `frontend/native/App.json`、全部引用、`backend/main.lua` 的 `internal.push` 和 `internal.close`、项目配置与[概览字段](API.md#软件与卡密) |
+| 授权链路 | 服务端、代理、Lua 和 C11 终端同步使用 TraaAuth/3。验证登录、续验、下发、回执、退出和重新登录 |
+| 桌面端 | 解压到新目录，按[升级与修复](../docs/NATIVE.md#升级与修复)合并本地定制 |
 
-服务器日志和数据库结构只在服务器范围读取，无需开启维护。运行诊断不保存请求参数或原始调用栈。登录、退出与解绑见该软件的「操作记录」。
+任何一项不符都应暂停切换。回退前停新服务，另存新增数据，再恢复同一时点的服务端、数据、项目及配套代理、桌面和 SDK。回退到备份时点会丢失之后的写入。
+
+### 退出运营
+
+只停一款软件时，先通知用户并停用该软件。删除软件会清除业务数据和会话，磁盘项目目录仍保留。
+
+整机下线时先完成异地备份。运行 `sudo systemctl disable --now traaauth.service`，用 `systemctl is-active traaauth.service` 确认状态为 `inactive`。
+
+分别处理站点、证书和凭据，保留共享服务。删除数据库、项目和备份前单独确认保留期。
 
 ## 服务器资源
 
-维护默认关闭。维护账户可以修改下次启动时以服务身份执行的代码。仅在可信的维护时段[停服备份](#停止备份与升级)后开启。
+维护权限允许修改下次以服务身份执行的代码。默认关闭。先停服备份，只在可信维护时段设置 `TRAAUTH_MAINTENANCE=1` 并重启。主窗口从「服务器工具」打开「服务器资源」。
 
-```sh
-TRAAUTH_MAINTENANCE=1 TRAAUTH_TOKEN=… sh server/start.sh
-```
-
-在主窗口的软件列表打开「服务器资源」。请求经管理接口进入 `maintenance` 范围。服务端将宿主机 `server/` 挂载为 `/project:rw`。保存核心需要在对应目录创建和替换文件的权限。
-
-| 工作台路径 | 可以做什么 | 生效范围 |
-| --- | --- | --- |
-| `/ui/src/`、`/templates/` | 编辑模板，在同一根目录内管理文件。受保护的入口不可改名或删除。 | 之后创建的软件 |
-| `/init.lua`、`/apps.lua`、`/core/` 中列出的文件 | 仅编辑内容。保存时检查 Lua 语法。 | 重新部署后的整台服务 |
-| `/sdk/` | 查阅 SDK 源码 | 只读 |
-
-首次开启维护时，若 `server/ui/template/` 不存在，启动脚本会从 `server/ui/src/` 复制一份。工作台里的 `/ui/src/` 指向这份独立模板。以后即使关闭维护，已有模板仍优先使用。
-
-维护结束后停服，去掉 `TRAAUTH_MAINTENANCE` 再启动。改过核心时从完整源码重建，离线镜像仍含旧代码。启动失败时从备份还原对应源码，保留数据库和软件项目。
-
-## 软件项目
-
-创建软件时，服务端将前端、Lua 业务和配置复制到 `server/resources/<软件 ID>/`。后续从这个目录加载。删除软件会删除业务数据和会话，磁盘上的项目目录会保留。
-
-| 项目路径 | 用途 |
+| 路径 | 修改何时生效 |
 | --- | --- |
-| `frontend/App.svelte` | 工作台入口。活动栏、资源树、概览、卡密、会话和自定义数据页都来自本项目 |
-| `backend/main.lua` | 注册管理和公开业务。登录、确认、回调、设备和卡密规则在同目录的模块中 |
-| `config/settings.lua` | 验证间隔和会话有效期。软件选项明确指定的值优先 |
-| `config/policy.lua` | 当前软件的选项校验、会话重置条件和管理操作限制 |
-| `resources/` | 图片、文档及自定义资源。也可在项目根目录创建其他文件和目录 |
+| `/native/`、`/templates/` | 只影响之后创建的软件。受保护入口不可改名或删除 |
+| `/init.lua`、`/apps.lua`、`/core/` | 保存时检查 Lua 语法。使用镜像部署时，从修改后的源码重建并部署 |
+| `/sdk/` | 只读 |
 
-[上传文件和文件夹](../docs/USER-GUIDE.md#上传和下载文件)时，普通文件限 8 MiB，单块限 256 KiB。每款软件同时保留一个分块上传，3 分钟后过期。工作台代码限 512 KiB，业务 Lua 模块限 64 KiB。
+首次开启维护时，启动脚本将 `server/native/` 复制到 `server/native-template/`。只要定制目录存在，关闭维护或重建后仍优先使用它。已有软件从[自己的项目](API.md#软件项目)加载。
 
-Lua 用 `require` 加载模块时，先查项目根目录，再查 `backend/`。`ctx.read_resource("resources/说明.txt")` 可读取当前项目内的文本，最多 512 KiB。移动模块前，先在新位置创建文件并更新引用，再删除旧文件。若入口或配置试加载失败，保留原文件和运行中的规则。
+维护时 `server/` 挂载到 `/project:rw`，服务账户需要创建和替换文件的权限。结束时移除维护变量并重启。原离线镜像不含新核心代码。
 
-### 处理文件冲突
+## 日志和诊断
 
-在原标签点击「比较更改」，对照只读的「服务器版本」编辑「本地草稿」。
-
-- **完成合并**保留整理后的草稿。按 Ctrl+S 才会写回服务器。期间文件再次变化时请重新核对。
-- **采用服务器版本**替换本地草稿，可撤销。
-- **关闭比较**保留草稿和冲突。文件已删除时，先复制草稿，待文件恢复后再重新读取。
-
-## 软件与卡密
-
-[卡密管理](../docs/USER-GUIDE.md#管理卡密和设备)支持随机生成和指定卡密。随机卡长 8–64 位，前缀后至少保留 6 位随机字符。每次最多生成 10,000 张，每批最多提交 100 张。指定卡密为 1–128 字节，不能包含空白、逗号和控制字符。
-
-### 编辑、续期与导入
-
-| 操作 | 对现有授权的影响 |
+| 现象 | 从这里查 |
 | --- | --- |
-| 修改备注 | 不影响在线会话 |
-| 延长有效期 | 未激活的卡调整可用时长，已激活的卡从原到期时间续算。已过期的卡延长后仍可能过期，请先预览。 |
-| 缩短、重设有效期或修改设备上限、可解绑次数 | 结束这张卡的当前会话 |
-| 冻结或封禁 | 冻结会暂停未到期的有效期，解冻时补回冻结时间。封禁只阻止使用。 |
-| 结束单次会话 | 保留设备绑定、解绑次数和其他会话 |
-| 管理员解绑 | 结束这张卡的所有会话，不扣自助解绑次数。卡密页解绑会清除该卡全部绑定。 |
+| 自动安装的服务无法启动 | `sudo traaauth logs`，检查端口、目录权限和镜像 |
+| 手动启动失败 | `docker logs --tail 100 traaauth`。容器已移除时用 `--foreground` 重现 |
+| 要查监听、保存或进程错误 | 主窗口「服务器日志」，当前进程最近 512 条 |
+| 终端提示「软件处理失败」 | 软件窗口「运行诊断」，按操作和时间定位。每款软件最多 50 组，重启清空 |
+| 要查表、字段和索引 | 主窗口「数据库结构」，只显示结构 |
+| 要查登录、退出或解绑 | 软件窗口「操作记录」。默认业务保留最近 500 条 |
 
-单列 TXT 每行一张，参数取自表单。详细 TXT、CSV 或 JSON 的文件参数优先。保留有效期和备注建议使用详细 JSON。点击「解析预估」核对差异和跳过项，确认后分批导入。已有卡不覆盖，某批冲突时，之前成功的批次仍保留。导入不迁移设备、会话、历史记录或软件项目。
-
-### 登录选项
-
-- 新软件默认开启**校验设备**。开启时，按每张卡密的设备限制绑定，默认一台。关闭时，不同设备标识可同时登录，同一个设备标识只占用一个会话。没有提供标识的请求共享一个名额。设备标识由终端提供，不能证明硬件身份。
-- **免费模式**开启时，任意字符串均可作为卡密联网登录，跳过设备绑定和卡密激活，仍需联网。更改免费模式、设备校验、验证间隔、会话有效期或停用软件都会结束现有会话。
-- 新发卡默认允许自助解绑一次。旧软件若没有设置设备校验策略，沿用每张卡的设备上限。
-- 重启后在线和近期会话清空。每款软件持久保留最近 500 条操作记录。
-
-## 终端接口
-
-使用 [C11 SDK](sdk/c/README.md) 或 [Lua SDK](../docs/LUA-SDK.md) 接入。通过可信的「概览 → 接入信息」取得软件 ID 和 Ed25519 签名公钥，随终端发布。不要信任未经验证的首次 HTTP 响应提供的签名公钥。迁移时请保留服务端签名身份。
-
-SDK 通过 `POST /api/key` 获取并验证临时公钥，再向 `POST /api/call` 发送加密请求。两端时钟需同步。输入上限 16 KiB，失败不自动重试。代理仍可见 IP、时间和报文大小。
-
-| 操作名 | JSON 字段 | 成功结果 |
-| --- | --- | --- |
-| login | key，绑定时还需 device | session、valid_for（秒）、expires（限时卡） |
-| poll | session | type 为 verify、call 或 idle |
-| confirm | session、challenge | valid_for（秒） |
-| reply | session、id、result 或 error | accepted |
-| unbind | session | unbound、remaining |
-| logout | session | logged_out |
-
-登录冲突返回 409，软件停用、授权无效、到期和设备超限返回 403，无效会话返回 401。解绑、封禁、撤销或停用会立即作废相应的服务端会话。正在等待的终端会被唤醒并重新验证。需要逐次验证的操作应先获得服务端确认。
-
-默认由服务端在登录后 5–10 秒发起首次确认，之后每 10 秒确认一次。SDK 收到 `verify` 时回传本次 `challenge`。默认 30 秒未确认会释放名额。永久卡也需联网。断网、超时或验证失败后，宿主应停用受保护功能，重新登录成功后再恢复。
-
-### 服务端调用客户端函数
-
-终端通过 `traa_on` 或 `client.on` 注册函数。管理端用 `activity` 的 `mode='sessions'` 取得在线记录的 `id`，作为 `session_id`，不要传登录凭据。
-
-1. 调用 `client_call`，传入 `session_id`、`method` 和 `params`。先返回调用 ID，让事务提交。
-2. 在另一次请求中将该 ID 传给 `client_result`。`pending` 表示等待中，`done` 和 `error` 分别返回结果或错误，`expired` 表示已过期或不存在。
-
-每个会话只能有一项待答调用，30 秒未答复即过期。结果保留 60 秒。授权判断由服务端完成。
-
-## 自定义业务
-
-[业务入口](templates/main.lua)返回 包含 `run`、`manage` 和 `public` 的操作表。`run` 用于文本预览，`manage` 只接受管理请求，`public` 只接受终端请求。保存时用空输入试运行预览，业务操作在下次请求时执行。
-
-通过 `ctx.input` 读取参数，`ctx.settings` 读取软件选项。业务函数返回可编码为 JSON 的表，结果上限 64 KiB。每次调用独立执行事务。异常或 `ctx.reject(4xx, message)` 会回滚本次持久与临时数据变更。只有可信管理员可以提交脚本，Lua 与数据库共享进程。
-
-| 能力 | 用途 |
-| --- | --- |
-| `ctx.json_size(value)` | 计算 JSON 编码字节数。默认 `catalog`、`overview` 每次最多取 100 张卡，`activity` 的会话列表最多取 80 条。沿 `after` 读到末页，单次结果上限 64 KiB |
-| `ctx.name`、`ctx.now` | 软件名、服务器 Unix 时间（秒） |
-| `ctx.data.get(key)`、`set(key, value)`、`delete(key)` | 当前软件专用的持久数据，键长 1–256 字节，单个值上限 64 KiB |
-| `ctx.data.get_many(keys)`、`ctx.live.get_many(keys)` | 按键数组批量读取当前软件的记录，至多 20 个键，返回键到值的映射，忽略缺失和已过期的记录 |
-| `ctx.data.page(prefix, after)` | 按非空键前缀分页，每页至多 20 条，返回记录和下一页游标 |
-| `ctx.live.get(key)`、`set(key, value, ttl)`、`delete(key)` | 临时数据，ttl 单位为秒。到期立即不可读，后台定时清理。停用会清空临时数据 |
-| `ctx.live.count(prefix)`、`ctx.live.delete_prefix(prefix)` | 统计未过期的临时记录，或清除当前软件内指定前缀的记录 |
-| `ctx.live.counts(first, last)` | 按等长前缀统计当前软件未过期的临时记录，包含两端，返回有记录的前缀和数量 |
-| `ctx.random()`、`ctx.sha256(text)` | 32 字节随机数的十六进制文本、SHA-256 摘要 |
-
-### 查看和编辑自定义数据
-
-「自定义数据」管理当前软件的 `ctx.data`。键为 1–256 字节的 UTF-8 文本，`license:`、`audit:` 前缀和 `audit_serial` 留给内置业务。`ctx.live` 不在这里显示。
-
-值为最多 64 KiB 的完整 JSON 文本。对象键名不能重复。`false`、`0` 和空字符串都是有效值。删除请用删除操作，根值不接受 `null`。绝对值超过 `9007199254740991` 的数字请用字符串。发生冲突时，先核对服务器原文再保存或删除。
-
-## 管理接口
-
-桌面端向管理接口发送 `POST /api/manage`，远程经 HTTPS 代理，本机使用回环地址。JSON 请求上限 512 KiB，含原文、新内容和编码开销。成功返回 `protocol = "traaauth/1"` 和 `data`，失败返回 `error`。软件窗口用 `X-Traaauth-Software` 指定软件 ID。`revision` 取自当前软件摘要，版本变化时返回 409。
-
-桌面端连接需要管理令牌。在启动前配置 `TRAAUTH_TOKEN`，至少 24 个字符且不含空白。容器会映射 `127.0.0.1` 上的 `TRAAUTH_PORT`，默认 8080。请求使用 Bearer 令牌。管理接口具备资源维护、服务器日志和数据库结构等完整能力，请勿直接暴露到公网，远程访问必须经 TLS 代理。
-
-| op | 其他字段 | 结果 |
-| --- | --- | --- |
-| server_logs | after, started（可选） | 当前进程的事件摘要，仅服务器范围 |
-| database_schema | 无 | 空间、字段和索引，仅服务器范围 |
-| workspace | version（可选） | 版本、目录、文件标记、可写范围和界面模块，未变时只返回版本 |
-| read_resource | path | UTF-8 文本和文件标记 stamp，或预览信息 |
-| import_resource | path, size, offset, source, expected, transfer | 仅软件范围。source 是 Base64 分块。替换时传原文件标记 expected，续传时使用上次返回的 transfer 和 offset。 |
-| create_source | parent, name, folder | 新文件或目录的路径 |
-| save_source | path, expected, source | 保存后的路径，原文与 expected 不符时返回 409 |
-| move_source | path, parent, name | 移动或改名后的路径，目录及其子项一起校验 |
-| delete_source | path | 删除的资源路径，Lua 试加载失败时返回 422 |
-| list | 无 | 软件摘要列表 apps |
-| signing_key | 无 | 签名公钥 public_key |
-| create | name, settings（可选） | 软件摘要 |
-| edit | id, revision, name, settings | 更新名称和选项，返回软件摘要 |
-| open | id | 软件摘要及 source |
-| save | id, revision, source | 更新后的软件摘要 |
-| rename | id, revision, name | 更新后的软件摘要 |
-| enable | id, revision, enabled | 更新后的软件摘要 |
-| run | id, input | output 和 revision |
-| options | id | 当前软件的已保存选项及项目默认值，省略 id 时仅允许未限定软件的管理端读取模板默认值 |
-| actions | id | public 和 manage 操作名列表 |
-| invoke | id, revision, action, input | 对应管理操作的返回值 |
-| diagnostics_list | id, revision | 限当前软件管理范围。items 按时间倒序，含 serial、time（Unix 秒）、action、message 和可确认的 path、line、stamp |
-| data_list | id, revision, input | 按 prefix 和 after 分页，返回 rows 和下一页游标，每页最多 20 条 |
-| data_read | id, revision, input | 传 key，返回完整 JSON 原文 source |
-| data_create | id, revision, input | 传 key 和 source，已有键返回 409 |
-| data_save | id, revision, input | 传 key、expected 和 source，原文已变返回 409 |
-| data_delete | id, revision, input | 传 key 和 expected，只删除原文一致的记录 |
-| delete | id, revision | 删除软件及其全部业务数据，返回 id |
-
-`settings` 包含 `description`（最多 500 个字符）、`verify_device` 和 `free_mode`（布尔值）。新建软件省略 `verify_device` 时默认开启。编辑时省略则保留原值，包括旧软件的按卡策略。
-
-`data_*` 操作要求软件范围与 `id` 一致。`expected` 按字节比较，请原样传回上次读取的 `source`。自定义管理白名单时，在 `config/policy.lua` 的 `before_manage(ctx)` 中按需允许对应操作。
+查看日志和表结构无需开启资源维护。运行诊断不记录请求参数或原始调用栈。
 
 ## 独立测试
 
-在项目根目录执行。容器只读挂载源码，在空目录内运行测试，退出时自动移除。
+在 Linux 或 WSL 的仓库根目录准备专用镜像，避免替换现有部署的镜像。
 
 ```bash
-docker run --rm --network none -v "$PWD/server:/src:ro" -v "$PWD/shared:/shared:ro" -w /work \
-    --entrypoint sh tarantool/tarantool:3.9.0 -ec '
-        mkdir ui
-        cp -R /src/ui/src ui/
-        mkdir -p ui/src/shared
-        cp -R /shared/editor /shared/workbench /shared/theme.ts ui/src/shared/
-        cp -R /src/init.lua /src/apps.lua /src/core /src/templates /src/sdk /src/tests .
-        exec env -u TT_INSTANCE_NAME -u TT_CONFIG tarantool tests/data.lua
-    '
+export TRAAUTH_TEST_IMAGE=traaauth:verification
+docker build -f server/Dockerfile -t "$TRAAUTH_TEST_IMAGE" .
+bash client/native/tests/live.sh projects
 ```
 
-默认运行 [数据测试](tests/data.lua)。可将 `tests/data.lua` 换成 [tests/activity.lua](tests/activity.lua) 或 [tests/diagnostics.lua](tests/diagnostics.lua)。运行 [维护测试](tests/maintenance.lua) 时，将最后的 `tarantool tests/data.lua` 换成 `TRAAUTH_PROJECT=project tarantool tests/maintenance.lua`。
-
-[在线测试](tests/online.lua)需要已初始化的独立 HTTP 服务和空库。请勿对实际业务实例运行。
+[测试脚本](../client/native/tests/live.sh)按套件创建空库，只读挂载源码并复制模板。测试不挂载生产数据、软件项目或定制目录。换成[与你的改动相关的套件](../docs/DEVELOPING.md#按改动选择验证)即可。无参数窗口联调和部署测试使用临时回环端口。

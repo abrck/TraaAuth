@@ -1,0 +1,65 @@
+[package]
+name = "traaauth"
+version = "0.1.0"
+description = "TraaAuth 原生桌面客户端（GPUI Kit + LuaJIT）"
+license = "AGPL-3.0-or-later"
+repository = "https://github.com/abrck/TraaAuth"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+[[bin]]
+name = "TraaAuth"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = { version = "1.1.0", default-features = false, features = [
+    "gpui-pre", "component", "assets", "x11",
+    "tree-sitter-lua", "tree-sitter-rust", "tree-sitter-toml",
+    "tree-sitter-markdown",
+] }
+mlua = { version = "0.12", features = ["luajit", "vendored", "send", "serde"] }
+uuid = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+csv = "1.4"
+jiff = { version = "1", default-features = false, features = ["std", "tz-system"] }
+base64 = "0.23"
+tokio = { version = "1.55", features = ["rt", "time", "net"] }
+hyper = { version = "1", features = ["client", "http1"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http = "1"
+http-body-util = "0.1"
+rustls = "0.23"
+tokio-rustls = "0.26"
+rustls-native-certs = "0.8"
+tempfile = "3"
+walkdir = "3.1.1"
+
+[target.'cfg(windows)'.build-dependencies]
+embed-resource = "3"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+notify = { version = "9.0.1", default-features = false, features = ["macos_kqueue"] }
+
+# 依赖图较大，MSVC 链接器会因 PDB 超限报 LNK1318；开发构建只保留行号。
+[profile.dev]
+debug = 1
+
+# 桌面分发不需要符号表，去掉后显著缩小安装包。
+[profile.release]
+strip = "symbols"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+allow_attributes = "deny"
+dbg_macro = "deny"
+let_underscore_untyped = "deny"
+mod_module_files = "deny"
+redundant_clone = "deny"
+todo = "deny"
+unimplemented = "deny"
+unwrap_used = "deny"
