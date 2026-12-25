@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://cdn.jsdelivr.net/gh/abrck/TraaAuth@main/client/native/assets/traaauth.svg" width="96" height="96" alt="TraaAuth Logo">
+  <img src="client/native/assets/traaauth.svg" width="96" alt="TraaAuth Logo">
 </p>
 
 <h1 align="center">TraaAuth</h1>
