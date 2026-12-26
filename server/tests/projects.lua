@@ -12,12 +12,17 @@ local beta = execute(nil, "create", { name = "Beta" })
 local function root(app)
     return "/resources/" .. app.id .. "/"
 end
+local function read(app, path)
+    local response = execute(app.id, "read_resource", { path = path })
+    assert(response.path == path)
+    return response.text
+end
 local function inspect(app)
-    local snap = execute(app.id, "workspace")
+    local snap = execute(app.id, "runtime_config", { index_only = true })
     for _, file in ipairs({
-        "frontend/native/App.json",
-        "frontend/native/Overview.json",
-        "frontend/native/Licenses.json",
+        "ui/App.json",
+        "ui/Overview.json",
+        "ui/Licenses.json",
         "backend/main.lua",
         "backend/auth.lua",
         "backend/calls.lua",
@@ -25,7 +30,7 @@ local function inspect(app)
     }) do
         assert(snap.stamps[root(app) .. file], file)
     end
-    local entry = require("json").decode(snap.contents[root(app) .. "frontend/native/App.json"])
+    local entry = require("json").decode(read(app, root(app) .. "ui/App.json"))
     local blocks = {}
     for _, page in ipairs(entry.pages) do
         if type(page) == "table" then
@@ -34,12 +39,7 @@ local function inspect(app)
     end
     assert(blocks.resources == "explorer" and blocks.sessions == "sessions")
     assert(blocks.devices == "devices" and blocks.audit == "audit")
-    for path in pairs(snap.contents) do
-        assert(
-            path:sub(1, #root(app)) == root(app)
-                and path:sub(#root(app) + 1):match("^frontend/native/.+%.json$")
-        )
-    end
+    assert(not snap.contents and not snap.config)
     for _, path in ipairs(snap.entries) do
         assert(path:sub(1, #root(app)) == root(app))
     end
@@ -48,20 +48,47 @@ end
 local a = inspect(alpha)
 local b = inspect(beta)
 do
-    local shared = execute(nil, "workspace")
-    assert(shared.contents["/native/App.json"])
-    local same = execute(nil, "workspace", { version = shared.version })
-    assert(same.version == shared.version and not same.contents and not same.entries)
+    local result, code = apps.handle({ op = "runtime_config" })
+    assert(not result and code == 403)
     local listing = execute(alpha.id, "list")
     assert(#listing.apps == 1 and listing.apps[1].id == alpha.id and listing.software == alpha.id)
     assert(runtime.defaults())
 end
+-- 通过管理入口修改已引用的文件时，必须先验证完整候选，拒绝后原文与版本均不变。
+for _, scope in ipairs({ alpha.id, "maintenance" }) do
+    local ui = scope == "maintenance" and "/templates/ui/" or root(alpha) .. "ui/"
+    local path = ui .. "Overview.json"
+    local original = execute(scope, "read_resource", { path = path }).text
+    local listing = execute(scope, "runtime_config", { index_only = true })
+    assert(listing.stamps[path] and not listing.commands and not listing.config)
+    local function reject(request)
+        request.path = path
+        local result, code = apps.handle(request, scope)
+        assert(not result and code == 422, request.op .. " " .. tostring(code))
+    end
+    reject({ op = "save_source", expected = original, source = "{" })
+    reject({ op = "move_source", parent = ui, name = "Other.json" })
+    reject({ op = "delete_source" })
+    if scope == alpha.id then
+        reject({
+            op = "import_resource",
+            expected = listing.stamps[path],
+            source = require("digest").base64_encode("{"),
+            size = 1,
+            offset = 0,
+        })
+    end
+    assert(execute(scope, "read_resource", { path = path }).text == original)
+end
+assert(execute(alpha.id, "runtime_config").version == a.version)
+assert(execute(beta.id, "runtime_config").version == b.version)
+print("Invalid UI save/import, referenced move/delete rejected. Project A, B and template intact")
 local main = root(alpha) .. "backend/main.lua"
 local current = execute(alpha.id, "read_resource", { path = main }).text
 local lsn = box.info.lsn
 local same = execute(alpha.id, "save_source", { path = main, source = current, expected = current })
 assert(same.app.revision == alpha.revision and box.info.lsn == lsn)
-assert(execute(alpha.id, "workspace").version == a.version)
+assert(execute(alpha.id, "runtime_config").version == a.version)
 local _, stale =
     apps.handle({ op = "save_source", path = main, source = current, expected = "stale" }, alpha.id)
 assert(stale == 409)
@@ -73,7 +100,7 @@ do
         local response = fiber.channel(1)
         fiber.create(function()
             local result, code = apps.handle(
-                { op = "workspace", version = snap.version, incremental = true, watch = true },
+                { op = "runtime_config", version = snap.version, incremental = true, watch = true },
                 app.id
             )
             response:put({ result = result, code = code })
@@ -81,26 +108,28 @@ do
         return response
     end
     local other = execute(nil, "create", { name = "Watch project" })
-    local unmodified = execute(other.id, "workspace")
+    local unmodified = execute(other.id, "runtime_config")
     local first, second, third =
         subscribe(alpha, a), subscribe(alpha, a), subscribe(other, unmodified)
     fiber.yield()
     assert(first:is_empty() and second:is_empty() and third:is_empty())
-    local path = root(alpha) .. "frontend/native/Overview.json"
-    local source = a.contents[path] .. "\n"
-    execute(alpha.id, "save_source", { path = path, expected = a.contents[path], source = source })
+    local path = root(alpha) .. "ui/Overview.json"
+    local original = read(alpha, path)
+    local source = original .. "\n"
+    execute(alpha.id, "save_source", { path = path, expected = original, source = source })
     for _, response in ipairs({ first, second }) do
         local update = assert(response:get(1)).result
         assert(
-            update.delta
-                and update.contents[path] == source
-                and not update.contents[root(alpha) .. "frontend/native/App.json"]
+            update.config.delta
+                and update.config.bindings.overview
+                and not update.config.bindings.licenses
+                and not update.contents
         )
     end
     assert(third:is_empty())
     execute(other.id, "delete", { id = other.id, revision = other.revision })
     assert(assert(third:get(1)).code == 404)
-    a = execute(alpha.id, "workspace")
+    a = execute(alpha.id, "runtime_config")
     print(
         "Both A listeners received only the changed module. Other project stayed asleep until deletion."
     )
@@ -113,27 +142,24 @@ do
         assert(text ~= old)
         execute(alpha.id, "save_source", { path = path, expected = old, source = text })
     end
-    modify("frontend/native/Overview.json", function(s)
+    modify("ui/Overview.json", function(s)
         return (s:gsub("总卡密", "Alpha 独立概览"))
     end)
-    local delta = execute(alpha.id, "workspace", { version = a.version, incremental = true })
-    assert(delta.delta and delta.contents[root(alpha) .. "frontend/native/Overview.json"])
-    assert(not delta.contents[root(alpha) .. "frontend/native/App.json"])
+    local delta = execute(alpha.id, "runtime_config", { version = a.version, incremental = true })
+    assert(delta.config.delta and delta.config.bindings.overview)
+    assert(not delta.contents and not delta.config.bindings.licenses)
     modify("backend/auth.lua", function(s)
         return (s:gsub("请输入卡密", "Alpha 自定义规则"))
     end)
     local _, as, ae = apps.public(alpha.id, "login", {}, {})
     local _, bs, be = apps.public(beta.id, "login", {}, {})
     assert(as == 403 and bs == 403 and ae == "Alpha 自定义规则" and be == "请输入卡密")
-    assert(
-        execute(alpha.id, "workspace").contents[root(alpha) .. "frontend/native/Overview.json"]:find(
-            "Alpha 独立概览"
-        )
-    )
-    local beta_state = execute(beta.id, "workspace", { version = b.version })
+    assert(read(alpha, root(alpha) .. "ui/Overview.json"):find("Alpha 独立概览"))
+    local beta_state = execute(beta.id, "runtime_config", { version = b.version })
     assert(not beta_state.entries and beta_state.version == b.version)
     print("Alpha new UI and rule active, Beta version and rule unchanged")
-    local ok, status = apps.handle({ op = "read_resource", path = "/native/App.json" }, alpha.id)
+    local ok, status =
+        apps.handle({ op = "read_resource", path = "/templates/ui/App.json" }, alpha.id)
     assert(not ok and status == 403)
     print("Template inaccessible in software window")
     modify("config/settings.lua", function(s)
@@ -186,60 +212,59 @@ do
     assert(not disabled and conflict == 409)
     print("Independent defaults, live project policy, invalid save and disabled issuance verified")
 end
--- 目录改名、删除和同名文件不能让下一个请求缺少启动依赖。
+-- 模块从项目根目录按全名解析。同名文件不能遮蔽业务模块，缺少依赖时拒绝整次改动。
 do
     local base = root(alpha)
-    local function invalid_change(request)
-        local version = execute(alpha.id, "workspace").version
-        local result, code = apps.handle(request, alpha.id)
-        assert(not result and code == 422)
-        assert(execute(alpha.id, "workspace").version == version)
+    local function invalid_change(request, expected)
+        local version = execute(alpha.id, "runtime_config").version
+        local result, code, reason = apps.handle(request, alpha.id)
+        assert(not result and code == expected, tostring(code) .. " " .. tostring(reason))
+        assert(execute(alpha.id, "runtime_config").version == version)
     end
-    invalid_change({ op = "delete_source", path = base .. "config/settings.lua" })
+    invalid_change({ op = "delete_source", path = base .. "config/settings.lua" }, 403)
+    local function create(parent, name, folder)
+        return execute(alpha.id, "create_source", { parent = parent, name = name, folder = folder }).path
+    end
+    local shadow = create(base, "auth.lua", false)
+    execute(alpha.id, "save_source", { path = shadow, expected = "", source = "return false" })
+    local _, status, message = apps.public(alpha.id, "login", {}, {})
+    assert(status == 403 and message == "Alpha 自定义规则")
     invalid_change({
         op = "move_source",
         path = base .. "backend/auth.lua",
         parent = base,
         name = "other.lua",
-    })
-    invalid_change({ op = "create_source", parent = base, name = "auth.lua", folder = false })
-
-    local folder =
-        execute(alpha.id, "create_source", { parent = base, name = "custom", folder = true }).path
-    local module = execute(
-        alpha.id,
-        "create_source",
-        { parent = folder, name = "value.lua", folder = false }
-    ).path
-    execute(alpha.id, "save_source", { path = module, expected = "", source = "return 'custom'" })
-    local draft = execute(
-        alpha.id,
-        "create_source",
-        { parent = base, name = "draft.lua", folder = false }
-    ).path
-    invalid_change({ op = "move_source", path = draft, parent = base, name = "auth.lua" })
-    local source = [[
-        local override = require('backend.auth')
-        local value = require('custom.value')
-        override.login = function(ctx) ctx.reject(403, value) end
-        return override
-    ]]
-    execute(alpha.id, "save_source", { path = draft, expected = "", source = source })
-    local active =
-        execute(alpha.id, "move_source", { path = draft, parent = base, name = "auth.lua" }).path
-    invalid_change({ op = "move_source", path = folder, parent = base, name = "relocated" })
-    invalid_change({ op = "delete_source", path = folder })
-    local _, status, message = apps.public(alpha.id, "login", {}, {})
-    assert(status == 403 and message == "custom")
-    execute(alpha.id, "delete_source", { path = active })
+    }, 422)
     local moved =
-        execute(alpha.id, "move_source", { path = folder, parent = base, name = "relocated" })
+        execute(alpha.id, "move_source", { path = shadow, parent = base, name = "main.lua" })
     execute(alpha.id, "delete_source", { path = moved.path })
-    local _, restored, reason = apps.public(alpha.id, "login", {}, {})
-    assert(restored == 403 and reason == "Alpha 自定义规则")
-    assert(execute(beta.id, "workspace").version == b.version)
+    local folder = create(base, "custom", true)
+    local module = create(folder, "value.lua", false)
+    execute(alpha.id, "save_source", { path = module, expected = "", source = "return 'custom'" })
+    local entry = base .. "backend/main.lua"
+    local original = read(alpha, entry)
+    for _, invalid in ipairs({
+        "return { public = {} }",
+        "return function() return 'old' end",
+        (original:gsub("backend%.auth", "auth")),
+    }) do
+        invalid_change(
+            { op = "save_source", path = entry, expected = original, source = invalid },
+            422
+        )
+    end
+    local custom = "assert(require('custom.value') == 'custom')\n" .. original
+    alpha =
+        execute(alpha.id, "save_source", { path = entry, expected = original, source = custom }).app
+    invalid_change({ op = "move_source", path = folder, parent = base, name = "relocated" }, 422)
+    invalid_change({ op = "delete_source", path = folder }, 422)
+    alpha =
+        execute(alpha.id, "save_source", { path = entry, expected = custom, source = original }).app
+    moved = execute(alpha.id, "move_source", { path = folder, parent = base, name = "relocated" })
+    execute(alpha.id, "delete_source", { path = moved.path })
+    assert(execute(beta.id, "runtime_config").version == b.version)
     print(
-        "Rejected broken Lua dependencies, allowed valid override, fallback and unused folder moves"
+        "Protected entry 403, invalid dependencies and old entry 422, exact module paths and isolation OK"
     )
 end
 local auth = root(alpha) .. "backend/auth.lua"
@@ -254,39 +279,60 @@ for _, invalid in ipairs({ "return {", 'error("module error")', "return false" }
 end
 local _, status, reason = apps.public(alpha.id, "login", {}, {})
 assert(status == 403 and reason == "Alpha 自定义规则")
+-- 磁盘上的错误版本必须可修复，同时不能取代当前运行实例。
+do
+    local workspace = require("core.workspace")
+    local function write(source)
+        local file = assert(io.open(auth:sub(2), "wb"))
+        assert(file:write(source) and file:close())
+        workspace.load(alpha.id)
+    end
+    write("return {")
+    local _, code, issue = apps.public(alpha.id, "login", {}, {})
+    print("After bad rescan", code, issue)
+    assert(code == 403 and issue == "Alpha 自定义规则")
+    assert(execute(alpha.id, "runtime_config").project_error)
+    assert(execute(alpha.id, "read_resource", { path = auth }).text == "return {")
+    local _, other_code, other_issue = apps.public(beta.id, "login", {}, {})
+    assert(other_code == 403 and other_issue == "软件已停用")
+    assert(execute(beta.id, "runtime_config").version == b.version)
+    write((auth_source:gsub("Alpha 自定义规则", "修复后的规则")))
+    local _, next_code, next_issue = apps.public(alpha.id, "login", {}, {})
+    assert(next_code == 403 and next_issue == "修复后的规则")
+    assert(not execute(alpha.id, "runtime_config").project_error)
+    write(auth_source)
+    print("Bad disk source remains editable, valid rescan replaced A, B unchanged")
+end
 local entry = root(alpha) .. "backend/main.lua"
 local function refused(op, fields)
     fields.op = op
     local result, code = apps.handle(fields, alpha.id)
     assert(not result and code == 403)
 end
-refused("read_resource", { path = root(beta) .. "frontend/native/App.json" })
+refused("read_resource", { path = root(beta) .. "ui/App.json" })
 refused("move_source", { path = auth, parent = root(beta), name = "new.lua" })
 refused("delete_source", { path = entry })
-refused("delete_source", { path = root(alpha) .. "frontend/" })
-refused("delete_source", { path = root(alpha) .. "frontend/native/" })
-refused("delete_source", { path = root(alpha) .. "frontend/native/App.json" })
+refused("delete_source", { path = root(alpha) .. "ui/" })
+refused("delete_source", { path = root(alpha) .. "ui/App.json" })
 refused(
     "move_source",
-    { path = root(alpha) .. "frontend/native/App.json", parent = root(alpha), name = "other.json" }
+    { path = root(alpha) .. "ui/App.json", parent = root(alpha), name = "other.json" }
 )
--- 项目根目录的 main.lua 会遮蔽 require 解析的 backend 入口，同样不能作为移动目标。
-refused("move_source", { path = auth, parent = root(alpha), name = "main.lua" })
-refused("save_source", { path = "/templates/main.lua", source = "return {}" })
+refused("save_source", { path = "/templates/backend/main.lua", source = "return {}" })
 do
-    local template = "/native/App.json"
-    local module = "frontend/native/App.json"
+    local template = "/templates/ui/App.json"
+    local module = "ui/App.json"
     local path = root(alpha) .. module
-    local source = assert(a.contents[path])
-    assert(b.contents[root(beta) .. module] == source)
+    local source = read(alpha, path)
+    assert(read(beta, root(beta) .. module) == source)
     local edited, updated = source .. "\n", source .. "\n\n"
     execute(alpha.id, "save_source", { path = path, expected = source, source = edited })
-    execute(nil, "save_source", { path = template, expected = source, source = updated })
+    execute("maintenance", "save_source", { path = template, expected = source, source = updated })
     local fresh = execute(nil, "create", { name = "New template" })
-    assert(execute(fresh.id, "workspace").contents[root(fresh) .. module] == updated)
-    assert(execute(alpha.id, "workspace").contents[path] == edited)
-    assert(execute(beta.id, "workspace").version == b.version)
-    execute(nil, "save_source", { path = template, expected = updated, source = source })
+    assert(read(fresh, root(fresh) .. module) == updated)
+    assert(read(alpha, path) == edited)
+    assert(execute(beta.id, "runtime_config").version == b.version)
+    execute("maintenance", "save_source", { path = template, expected = updated, source = source })
     execute(fresh.id, "delete", { id = fresh.id, revision = fresh.revision })
     print("Native UI copied per software, template changes apply only to new software")
 end
@@ -304,13 +350,13 @@ do
             source = digest.base64_encode(bytes, { nowrap = true }),
         })
     end
-    local before = execute(alpha.id, "workspace")
+    local before = execute(alpha.id, "runtime_config")
     local start = send(block, 0)
     assert(start.offset == #block and start.transfer)
-    assert(execute(alpha.id, "workspace").version == before.version)
+    assert(execute(alpha.id, "runtime_config").version == before.version)
     assert(send("b", #block, start.transfer).path == path)
     local downloaded = execute(alpha.id, "read_resource", { path = path, binary = true })
-    assert(digest.base64_decode(downloaded.source) == block .. "b")
+    assert(downloaded.path == path and digest.base64_decode(downloaded.source) == block .. "b")
     refused(
         "import_resource",
         { path = root(beta) .. "resources/image.bin", source = "", offset = 0, size = 0 }
@@ -320,7 +366,7 @@ do
         alpha.id
     )
     assert(conflict == 409)
-    local snapshot = execute(alpha.id, "workspace")
+    local snapshot = execute(alpha.id, "runtime_config", { index_only = true })
     local _, invalid = apps.handle({
         op = "import_resource",
         path = auth,
@@ -329,21 +375,21 @@ do
         size = 8,
         offset = 0,
     }, alpha.id)
-    assert(invalid == 422 and snapshot.version == execute(alpha.id, "workspace").version)
+    assert(invalid == 422 and snapshot.version == execute(alpha.id, "runtime_config").version)
     local bytes = digest.base64_encode("\0", { nowrap = true })
     local payload = {
         op = "import_resource",
         offset = 0,
         size = 1,
         source = bytes,
-        path = root(alpha) .. "frontend/native/Test.json",
+        path = root(alpha) .. "ui/Test.json",
     }
     local _, bad = apps.handle(payload, alpha.id)
     assert(bad == 400)
     payload.path = root(alpha) .. "resources/Test.json"
     assert(apps.handle(payload, alpha.id))
-    local files = execute(alpha.id, "workspace")
-    assert(files.stamps[payload.path] and not files.contents[payload.path])
+    local files = execute(alpha.id, "runtime_config", { index_only = true })
+    assert(files.stamps[payload.path] and not files.contents)
     print(
         "Atomic import, binary download, software scope, conflicts, native modules and Lua validation verified"
     )
@@ -357,12 +403,12 @@ execute(alpha.id, "save_source", { path = new.path, source = "Alpha", expected =
 local edited = execute(alpha.id, "save_source", {
     path = entry,
     expected = execute(alpha.id, "read_resource", { path = entry }).text,
-    source = [[return function(ctx) return ctx.read_resource('resources/notes.txt') end]],
+    source = [[return { run = function(ctx) return ctx.read_resource('resources/notes.txt') end }]],
 })
 assert(execute(alpha.id, "run", { id = alpha.id, input = "" }).output == "Alpha")
 assert(
     execute(alpha.id, "read_resource", { path = entry }).text
-        == [[return function(ctx) return ctx.read_resource('resources/notes.txt') end]]
+        == [[return { run = function(ctx) return ctx.read_resource('resources/notes.txt') end }]]
 )
 -- 服务启动时依赖 load_projects 从磁盘重建索引：改写磁盘文件后 run 必须读到新内容。
 local note_file = root(alpha) .. "resources/notes.txt"

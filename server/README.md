@@ -7,7 +7,7 @@ TraaAuth 在 Linux 上运行，负责各款软件的授权校验、设备绑定�
 | 用途 | 宿主机默认地址 | 接口 |
 | --- | --- | --- |
 | 软件授权 | `127.0.0.1:8081` | `GET /api/realtime`，升级为 `traaauth/3` |
-| 桌面管理 | `127.0.0.1:8080` | `POST /api/manage`，需要管理令牌 |
+| 桌面管理 | `127.0.0.1:8080` | `GET /api/login` 读取登录界面。`POST /api/manage` 需要管理令牌 |
 
 管理端通过 SSH 访问管理端口。对外提供服务时，仅将[授权域名](#公网授权)反向代理到授权端口。管理端退出不影响用户登录和续验。
 
@@ -90,7 +90,7 @@ sudo certbot renew --cert-name traaauth-api.example.com --dry-run
 [参考配置](deploy/nginx.conf)放在 Nginx 的 `http` 块中。按需选取站点，替换域名和证书，并核对上游端口。保留原配置，`sudo nginx -t` 通过后再运行 `sudo systemctl reload nginx`。切换失败时恢复原站点和域名。
 
 - **授权站点**　只公开 `GET /api/realtime`。向上游转发 HTTP/1.1、`Connection: Upgrade` 和 `Upgrade: traaauth/3`。升级成功返回 `101`，之后双向转发二进制帧。每个终端占用客户端和上游各一条连接。
-- **管理站点**　只供可信管理网络使用。通过 HTTPS 转发 `POST /api/manage`，保留 `Authorization` 和 `X-Traaauth-Software`。管理端口不得直接暴露到公网。
+- **管理站点**　只供可信管理网络使用。通过 HTTPS 转发 `GET /api/login` 和 `POST /api/manage`。登录路由不携带授权或软件范围请求头。管理请求保留 `Authorization` 和 `X-Traaauth-Software`。管理端口不得直接暴露到公网。
 - **来源地址**　需要记录来源 IP 时，把 `TRAAUTH_TRUSTED_PROXY` 设为服务实际看到的代理 IP，由该代理覆盖 `X-Real-IP`。其他来源的转发地址会被忽略。
 - **健康检查**　在服务器本机请求 `GET /health`。私有管理套接字目录保持 `0700`。
 
@@ -117,7 +117,7 @@ sudo certbot renew --cert-name traaauth-api.example.com --dry-run
 | `TRAAUTH_PORT` / `TRAAUTH_PUBLIC_PORT` | `8080` / `8081` | 宿主机回环地址上的管理端口和授权端口 |
 | `TRAAUTH_CONTAINER` / `TRAAUTH_IMAGE` | `traaauth` / `traaauth:source` | 容器名和源码构建镜像名 |
 | `TRAAUTH_DATA` | `server/data/` | 数据库和签名身份。自定义目录建议使用绝对路径 |
-| `TRAAUTH_USER` | 当前 UID:GID | 需能读写数据、项目和模板，并拥有套接字目录 |
+| `TRAAUTH_USER` | 当前 UID:GID | 需能读写主工作台、数据、项目和模板，并拥有套接字目录 |
 | `TRAAUTH_SOCKET_DIR` | `/run/traaauth` | 私有套接字目录，权限 `0700`。首次创建可能需要 sudo |
 | `TRAAUTH_NOFILE` | `65536` | 容器进程的文件描述符上限 |
 | `TRAAUTH_TRUSTED_PROXY` | 未设置 | 可信代理地址 |
@@ -141,7 +141,7 @@ sudo sha256sum /opt/traaauth-backup.tar.gz
 
 | 归档包含 | 需要另存 |
 | --- | --- |
-| 服务端目录、本地镜像、默认数据目录、签名身份、模板和软件项目 | `service.env`、系统服务、TLS 配置与证书、外部数据目录、桌面端 `workspace/` 和 `.local/` |
+| `server/`（含镜像、数据库、签名身份、主工作台、模板及软件项目）、`sdk/`、`client/` 构建输入、`.dockerignore`、`LICENSE`、`rust-toolchain.toml` | `service.env`、系统服务、TLS 配置与证书、外部数据目录和桌面端用户偏好 |
 
 ### 在空目录演练同版恢复
 
@@ -166,22 +166,22 @@ sudo traaauth start &&
 sudo traaauth status
 ```
 
-换机时先在新机完成同版安装并停服，核对专用账户 UID、GID 和文件归属。保留新机原目录，再用恢复出的 `server/` 切换服务。使用新机管理令牌，签名公钥应与原机一致。避免两份副本同时对外服务。
+换机时先在新机完成同版安装并停服，核对专用账户 UID、GID 和文件归属。保留新机原目录，再切换到同一次恢复的 `server/`、`sdk/`、`client/` 和根目录构建文件。使用新机管理令牌，签名公钥应与原机一致。避免两份副本同时对外服务。
 
 ### 源码部署的备份
 
 1. 记录服务账户、版本和启动参数，停止容器。
-2. 同一次停服期间备份 `server/`、根目录 `.dockerignore` 和实际的 `TRAAUTH_DATA`。确保包含数据库、签名身份、`resources/` 和定制模板。
+2. 同一次停服期间备份 `server/`、`sdk/`、`client/`、根目录的 `.dockerignore`、`LICENSE`、`rust-toolchain.toml` 和实际的 `TRAAUTH_DATA`。确保包含数据库、签名身份、主工作台、软件项目和定制模板。构建缓存和桌面偏好单独处理。
 3. 恢复到独立目录，核对权限。若数据目录在项目外，显式指定恢复后的路径。保持原服务停止，按原方式启动并核对数据。
 
 ### 升级前检查数据和客户端
 
 | 检查对象 | 切换条件 |
 | --- | --- |
-| 数据库 | 空库，或 `applications` 按顺序包含 `id, name, enabled, revision, source, settings`。`source` 为空字符串，`settings` 为映射。格式不符先在副本迁移 |
-| 软件项目 | 逐款合并定制。核对 `frontend/native/App.json`、全部引用、`backend/main.lua` 的 `internal.push` 和 `internal.close`、项目配置与[概览字段](API.md#软件与卡密) |
+| 数据库 | 空库，或同版 `applications` 依次包含 `id, name, enabled, revision, settings`，字段类型为 `string, string, boolean, unsigned, map`。格式不匹配时拒绝启动，不进行转换 |
+| 软件项目 | 检查 `ui/App.json`、全部页面引用、`backend/main.lua` 操作表、`config/policy.lua`、`config/settings.lua` 与[概览字段](API.md#软件与卡密)。各模块使用项目根目录下的完整名称 |
 | 授权链路 | 服务端、代理、Lua 和 C11 终端同步使用 TraaAuth/3。验证登录、续验、下发、回执、退出和重新登录 |
-| 桌面端 | 解压到新目录，按[升级与修复](../docs/NATIVE.md#升级与修复)合并本地定制 |
+| 桌面端 | 管理接口使用 `traaauth/2`。按[升级与修复](../docs/NATIVE.md#升级与修复)在独立目录验证配套客户端和服务端后切换 |
 
 任何一项不符都应暂停切换。回退前停新服务，另存新增数据，再恢复同一时点的服务端、数据、项目及配套代理、桌面和 SDK。回退到备份时点会丢失之后的写入。
 
@@ -195,17 +195,20 @@ sudo traaauth status
 
 ## 服务器资源
 
+`server/workbench/` 持久挂载到 `/work/workbench`。普通管理连接可以编辑该服务器的主页面和命令。服务账户需要读写权限。备份时保留 `ui/App.json`、引用的页面、`commands/main.lua` 和工作台资源。
+
 维护权限允许修改下次以服务身份执行的代码。默认关闭。先停服备份，只在可信维护时段设置 `TRAAUTH_MAINTENANCE=1` 并重启。主窗口从「服务器工具」打开「服务器资源」。
 
 | 路径 | 修改何时生效 |
 | --- | --- |
-| `/native/`、`/templates/` | 只影响之后创建的软件。受保护入口不可改名或删除 |
-| `/init.lua`、`/apps.lua`、`/core/` | 保存时检查 Lua 语法。使用镜像部署时，从修改后的源码重建并部署 |
+| `/templates/ui/`、`/templates/backend/`、`/templates/config/` | 只影响之后创建的软件。受保护入口不可改名或删除 |
+| `/server/src/` | 保存核心清单内的 Lua 文件时检查语法。使用镜像部署时，从修改后的源码重建并部署 |
+| `/client/` | 编辑已列出的原生工程文件。保存返回 `client_build`，审核后在目标平台构建并发布程序 |
 | `/sdk/` | 只读 |
 
-首次开启维护时，启动脚本将 `server/native/` 复制到 `server/native-template/`。只要定制目录存在，关闭维护或重建后仍优先使用它。已有软件从[自己的项目](API.md#软件项目)加载。
+首次开启维护时，启动脚本将 `server/templates/ui/` 复制到 `server/overrides/ui/`。定制目录存在时优先使用，关闭维护或重建镜像也不会覆盖它。已有软件从[自己的项目](API.md#软件项目)加载。
 
-维护时 `server/` 挂载到 `/project:rw`，服务账户需要创建和替换文件的权限。结束时移除维护变量并重启。原离线镜像不含新核心代码。
+关闭维护时模板只读。开启时，`server/src/` 和 `client/` 分别挂载到 `/project/server/src` 和 `/project/client`，模板改为读写。手动部署请保留目录的相对位置。服务账户需要创建和替换源码文件的权限。维护结束后移除维护变量并重启。已保存的离线镜像不包含之后的核心变更。
 
 ## 日志和诊断
 
@@ -227,7 +230,7 @@ sudo traaauth status
 ```bash
 export TRAAUTH_TEST_IMAGE=traaauth:verification
 docker build -f server/Dockerfile -t "$TRAAUTH_TEST_IMAGE" .
-bash client/native/tests/live.sh projects
+bash server/tests/live.sh projects
 ```
 
-[测试脚本](../client/native/tests/live.sh)按套件创建空库，只读挂载源码并复制模板。测试不挂载生产数据、软件项目或定制目录。换成[与你的改动相关的套件](../docs/DEVELOPING.md#按改动选择验证)即可。无参数窗口联调和部署测试使用临时回环端口。
+[测试脚本](../server/tests/live.sh)按套件创建空库，只读挂载源码并复制模板。测试不挂载生产数据、软件项目或定制目录。换成[与你的改动相关的套件](../docs/DEVELOPING.md#按改动选择验证)即可。无参数窗口联调和部署测试使用临时回环端口。

@@ -1,0 +1,9 @@
+{
+  "brand": "TraaAuth",
+  "blocks": [
+    {
+      "kind": "credentials",
+      "label": "连接"
+    }
+  ]
+}

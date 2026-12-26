@@ -1,4 +1,4 @@
-local rt = require("sdk.realtime")
+local rt = require("sdk.lua.realtime")
 local clock = require("clock")
 local errno = require("errno")
 local test = { port = tonumber(os.getenv("TRAAUTH_PUBLIC_PORT")) or 8081 }

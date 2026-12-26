@@ -39,8 +39,10 @@ jobs:
         include:
           - os: windows-latest
             name: Windows
+            artifact: TraaAuth.exe
           - os: ubuntu-latest
             name: Linux
+            artifact: TraaAuth-Linux-portable.zip
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -53,7 +55,7 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          workspaces: client/native
+          workspaces: client
           lookup-only: true
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -71,13 +73,13 @@ jobs:
         run: make fmt test
       - name: 打包
         run: |
-          cd client/native
-          python package.py
+          python scripts/package_desktop.py
       - name: 上传产物
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: portable-${{ matrix.name }}
-          path: client/native/dist/*.zip
+          path: dist/${{ matrix.artifact }}
+          if-no-files-found: error
 
   server:
     name: 服务端安装脚本与 SDK
@@ -91,7 +93,7 @@ jobs:
       - name: 固定安装版本并验证部署与恢复
         run: |
           bash scripts/package_server.sh "$(git rev-parse HEAD)" dist
-          TRAAUTH_TEST_INSTALLER="$PWD/dist/install.sh" bash client/native/tests/live.sh deployment
+          TRAAUTH_TEST_INSTALLER="$PWD/dist/install.sh" bash server/tests/live.sh deployment
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: server
@@ -114,13 +116,15 @@ jobs:
       - name: 生成合并校验和
         run: |
           cd artifacts
-          sha256sum *.zip install.sh > SHA256SUMS
+          sha256sum TraaAuth.exe *.zip install.sh > SHA256SUMS
       - name: 发布 GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ github.ref_name }}
         run: |
           cat > install-notes.md <<EOF
+          Windows 用户下载 TraaAuth.exe 即可运行。先升级服务端，再连接新客户端。
+
           ## 在服务器上安装
           在运行 systemd 的 Linux 服务器上，以 root 或有 sudo 权限的账户安装 $TAG。没有 APT 时，请先安装 Git 和 Docker Engine 28+ 并启动 Docker。请确认当前目录没有同名的 install.sh。
 

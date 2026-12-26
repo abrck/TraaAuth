@@ -1,5 +1,5 @@
 #!/bin/sh
-# 在停服期间备份部署目录和软件项目。管理令牌保存在目录外的 service.env。
+# 停服后备份同一版本的服务、软件项目和原生工程。根目录只收集构建输入。
 set -eu
 umask 077
 server=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd -P)
@@ -7,7 +7,7 @@ case "${1:-}" in
     create)
         [ "$#" = 2 ] || { echo '请提供新的备份文件名。' >&2; exit 2; }
         dest=$(realpath -m -- "$2")
-        case "$dest" in "$server"/*) echo '请将备份放在服务目录外。' >&2; exit 2 ;; esac
+        case "$dest" in "$server"/*|"${server%/*}/client"/*|"${server%/*}/sdk"/*) echo '请将备份放在部署源码目录外。' >&2; exit 2 ;; esac
         if [ -n "${TRAAUTH_DATA:-}" ]; then
             echo '使用外部数据目录时，请按手册同时备份外部目录。' >&2
             exit 1
@@ -23,7 +23,10 @@ case "${1:-}" in
         }
         tmp=$(mktemp -- "$dest.XXXXXXXX")
         trap 'rm -f -- "$tmp"' EXIT
-        tar -C "$server/.." -czf "$tmp" server
+        tar -C "$server/.." -czf "$tmp" server sdk .dockerignore LICENSE rust-toolchain.toml \
+            scripts/package_desktop.py scripts/TraaAuth.sh docs/NATIVE.md \
+            client/src client/assets client/licenses client/app.rc client/build.rs client/Cargo.toml \
+            client/Cargo.lock client/clippy.toml client/deny.toml
         tar -tzf "$tmp" >/dev/null
         ln -T -- "$tmp" "$dest"
         echo "已创建备份 $dest。文件含签名私钥和卡密，请妥善保存。"
@@ -36,12 +39,17 @@ case "${1:-}" in
             exit 2
         fi
         case "$(realpath -m -- "$3")" in
-            "$server"/*) echo '请在当前服务目录外恢复。' >&2; exit 2 ;;
+            "$server"/*|"${server%/*}/client"/*|"${server%/*}/sdk"/*) echo '请在当前部署源码目录外恢复。' >&2; exit 2 ;;
         esac
-        tar -tzf "$2" server/image.id server/image.tar server/resources server/data >/dev/null
+        tar -tzf "$2" server/image.id server/image.tar server/resources server/data \
+            server/src/init.lua server/workbench/ui/App.json server/workbench/ui/Login.json \
+            server/workbench/ui/Maintenance.json server/templates/backend/main.lua \
+            server/workbench/commands/main.lua server/templates/ui/App.json server/templates/config/policy.lua \
+            sdk/lua/traaauth.lua client/Cargo.toml client/Cargo.lock client/src/main.rs client/build.rs \
+            scripts/package_desktop.py scripts/TraaAuth.sh docs/NATIVE.md LICENSE rust-toolchain.toml >/dev/null
         mkdir -m 700 -- "$3"
         tar -C "$3" -xzf "$2" --keep-old-files
-        echo "已解包到 $3/server，未启动副本或切换服务。"
+        echo "已解包到 $3，未启动副本或切换服务。"
         echo '请检查数据和项目归属，按服务端手册在隔离环境核对软件 ID、签名公钥和卡密。'
         ;;
     *) echo '用法：backup.sh create FILE | backup.sh restore FILE NEW_DIR' >&2; exit 2 ;;

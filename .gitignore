@@ -1,13 +1,12 @@
 /.changes/
 /build/
 /target/
-/client/native/target/
-/client/native/dist/
-/client/native/.local/
+/dist/
+/client/target/
 /.vscode/settings.json
 /server/.rocks/
 /server/data/
-/server/native-template/
+/server/overrides/
 /server/resources/
 
 # 本地环境与可公开的配置示例

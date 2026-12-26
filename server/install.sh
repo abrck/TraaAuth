@@ -58,8 +58,10 @@ preflight() {
 
 prepare_server() {
     local source=$stage/source root image
-    local files=(.dockerignore LICENSE server/Dockerfile server/init.lua server/apps.lua
-        server/core server/sdk server/native server/templates server/start.sh server/run-container.sh
+    local files=(.dockerignore LICENSE rust-toolchain.toml
+        scripts/package_desktop.py scripts/TraaAuth.sh docs/NATIVE.md
+        client/{src,assets,licenses,app.rc,build.rs,Cargo.toml,Cargo.lock,clippy.toml,deny.toml}
+        server/Dockerfile server/src sdk/lua sdk/c server/workbench server/templates server/start.sh server/run-container.sh
         server/deploy/{traaauth,traaauth.service,nginx.conf,https.sh,backup.sh})
     if [[ -n $revision ]]; then
         echo '正在获取服务端源码…'
@@ -88,6 +90,8 @@ install_service() {
     uid=$(id -u traaauth)
     gid=$(id -g traaauth)
     install -d -m 0700 -o "$uid" -g "$gid" "$server/data" "$server/resources"
+    # 主工作台是在线编辑目录，原生源码与核心仅在显式开启维护时挂载。
+    chown -R "$uid:$gid" "$server/workbench" "$source/client" "$server/src" "$server/templates"
     token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
     [[ $token =~ ^[a-f0-9]{64}$ ]] || fail '管理令牌生成失败。'
     (
@@ -108,7 +112,7 @@ install_service() {
     printf '管理令牌（请妥善保存）  %s\n' "$token" > /dev/tty
     echo '保存令牌后即可退出 SSH。管理时在电脑上运行并保持连接。'
     echo "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:$manage_port 用户名@服务器地址"
-    echo '在桌面端点「新建软件」，填写 127.0.0.1:18080 和管理令牌。'
+    echo '填写管理地址 127.0.0.1:18080 和管理令牌，点「连接」。'
 }
 
 main() {

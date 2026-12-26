@@ -1,0 +1,10 @@
+{
+  "id": "resources",
+  "group": "维护",
+  "label": "服务器资源",
+  "blocks": [
+    {
+      "kind": "explorer"
+    }
+  ]
+}

@@ -7,7 +7,7 @@ local channel = require("core.channel")
 channel.initialize()
 require("core.workspace").initialize()
 local apps = require("apps")
-local sdk = require("sdk.traaauth")
+local sdk = require("sdk.lua.traaauth")
 local app = assert(apps.handle({
     op = "create",
     name = "SDK call",

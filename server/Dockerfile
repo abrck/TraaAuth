@@ -9,6 +9,5 @@ RUN tt rocks install http 1.9.1
 FROM tarantool/tarantool:3.9.0
 WORKDIR /work
 COPY --from=deps /build/.rocks/ .rocks/
-COPY server/init.lua server/apps.lua ./
-COPY server/core/ core/
-COPY server/sdk/ sdk/
+COPY server/src/ ./
+COPY sdk/ sdk/

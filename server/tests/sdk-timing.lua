@@ -1,7 +1,7 @@
 local clock = require("clock")
 local fiber = require("fiber")
 local socket = require("socket")
-local sdk = require("sdk.traaauth")
+local sdk = require("sdk.lua.traaauth")
 local device = "sdk-timing"
 local connections = 0
 

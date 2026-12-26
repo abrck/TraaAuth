@@ -6,13 +6,16 @@ assert(
         and not fio.stat("resources"),
     "请使用空白测试目录并设置 TRAAUTH_PROJECT=project"
 )
-assert(fio.mktree("project/core"))
+assert(fio.mktree("project/server/src/core"))
+assert(fio.mktree("project/client/src"))
+local host = assert(io.open("project/client/src/main.rs", "wb"))
+assert(host:write("fn main() {}") and host:close())
 for _, file in ipairs({ "init.lua", "apps.lua", "core/store.lua" }) do
-    assert(fio.copyfile(file, "project/" .. file))
+    assert(fio.copyfile(file, "project/server/src/" .. file))
 end
-assert(fio.copyfile("apps.lua", "project/core/extra.lua"))
-assert(fio.symlink("../apps.lua", "project/core/http.lua"))
-assert(fio.symlink("../core", "templates/linked"))
+assert(fio.copyfile("apps.lua", "project/server/src/core/extra.lua"))
+assert(fio.symlink("../apps.lua", "project/server/src/core/http.lua"))
+assert(fio.symlink("../core", "templates/backend/linked"))
 assert(fio.mkdir("data"))
 box.cfg({ memtx_dir = "data", wal_dir = "data", vinyl_dir = "data" })
 require("core.store").initialize()
@@ -42,13 +45,23 @@ local function save(path, expected, source, status)
 end
 
 local a = assert(apps.handle({ op = "create", name = "A" }))
-local snap = maintain({ op = "workspace" })
+local snap = maintain({ op = "runtime_config" })
 assert(
     snap.maintenance
         and not snap.contents
-        and table.concat(snap.writable, ",") == "/native/,/templates/"
+        and table.concat(snap.writable, ",")
+            == "/templates/ui/,/templates/backend/,/templates/config/"
 )
-assert(table.concat(snap.writableFiles, ",") == "/init.lua,/apps.lua,/core/store.lua")
+assert(
+    table.concat(snap.writableFiles, ",")
+        == "/server/src/init.lua,/server/src/apps.lua,/server/src/core/store.lua,/client/src/main.rs"
+)
+local rust = "/client/src/main.rs"
+local changed = "fn main() { /* test */ }"
+assert(save(rust, read(rust), changed).effect == "client_build")
+assert(read(rust) == changed)
+save(rust, "fn main() {}", changed, 409)
+assert(not apps.handle({ op = "read_resource", path = rust }, a.id))
 -- 默认运行应为 restart；rebuild 分支由 live.sh 带 -e TRAAUTH_REBUILD=1 启动同一套件验证。
 if os.getenv("TRAAUTH_REBUILD") == "1" then
     assert(snap.coreEffect == "rebuild")
@@ -60,10 +73,10 @@ for _, path in ipairs(snap.protected) do
     locked[path] = true
 end
 for _, path in ipairs({
-    "/apps.lua",
-    "/core/store.lua",
-    "/native/App.json",
-    "/templates/main.lua",
+    "/server/src/apps.lua",
+    "/server/src/core/store.lua",
+    "/templates/ui/App.json",
+    "/templates/backend/main.lua",
     "/templates/config/",
     "/templates/config/policy.lua",
     "/templates/config/settings.lua",
@@ -72,66 +85,83 @@ for _, path in ipairs({
     maintain({ op = "delete_source", path = path }, 403)
 end
 for _, path in ipairs({
-    "/core/extra.lua",
-    "/core/http.lua",
-    "/templates/linked/store.lua",
+    "/server/src/core/extra.lua",
+    "/server/src/core/http.lua",
+    "/templates/backend/linked/store.lua",
     "/resources/" .. a.id .. "/backend/main.lua",
     "/tests/maintenance.lua",
+    "/sdk/c/.clang-format",
 }) do
     assert(not snap.stamps[path])
     maintain({ op = "read_resource", path = path }, 404)
 end
-for _, path in ipairs({ "/sdk/traaauth.lua", "/sdk/transport.lua", "/sdk/realtime.lua" }) do
+for _, path in ipairs({ "/sdk/lua/traaauth.lua", "/sdk/lua/transport.lua", "/sdk/lua/realtime.lua" }) do
     save(path, read(path), "", 403)
 end
 for _, op in ipairs({ "create", "list", "import_resource", "data_list" }) do
     maintain({ op = op }, 403)
 end
-maintain({ op = "create_source", parent = "/core/", name = "extra", folder = false }, 403)
-maintain({ op = "move_source", path = "/apps.lua", parent = "/templates/", name = "old.lua" }, 403)
+maintain(
+    { op = "create_source", parent = "/server/src/core/", name = "extra", folder = false },
+    403
+)
+maintain({
+    op = "move_source",
+    path = "/server/src/apps.lua",
+    parent = "/templates/backend/",
+    name = "old.lua",
+}, 403)
 local folder =
-    maintain({ op = "create_source", parent = "/native/", name = "docs", folder = true }).path
+    maintain({ op = "create_source", parent = "/templates/ui/", name = "docs", folder = true }).path
 local note =
     maintain({ op = "create_source", parent = folder, name = "README", folder = false }).path
 assert(save(note, "", "test").effect == "new")
-maintain({ op = "move_source", path = note, parent = "/templates/", name = "notes" }, 403)
+maintain({ op = "move_source", path = note, parent = "/templates/backend/", name = "notes" }, 403)
 maintain(
-    { op = "move_source", path = "/templates/auth.lua", parent = folder, name = "auth.lua" },
+    { op = "move_source", path = "/templates/backend/auth.lua", parent = folder, name = "auth.lua" },
     403
 )
 local moved = maintain({ op = "move_source", path = note, parent = folder, name = "notes" }).path
 assert(read(moved) == "test")
 maintain({ op = "delete_source", path = folder })
 
-local core = read("/apps.lua")
+local core = read("/server/src/apps.lua")
 assert(os.rename("project", "project-away"))
-assert(#maintain({ op = "workspace" }).writableFiles == 0)
-save("/apps.lua", core, "", 404)
+assert(#maintain({ op = "runtime_config" }).writableFiles == 0)
+save("/server/src/apps.lua", core, "", 404)
 assert(os.rename("project-away", "project"))
-local request =
-    { op = "save_source", path = "/apps.lua", expected = core, source = "", maintenance = true }
+local request = {
+    op = "save_source",
+    path = "/server/src/apps.lua",
+    expected = core,
+    source = "",
+    maintenance = true,
+}
 local _, unscoped = apps.handle(request)
 local _, scoped = apps.handle(request, a.id)
 assert(unscoped == 403 and scoped == 403)
-save("/apps.lua", core, "return {", 422)
+save("/server/src/apps.lua", core, "return {", 422)
 local candidate = "error('must not run')"
-assert(save("/apps.lua", core, candidate).effect == snap.coreEffect)
+assert(save("/server/src/apps.lua", core, candidate).effect == snap.coreEffect)
 assert(
-    read("/apps.lua") == candidate
-        and apps.handle({ op = "read_resource", path = "/apps.lua" }).text == core
+    read("/server/src/apps.lua") == candidate
+        and not apps.handle({ op = "read_resource", path = "/server/src/apps.lua" })
 )
-save("/apps.lua", core, "", 409)
-assert(read("/apps.lua") == candidate)
+save("/server/src/apps.lua", core, "", 409)
+assert(read("/server/src/apps.lua") == candidate)
 
-local auth = "/templates/auth.lua"
+local auth = "/templates/backend/auth.lua"
 local original = read(auth)
-maintain({ op = "move_source", path = auth, parent = "/templates/", name = "renamed.lua" }, 422)
+maintain(
+    { op = "move_source", path = auth, parent = "/templates/backend/", name = "renamed.lua" },
+    422
+)
 maintain({ op = "delete_source", path = auth }, 422)
 save(auth, original, "return false", 422)
 assert(read(auth) == original)
 local extra = maintain({
     op = "create_source",
-    parent = "/templates/",
+    parent = "/templates/backend/",
     name = "extra.lua",
     folder = false,
 }).path
@@ -139,12 +169,12 @@ assert(save(extra, "", "return true").effect == "new")
 local renamed = maintain({
     op = "move_source",
     path = extra,
-    parent = "/templates/",
+    parent = "/templates/backend/",
     name = "renamed.lua",
 }).path
 maintain({ op = "delete_source", path = renamed })
 
-local ui, main = "/native/Overview.json", "/templates/main.lua"
+local ui, main = "/templates/ui/Overview.json", "/templates/backend/main.lua"
 local before, source = read(ui), read(main)
 local after = before:gsub("总卡密", "卡密总数")
 assert(before ~= after and save(ui, before, after).effect == "new")
@@ -165,8 +195,8 @@ local c = assert(apps.handle({ op = "create", name = "C" }))
 assert(runtime.defaults(a.id).session_timeout == 30)
 assert(runtime.defaults(c.id).session_timeout == 40)
 local function verify(app, overview, output)
-    local path = "/resources/" .. app.id .. "/frontend/native/Overview.json"
-    assert(apps.handle({ op = "workspace" }, app.id).contents[path] == overview)
+    local path = "/resources/" .. app.id .. "/ui/Overview.json"
+    assert(apps.handle({ op = "read_resource", path = path }, app.id).text == overview)
     assert(apps.handle({ op = "run", id = app.id, input = "" }, app.id).output == output)
 end
 verify(a, before, "A 已就绪")

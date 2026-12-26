@@ -1,0 +1,72 @@
+{
+  "home": "start",
+  "pages": [
+    {
+      "id": "start",
+      "label": "快速开始",
+      "group": "工作台",
+      "blocks": [
+        {
+          "kind": "row",
+          "blocks": [
+            {
+              "kind": "link",
+              "page": "servers",
+              "label": "管理软件"
+            },
+            {
+              "kind": "link",
+              "page": "resources",
+              "label": "工作台资源"
+            }
+          ]
+        },
+        {
+          "kind": "recent",
+          "title": "最近使用的软件"
+        }
+      ]
+    },
+    {
+      "id": "servers",
+      "label": "服务器",
+      "group": "工作台",
+      "blocks": [
+        {
+          "kind": "connection",
+          "disconnect": "断开连接"
+        },
+        {
+          "kind": "app_tools",
+          "search": "搜索软件",
+          "create": "新建软件"
+        },
+        {
+          "kind": "app_list",
+          "open": "转到软件"
+        }
+      ]
+    },
+    {
+      "id": "resources",
+      "label": "工作台资源",
+      "group": "工作台",
+      "blocks": [
+        {
+          "kind": "explorer"
+        }
+      ]
+    },
+    {
+      "id": "preferences",
+      "label": "偏好设置",
+      "group": "工具",
+      "blocks": [
+        {
+          "kind": "preferences"
+        }
+      ]
+    },
+    "Manual.json"
+  ]
+}

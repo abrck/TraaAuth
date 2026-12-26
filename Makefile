@@ -1,4 +1,4 @@
-CARGO = cd client/native && cargo
+CARGO = cd client && cargo
 CLANG_FORMAT ?= clang-format
 
 .PHONY: fmt clippy typos lua-lint c-format lint test build msrv deny shear
@@ -13,11 +13,11 @@ typos:
 	typos
 
 lua-lint:
-	luacheck --config server/.luacheckrc server
-	stylua --check server
+	luacheck server sdk/lua
+	stylua --check server sdk/lua
 
 c-format:
-	find server/sdk/c -type f \( -name '*.c' -o -name '*.h' \) -print0 | xargs -0 $(CLANG_FORMAT) --dry-run --Werror
+	find sdk/c -type f \( -name '*.c' -o -name '*.h' \) -print0 | xargs -0 $(CLANG_FORMAT) --dry-run --Werror
 
 lint: fmt clippy typos lua-lint c-format
 

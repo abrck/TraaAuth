@@ -8,7 +8,7 @@
 
 ## 安装服务端
 
-从[最新发布版](https://github.com/abrck/TraaAuth/releases/latest)下载 Windows 或 Linux 桌面便携包和 `TraaAuth-SDK.zip`，按[发布文件](RELEASE.md#发布文件)核对校验和。
+从[最新发布版](https://github.com/abrck/TraaAuth/releases/latest)下载 Windows 单文件程序 `TraaAuth.exe` 或 Linux 便携包，以及 `TraaAuth-SDK.zip`，按[发布文件](RELEASE.md#发布文件)核对校验和。
 
 使用 root 或有 sudo 权限的账户登录 Linux 服务器。自动安装通过 systemd 管理服务。没有 systemd 时，按[从源码启动](#从源码启动)部署。
 
@@ -39,8 +39,8 @@ ssh -N -o ExitOnForwardFailure=yes \
   user@server.example.com
 ```
 
-1. 将桌面便携包解压到可写目录，保留 `workspace/`。在 `TraaAuth/` 中运行 Windows 的 `TraaAuth.exe` 或 Linux 的 `TraaAuth`。
-2. 点「新建软件」，管理地址填 `127.0.0.1:18080`，输入管理令牌并按 Enter。填写软件名称，点「创建软件」。
+1. Windows 直接运行 `TraaAuth.exe`。Linux 解压便携包，运行 `TraaAuth/TraaAuth`。桌面程序连接后向服务器获取工作台配置。
+2. 在同一窗口填写管理地址 `127.0.0.1:18080` 和管理令牌，点「连接」。进入「快速开始」后点「管理软件」和「新建软件」，填写软件名称，点「创建软件」。
 3. 在列表中点「转到软件」。在新窗口的「卡密管理」点「生成卡密」，保留默认的 1 张、24 小时，点「生成」并复制测试卡。
 
 首次成功登录会激活限时卡，默认还会绑定设备。请为客户另发新卡。
@@ -51,12 +51,12 @@ ssh -N -o ExitOnForwardFailure=yes \
 
 解压 `TraaAuth-SDK.zip`，从 `TraaAuth/` 目录选一套 SDK。使用源码时从仓库根目录开始。
 
-- **C11**　[运行登录示例](../server/sdk/c/README.md#跑通登录)，再[引入头文件](../server/sdk/c/README.md#在应用中登录)。「复制 C11 参数」生成示例用的三条 Bash 命令。
+- **C11**　[运行登录示例](../sdk/c/README.md#跑通登录)，再[引入头文件](../sdk/c/README.md#在应用中登录)。「复制 C11 参数」生成示例用的三条 Bash 命令。
 - **Lua**　用 Linux 和 Tarantool 3.9 [运行登录示例](LUA-SDK.md#私有试用)，再[接入应用](LUA-SDK.md#接入授权服务)。「复制 Lua 参数」生成应用的初始化代码。
 
 程序预置授权地址、软件 ID 和可信的签名公钥。登录时再传入用户的卡密和设备标识。每台设备保存自己的标识，重启后复用。**管理令牌不得写入程序或分发包。**
 
-登录成功后保留 SDK 客户端，由 SDK 自动续验。每次执行导出前检查当前会话。参见 [C11 导出示例](../server/sdk/c/README.md#保护导出功能)和 [Lua 导出示例](LUA-SDK.md#保护导出功能)。
+登录成功后保留 SDK 客户端，由 SDK 自动续验。每次执行导出前检查当前会话。参见 [C11 导出示例](../sdk/c/README.md#保护导出功能)和 [Lua 导出示例](LUA-SDK.md#保护导出功能)。
 
 | 程序中的位置 | C11 | Lua |
 | --- | --- | --- |
@@ -95,7 +95,7 @@ ssh -N -o ExitOnForwardFailure=yes \
 看到「TraaAuth 已就绪」且管理接口已启用后，在开发电脑准备[桌面依赖](DEVELOPING.md#桌面客户端)，从同版源码根目录启动客户端。
 
 ```sh
-cd client/native
+cd client
 cargo run --release --locked
 ```
 

@@ -1,7 +1,7 @@
 local apps = require("apps")
 local function manage(op, fields)
     fields.op = op
-    local result, status, reason = apps.handle(fields)
+    local result, status, reason = apps.handle(fields, fields.id)
     assert(result, tostring(status) .. " " .. tostring(reason))
     return result
 end
@@ -33,7 +33,7 @@ local function invoke(action, input)
         revision = app.revision,
         action = action,
         input = input or {},
-    })
+    }, app.id)
 end
 local function checked(action, input)
     local result, status, reason = invoke(action, input)
@@ -147,10 +147,10 @@ local plan = checked("import_preview", data)
 assert(plan.count == 2 and plan.skipped == 2)
 local imported = checked("import_cards", data)
 assert(imported.count == 2 and checked("import_cards", data).count == 0)
-local old = string.rep("a", 64)
-assert(checked("import_cards", { items = { { key = old } } }).count == 1)
-assert(public("login", { key = old, device = "legacy" }))
-print("Import preview, duplicate and expired skips, legacy 64-character login OK")
+local max_length_key = string.rep("a", 64)
+assert(checked("import_cards", { items = { { key = max_length_key } } }).count == 1)
+assert(public("login", { key = max_length_key, device = "import-test" }))
+print("Import preview, duplicate and expired skips, 64-character login OK")
 
 do
     local clock = require("clock")
@@ -388,7 +388,7 @@ end
 opts.verify_interval = 2
 app =
     manage("edit", { id = app.id, revision = app.revision, name = "Integration", settings = opts })
-assert(public("login", { key = old, device = "legacy" }).valid_for == 120)
+assert(public("login", { key = max_length_key, device = "import-test" }).valid_for == 120)
 -- 同一批备注在 JSON 中转义后会超过结果上限，游标需从最后一条已返回的记录继续。
 do
     app = manage("create", { name = "Escaped notes" })
@@ -442,10 +442,26 @@ end
 -- 同批活跃卡仅需一次概览请求，目录仍按响应大小分页。
 do
     app = manage("create", { name = "Online batch" })
-    for _, item in ipairs(checked("issue_many", { count = 100, days = 30, max_devices = 1 }).items) do
+    local batch = checked("issue_many", { count = 100, days = 30, max_devices = 1 }).items
+    for _, item in ipairs(batch) do
         assert(public("login", { key = item.key, device = "test" }))
     end
     check_sessions(100)
+    -- 单卡查询必须找全关联的记录，不能拿同名设备替代卡密身份。
+    for _, mode in ipairs({ "sessions", "audit" }) do
+        local id, pages, count, after = batch[100].id, 0, 0
+        repeat
+            local page = checked("activity", { mode = mode, license = id, after = after })
+            assert(page.license == id)
+            for _, row in ipairs(page.items) do
+                assert(row.license == id)
+                count = count + 1
+            end
+            pages, after = pages + 1, page.after
+        until not after
+        assert(count == 1 and pages == 1)
+        print("One of 100, " .. mode .. " requests", pages)
+    end
     local stats = checked("overview", { offset = 480 })
     local today = stats.today
     assert(stats.start_day == today - 6 and stats.end_day == today and #stats.created == 7)
@@ -521,3 +537,12 @@ repeat
 until not cursor
 assert(count == 10000)
 print("100 batches of 100 unique keys, 10000 rows read back via cursor OK")
+
+local pages, total = 0, 0
+repeat
+    fiber.yield()
+    local page = checked("overview", { after = cursor })
+    pages, total, cursor = pages + 1, total + page.status.unused, page.after
+until not cursor
+assert(total == 10000 and pages == 25)
+print("Overview, 10000 unused cards, requests", pages)

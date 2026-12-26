@@ -40,7 +40,7 @@ public=$(sed -n '/^upstream traaauth_public {/,$p' "$template" |
         -e "s|/etc/nginx/traaauth/fullchain.pem|$directory/fullchain.pem|g" \
         -e "s|/etc/nginx/traaauth/private.key|$directory/privkey.pem|g" \
         -e '/listen 443 ssl;/a\    listen [::]:443 ssl;')
-[[ $public == *'/api/realtime'* && $public != *'/api/manage'* ]] || fail '请检查授权站点模板。'
+[[ $public == *'/api/realtime'* && $public != *'/api/manage'* && $public != *'/api/login'* ]] || fail '请检查授权站点模板。'
 if $preview; then
     printf '%s\n%s\n' "$http" "$public"
     exit

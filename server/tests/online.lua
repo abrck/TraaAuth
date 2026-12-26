@@ -2,7 +2,7 @@ local http = require("http.client")
 local json = require("json")
 local uuid = require("uuid")
 local fiber = require("fiber")
-local sdk = require("sdk.traaauth")
+local sdk = require("sdk.lua.traaauth")
 local rt = require("tests.realtime")
 local token = assert(os.getenv("TRAAUTH_TOKEN"))
 local private = "http://127.0.0.1:" .. (os.getenv("TRAAUTH_PORT") or "8080")
@@ -25,7 +25,7 @@ local function check(expected, status, body)
         ("expected %d, got %d"):format(expected, status) .. " " .. tostring(body.error)
     )
     if status == 200 then
-        assert(body.protocol == "traaauth/1")
+        assert(body.protocol == "traaauth/2")
         return body.data
     end
     assert(type(body.error) == "string")
@@ -112,7 +112,7 @@ local main_path = "/resources/" .. app.id .. "/backend/main.lua"
 local rejected = manage(app, "save_source", {
     path = main_path,
     expected = manage(app, "read_resource", { path = main_path }).text,
-    source = "return { public = { login = function() end } }",
+    source = "return { run = function() return '' end, public = { login = function() end } }",
 }, 422)
 assert(rejected:find("internal.push", 1, true) and rejected:find("internal.close", 1, true))
 assert(verify().valid_for == 30)
@@ -207,6 +207,10 @@ assert(manage(software, "list").apps[1].settings.description == settings.descrip
 invoke(software, "issue_many", { count = 101 }, 400)
 local batch = invoke(software, "issue_many", { count = 100, hours = 1, note = "试用" }).items
 assert(#batch == 100)
+-- 保留跨页覆盖，首批 400 张以外还有一张卡。
+for _ = 1, 3 do
+    assert(#invoke(software, "issue_many", { count = 100 }).items == 100)
+end
 local weekly = invoke(software, "issue", { days = 7, max_sessions = 2 })
 local login_a = login(software, { key = weekly.key, device = "A" })
 local login_b = login(software, { key = weekly.key, device = "B" })
@@ -221,8 +225,8 @@ while stats.after do
     stats.sessions = stats.sessions + page.sessions
     stats.after = page.after
 end
-assert(stats.created[7] == 101 and stats.activated[7] == 1)
-assert(stats.status.unused == 100 and stats.status.active == 1 and stats.sessions == 2)
+assert(stats.created[7] == 401 and stats.activated[7] == 1)
+assert(stats.status.unused == 400 and stats.status.active == 1 and stats.sessions == 2)
 local function find(item, fields)
     fields = fields or {}
     fields.search = item.id:sub(1, 24)
@@ -258,7 +262,7 @@ invoke(software, "unban", { ids = ids })
 assert(find(batch[1]).status == "active" and find(batch[2]).status == "unused")
 invoke(software, "revoke", { ids = ids })
 assert(not find(batch[1]) and not find(batch[2]))
-print("101 cards, two sessions, hourly expiry, filters, atomic batch ban/unban/revoke: OK")
+print("401 cards, two sessions, hourly expiry, filters, atomic batch ban/unban/revoke: OK")
 
 local function edit(device_check, free)
     settings.verify_device, settings.free_mode = device_check, free

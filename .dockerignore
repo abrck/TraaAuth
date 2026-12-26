@@ -1,9 +1,8 @@
 **
-!server/init.lua
-!server/apps.lua
-!server/core/*.lua
-!server/sdk/*.lua
-!server/sdk/c/**
+!server/src/*.lua
+!server/src/core/*.lua
+!sdk/lua/*.lua
+!sdk/c/**
 **/.git
 **/.env*
 **/.ssh

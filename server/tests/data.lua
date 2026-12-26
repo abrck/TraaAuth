@@ -2,7 +2,30 @@ local fio = require("fio")
 assert(not fio.stat("data") and not fio.stat("resources"), "请使用空白测试目录")
 assert(fio.mkdir("data"))
 box.cfg({ memtx_dir = "data", wal_dir = "data", vinyl_dir = "data" })
-require("core.store").initialize()
+local app_store = require("core.store")
+do
+    local incompatible = box.schema.space.create("applications", {
+        format = {
+            { name = "id", type = "string" },
+            { name = "name", type = "string" },
+            { name = "enabled", type = "boolean" },
+            { name = "revision", type = "unsigned" },
+            { name = "source", type = "string" },
+            { name = "settings", type = "map" },
+        },
+    })
+    incompatible:create_index("primary", { parts = { "id" } })
+    incompatible:insert({ "sample", "Test", true, 1, "", { verify_interval = 10 } })
+    local lsn = box.info.lsn
+    local ok, reason = pcall(app_store.initialize)
+    assert(not ok and tostring(reason):find("不支持此 applications 格式", 1, true))
+    assert(box.info.lsn == lsn and incompatible:get("sample").settings.verify_interval == 10)
+    assert(#incompatible:format() == 6 and not box.space.application_data)
+    incompatible:drop()
+    print("Six-field applications rejected without schema or row changes")
+end
+app_store.initialize()
+assert(#box.space.applications:format() == 5)
 require("core.workspace").initialize()
 local apps = require("apps")
 local json = require("json")

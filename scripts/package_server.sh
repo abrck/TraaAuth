@@ -13,16 +13,16 @@ trap 'rm -rf -- "$stage"' EXIT
 cd "$(dirname -- "$0")/.."
 sed "s/^revision=$/revision=$revision/" server/install.sh > "$stage/install.sh"
 grep -Fxq "revision=$revision" "$stage/install.sh"
-sdk=(LICENSE docs/LUA-SDK.md server/deploy/nginx.conf server/sdk/*.lua
-    server/sdk/c/{CMakeLists.txt,README.md,include/*.h,include/traaauth/*.h,examples/*.c,examples/*.h,tests/*.c})
+sdk=(LICENSE docs/LUA-SDK.md server/deploy/nginx.conf sdk/lua/*.lua
+    sdk/c/{CMakeLists.txt,README.md,include/*.h,include/traaauth/*.h,examples/*.c,examples/*.h,tests/*.c})
 mkdir "$stage/TraaAuth"
 for file in "${sdk[@]}"; do
     [[ -f $file && $(realpath -- "$file") == "$PWD/$file" ]] || { echo "缺少文件或发现链接 $file" >&2; exit 1; }
 done
 cp --parents -- "${sdk[@]}" "$stage/TraaAuth"
-# 套件内没有服务端部署手册，保留引用文字。
-sed -Ei 's@\[([^]]+)\]\((\.\./server/|\.\./\.\./)README\.md#[^)]*\)@\1@g' \
-    "$stage/TraaAuth/docs/LUA-SDK.md" "$stage/TraaAuth/server/sdk/c/README.md"
+# 只在完整仓库中提供依赖服务端测试目录的操作步骤。
+sed -i '/^## 开发验证$/,$d' "$stage/TraaAuth/docs/LUA-SDK.md"
+sed -i '/^完整源码另可通过/,$d' "$stage/TraaAuth/sdk/c/README.md"
 (
     cd "$stage"
     zip -q -r TraaAuth-SDK.zip TraaAuth

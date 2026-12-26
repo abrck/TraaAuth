@@ -91,6 +91,37 @@ do
         end
     end
     assert(online[single.id] and online[single.id] == online[multi.id])
+    local bound = assert(invoke(app, "devices", { license = multi.id }))
+    assert(bound.license == multi.id and not bound.after and #bound.items == 3)
+    for _, mode in ipairs({ "sessions", "audit" }) do
+        local result = assert(invoke(app, "activity", { mode = mode, license = single.id }))
+        assert(result.license == single.id and #result.items > 0)
+        for _, item in ipairs(result.items) do
+            assert(item.license == single.id)
+        end
+    end
+    local _, invalid = invoke(app, "devices", { license = false })
+    assert(invalid == 400)
+    print("One-card devices, sessions and audit with shared device: OK")
+end
+
+-- 首次登录写入槽 1，在临时库把序号推进到环形边界，再让另一张卡覆盖同一个槽。
+do
+    local app = create("Audit rotation")
+    local first = assert(invoke(app, "issue"))
+    local next_card = assert(invoke(app, "issue"))
+    login(app, first, "same")
+    local records = require("core.data").open(app.id, clock.time())
+    records.set("audit_serial", 500)
+    login(app, next_card, "same")
+    local function audit(id)
+        return assert(invoke(app, "activity", { mode = "audit", license = id })).items
+    end
+    assert(#audit(first.id) == 0)
+    local current, all = audit(next_card.id), audit()
+    assert(#current == 1 and current[1].serial == 501)
+    assert(#all == 1 and all[1].license == next_card.id)
+    print("Audit slot reuse removed the old association and kept one visible event")
 end
 
 local a, b = create("Activity A"), create("Activity B")

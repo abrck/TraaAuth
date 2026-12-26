@@ -1,6 +1,6 @@
 -- RFC 9180 A.2.1 公开测试向量。
-local crypto = require("sdk.openssl")
-local hpke = require("sdk.hpke")
+local crypto = require("sdk.lua.openssl")
+local hpke = require("sdk.lua.hpke")
 local function hex(value)
     return string.fromhex(value)
 end

@@ -6,8 +6,8 @@ import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-CARGO = ROOT / "client/native/Cargo.toml"
-LOCK = ROOT / "client/native/Cargo.lock"
+CARGO = ROOT / "client/Cargo.toml"
+LOCK = ROOT / "client/Cargo.lock"
 CHANGELOG = ROOT / "CHANGELOG.md"
 
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
@@ -24,7 +24,7 @@ def write(path, text):
 def cargo_version_entry():
     match = re.search(r'^version = "([^"]+)"$', read(CARGO), re.MULTILINE)
     if not match:
-        raise SystemExit("client/native/Cargo.toml 缺少 version")
+        raise SystemExit("client/Cargo.toml 缺少 version")
     return match
 
 
@@ -33,7 +33,7 @@ def lock_version_entry():
         r'\[\[package\]\]\nname = "traaauth"\nversion = "([^"]+)"', read(LOCK)
     )
     if not match:
-        raise SystemExit("client/native/Cargo.lock 缺少 traaauth 条目")
+        raise SystemExit("client/Cargo.lock 缺少 traaauth 条目")
     return match
 
 

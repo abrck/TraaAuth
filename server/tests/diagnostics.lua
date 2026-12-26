@@ -44,7 +44,7 @@ local function read(path)
     return call(a, "read_resource", { path = root .. path }).text
 end
 local function stamp(path)
-    return call(a, "workspace").stamps[root .. path]
+    return call(a, "runtime_config", { index_only = true }).stamps[root .. path]
 end
 local function save(path, expected, source)
     local result =
@@ -148,11 +148,12 @@ module("backend/")
 local main = "backend/main.lua"
 local source = [[return {
     public = {
-        points = function(ctx) return require('rules.points')(ctx) end,
+        points = function(ctx) return require('backend.rules.points')(ctx) end,
         invalid = function() return false end,
         loop = function() while true do end end,
         manual = function() error('test') end,
     },
+    run = function() return "test" end,
     manage = { manual = function() error('test') end },
 }]]
 local revision = a.revision
@@ -165,6 +166,9 @@ local note = { note = "frame-probe/auth.lua:999: attempt to perform arithmetic o
 fails("points", note)
 assert(items(a)[1].path == "backend/rules/points.lua")
 module("")
+local explicit = source:gsub("backend%.rules%.points", "rules.points")
+save(main, source, explicit)
+source = explicit
 fails("points", note)
 local nested = items(a)[1]
 assert(nested.serial == 3 and nested.path == "rules/points.lua" and nested.line == 2)

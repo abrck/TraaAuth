@@ -4,9 +4,9 @@
 
 | 调用方 | 服务端入口 | 业务入口 |
 | --- | --- | --- |
-| 桌面工作台 | [`POST /api/manage`](core/http.lua) | [软件管理](apps.lua)和 `manage` 操作 |
-| [C11](sdk/c/README.md) 或 [Lua](../docs/LUA-SDK.md) 终端 | `GET /api/realtime`，升级为 `traaauth/3` | `public` 操作 |
-| 服务端自身 | [运行环境](core/runtime.lua) | `internal.push` 下发，`internal.close` 清理断线会话 |
+| 桌面工作台 | [`POST /api/manage`](src/core/http.lua) | [软件管理](src/core/management.lua)和 `manage` 操作 |
+| [C11](../sdk/c/README.md) 或 [Lua](../docs/LUA-SDK.md) 终端 | `GET /api/realtime`，升级为 `traaauth/3` | `public` 操作 |
+| 服务端自身 | [运行环境](src/core/runtime.lua) | `internal.push` 下发，`internal.close` 清理断线会话 |
 
 ## 软件项目
 
@@ -14,17 +14,17 @@
 
 | 项目相对路径 | 默认职责 |
 | --- | --- |
-| `frontend/native/App.json` | [工作台入口和页面](../docs/NATIVE.md#编辑界面) |
-| `backend/main.lua` | [注册操作](templates/main.lua)，引用同目录下的登录、设备、会话和卡密模块 |
+| `ui/App.json` | [工作台入口和页面](../docs/NATIVE.md#编辑界面) |
+| `backend/main.lua` | [注册操作](templates/backend/main.lua)，引用同目录下的登录、设备、会话和卡密模块 |
 | `config/settings.lua` | [验证间隔和会话有效期](templates/config/settings.lua)。软件选项中显式指定的值优先 |
 | `config/policy.lua` | [选项校验、会话重置和管理操作限制](templates/config/policy.lua) |
 | `resources/` | 图片、文档和业务使用的资源 |
 
-`require` 先查项目根目录，再查 `backend/`。移动模块时，先在新位置创建文件，更新引用，验证成功后再删除旧文件。入口或依赖试加载失败时，原有规则继续运行。
+模块名从当前软件项目根目录解析，点号表示目录分隔符。`require("backend.auth")` 只加载 `backend/auth.lua`，`require("config.settings")` 只加载 `config/settings.lua`。移动模块前先建立目标文件，再更新引用。缺少依赖时拒绝变更。
 
 ## 自定义业务
 
-在 `backend/main.lua` 中注册操作。`run(ctx)` 用于文本预览，保存入口时会用空输入试运行。管理和终端操作在收到对应请求时执行。只有可信管理员可以提交脚本，Lua 与数据库共享进程。
+`backend/main.lua` 必须返回操作表，`run(ctx)` 是必需的文本预览函数。保存时用空输入试运行。按需注册 `manage`、`public` 和 `internal`，提供 `public.login` 时必须同时提供 `internal.push` 和 `internal.close`。只有可信管理员可以提交脚本，Lua 与数据库共享进程。
 
 业务操作返回可编码为 JSON 的表，结果最多 64 KiB。每次调用独立执行事务。抛出异常或调用 `ctx.reject(4xx, message)` 会回滚本次持久和临时数据变更。
 
@@ -49,27 +49,32 @@
 
 ## 管理接口
 
+在受信管理网络的管理监听器上，`GET /api/login` 只返回 `traaauth/2` 信封和 `data.brand`、`data.blocks`。此请求无需令牌，禁止缓存。服务端只读取 `workbench/ui/Login.json`，不解析目标地址、操作、路径或脚本。文件缺失或无效返回 503。公开授权监听器不提供此路由。
+
+登录定义上限 16 KiB，名称不超过 96 字节，最多四层、32 个组件。允许 `group`（`title`、`blocks`）、`row`（`blocks`）、`text` 或 `notice`（`text`），必须且只能有一个 `credentials`（`label` 指定按钮名称）。宿主在同一表单绑定管理地址和管理令牌，校验登录描述后才向用户确认的同一地址提交凭据。登录描述无法访问输入值或改写目标。
+
 发送 `POST /api/manage`，使用 `Content-Type: application/json` 和 `Authorization: Bearer <管理令牌>`。非空 JSON 对象须包含 `op`，整个请求体最多 512 KiB，包含旧原文、新内容和转义开销。
 
-成功时 HTTP 200，响应含 `protocol: "traaauth/1"` 和 `data`。失败时读取 HTTP 状态码和 `error`。管理响应中的协议标识与终端长连接版本分别使用。
+成功时 HTTP 200，响应含 `protocol: "traaauth/2"` 和 `data`。失败时读取 HTTP 状态码和 `error`。管理响应中的协议标识与终端长连接版本分别使用。
 
 | `X-Traaauth-Software` | 作用域 |
 | --- | --- |
 | 省略 | 服务器。用于列出或创建软件、查看日志和数据库结构 |
 | 软件 ID | 当前软件。需要 `id` 的操作须与请求头一致。资源路径限于该软件 |
+| `workbench` | 主工作台。只接受 `/workbench/` 内的资源操作，不传软件 ID |
 | `maintenance` | [服务器资源](README.md#服务器资源)，需要开启维护模式 |
 
-管理令牌拥有整台服务器的管理权限。软件作用域由客户端选择，不能用它给不同管理员分配权限。
+服务端只按请求头选择范围。操作指定软件 `id` 时，必须同时提供相同的 `X-Traaauth-Software`。只传 `id` 或两者不符时返回 403。主工作台和维护请求不接受软件 `id`。管理令牌拥有整台服务器的管理权限，软件范围不能用来给不同管理员分配权限。
 
 ### 服务器和软件
 
-以下操作由 [HTTP 入口](core/http.lua) 和 [apps.handle](apps.lua) 分派。
+[HTTP 入口](src/core/http.lua)验证管理令牌并解析请求。[管理入口](src/core/management.lua)检查操作范围、软件 ID 和修订号。
 
 | `op` | 请求字段 | 结果 |
 | --- | --- | --- |
 | `server_logs` | 可选 `after`、`started` | 当前进程的事件摘要，仅服务器范围 |
 | `database_schema` | 无 | 空间、字段和索引，仅服务器范围 |
-| `list` | 无 | `apps`，软件范围内只返回当前软件 |
+| `list` | 无 | 全局返回 `apps`，软件范围内还需回显 `software` 且 `apps` 恰好包含该软件一项 |
 | `signing_key` | 无 | `public_key`，供终端固定签名公钥 |
 | `create` | `name`，可选 `settings` | 新软件摘要。名称为 1–64 个字符 |
 | `actions` | `id` | 已注册的 `public` 和 `manage` 操作名 |
@@ -103,15 +108,27 @@
 
 | `op` | 请求字段 | 行为 |
 | --- | --- | --- |
-| `workspace` | 可选 `version, incremental, watch` | 返回目录、标记和界面内容。版本未变时可省略目录和内容 |
-| `read_resource` | `path`，可选 `binary` | 读 UTF-8 文本或 Base64 文件内容 |
+| `runtime_config` | 可选 `version, incremental, watch, include_commands, index_only` | 主工作台和软件返回运行配置，维护范围返回资源清单与权限 |
+| `read_resource` | `path`，可选 `binary` | 返回原请求的 `path`。文本用 `text`，指定 `binary: true` 时用 Base64 编码的 `source` |
 | `create_source` | `parent, name, folder` | 创建文件或目录 |
 | `save_source` | `path, expected, source` | 核对原文后保存。不一致返回 409 |
 | `move_source` | `path, parent, name` | 移动或改名，校验目录和子项 |
 | `delete_source` | `path` | 删除前检查依赖。Lua 试加载失败返回 422 |
-| `import_resource` | `path, size, offset, source` | 软件项目分块上传，覆盖已有文件时附原标记 `expected` |
+| `import_resource` | `path, size, offset, source` | 主工作台或软件项目分块上传，覆盖已有文件时附原标记 `expected` |
 
-普通文件最多 8 MiB，原生界面源码最多 512 KiB，运行时加载的单个业务 Lua 模块最多 64 KiB。分块的 `source` 是 Base64，解码后每块最多 256 KiB。每款软件同时保留一个未完成的上传，3 分钟后过期。
+### 运行配置
+
+主工作台使用 `workbench` 范围，软件窗口使用软件 ID。`runtime_config` 返回范围、`version`、目录 `entries`、命令 `commands` 和 `config`。`config` 包含首页 `home`、有序导航 `navigation`、按页面 ID 分组的组件绑定 `bindings` 和差量标志 `delta`。导航路径用于「编辑此页」。运行配置不包含文件原文。
+
+常规刷新时，版本相同可省略目录和配置。软件请求指定 `incremental: true` 和上一版本号时，可以在 `config.delta: true` 下沿用同一软件、同一页面 ID 和路径的未变化绑定，按新导航丢弃已移除页面。入口变化或缺少差量基线时返回完整配置。`index_only: true` 用于导入预检，即使版本相同也立即返回目录和文件标记，不附带运行配置和命令。需要编辑或导出某一文件时单独调用 `read_resource`。
+
+工作台使用 `brand` 同步当前服务器的品牌名，维护快照的 `page` 读取 `ui/Maintenance.json`。主工作台命令由服务端执行 `workbench/commands/main.lua` 生成，每项含 `menu, id, title, keys`。入口与命令不可删除。主工作台、软件项目和界面模板共用页面校验。保存和导入必须通过入口及引用检查，移走或删除引用中的文件、目录会返回 422。未引用的普通文件不解析为页面。快捷键重复或命令执行失败时保留原文。磁盘上的错误可通过 `page_error`、`command_error` 定位。
+
+软件窗口可用 `watch: true` 等待该软件的变更，`include_commands: true` 同时刷新服务器命令。磁盘重扫无法试装时，`project_error` 说明原因，本次热加载不替换运行实例。重启后需恢复有效文件。
+
+`maintenance` 范围返回 `entries`、`stamps`、`writable`、`writableFiles`、`protected`、`coreEffect` 和命令。保存模板返回 `new`，服务核心返回 `restart` 或 `rebuild`，原生源码返回 `client_build`。维护操作不接受分块导入。
+
+普通文件最多 8 MiB，原生界面源码最多 512 KiB，运行时加载的单个业务 Lua 模块最多 64 KiB。分块的 `source` 是 Base64，解码后每块最多 256 KiB。主工作台和每款软件各保留一个未完成的上传，3 分钟后过期。
 
 后续分块带回上次的 `transfer` 和 `offset`。空文件也要提交一次。以最终响应返回的 `path` 确认落盘。保存 `backend/main.lua` 后用返回的 `app` 更新软件修订号。
 
@@ -136,11 +153,15 @@
 
 ### 发卡与概览
 
+默认模板的 `devices` 和 `activity` 接受可选的 `input.license`（64 位十六进制卡密 ID）。结果回显 `license`。设备按卡密键直接读取。近期会话与审计分别按卡密 ID 读取索引，每次最多合并四个存储页，按响应大小提前停止。游标继续使用 `recent:<会话 ID>` 或 `audit:<槽号>`。翻页时保持同一筛选条件。按卡密筛选时，响应和每条记录的 `license` 都必须与请求一致。字段缺失或不匹配时，桌面端拒绝整页结果。
+
+新软件将近期会话的索引与原记录设为同时到期，审计索引和原记录同属 `audit:` 保留前缀，环形表覆盖第 501 条时同时撤掉第 1 条的关联。不要把新版 `activity.lua` 单独复制到已有软件，旧记录没有相应索引。
+
 随机卡长 8–64 位，前缀后至少留 6 位随机字符。指定卡密为 1–128 字节，不含空白、逗号和控制字符。桌面端一次最多生成 10,000 张，每批最多提交 100 张。[续期、解绑与导入的影响](../docs/NATIVE.md#管理卡密和设备)见桌面手册。
 
 管理动作 `overview` 默认统计含今天在内的近 7 天。自定义查询同时指定 `start_day` 和 `end_day`，用自 1970-01-01 起的整天数表示。首尾均计入，最多 366 天，结束日不得晚于今天。`offset` 是相对 UTC 的分钟数，范围 −840 到 840，默认 0。
 
-每页必须返回 `today`、`start_day`、`end_day` 和 `offset`。有 `after` 时，带上该游标和首页日期范围、偏移量继续取数，逐项累加各页结果。
+新模板每次最多统计 400 张卡，每个存储页最多 20 张。每页必须返回 `today`、`start_day`、`end_day` 和 `offset`。有 `after` 时，带上该游标和首页日期范围、偏移量继续取数，逐项累加各页结果。
 
 - `created` 和 `activated` 按日期升序统计现存卡密的创建和首次激活。
 - `status`、`activated_count` 和 `sessions` 表示当前状态。修改日期范围不改变这些指标。
@@ -177,7 +198,7 @@ SDK 通过 `GET /api/realtime` 升级连接，检查签名和临时公钥的有�
 
 ### 按卡密通知一页在线终端
 
-把下面的函数放在[默认入口](templates/main.lua)的管理分支内，与 `manage.client_call` 同级。可从[卡密行操作](../docs/NATIVE.md#给卡密或会话添加操作)传入 `license_id`。终端需注册 `refresh_config`。
+把下面的函数放在[默认入口](templates/backend/main.lua)的管理分支内，与 `manage.client_call` 同级。可从[卡密行操作](../docs/NATIVE.md#给卡密或会话添加操作)传入 `license_id`。终端需注册 `refresh_config`。
 
 ```lua
 manage.refresh_config = function(ctx)

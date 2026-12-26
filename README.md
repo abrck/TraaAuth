@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="client/native/assets/traaauth.svg" width="96" alt="TraaAuth Logo">
+  <img src="client/assets/traaauth.svg" width="96" alt="TraaAuth Logo">
 </p>
 
 <h1 align="center">TraaAuth</h1>
@@ -9,7 +9,7 @@
 <p align="center">
   <a href="docs/QUICK-START.md"><strong>快速开始</strong></a> ·
   <a href="server/README.md">部署与运维</a> ·
-  <a href="server/sdk/c/README.md">C11 SDK</a> ·
+  <a href="sdk/c/README.md">C11 SDK</a> ·
   <a href="docs/LUA-SDK.md">Lua SDK</a> ·
   <a href="https://github.com/abrck/TraaAuth/releases">下载</a>
 </p>
@@ -22,6 +22,8 @@
 - **设备与并发限制**　分别设置设备上限和会话上限。例如，一张卡可绑定两台电脑，同一时间只允许一台在线。
 - **实时会话**　查看在线设备，断开指定会话，向程序发送通知或调用已注册的函数并查询回执。
 - **按软件定制**　每款软件都有独立的数据和可编辑的工作台。用 Lua 修改登录规则，下次登录即生效，其他软件不受影响。
+
+Windows 客户端只分发 `TraaAuth.exe`。连接后从服务器获取导航、组件绑定和命令配置。页面源码和 Lua 脚本留在服务器，管理员打开文件时才按需读取。管理协议与数据格式已变更，已有部署请先看[切换条件](server/README.md#升级前检查数据和客户端)。
 
 ## 快速安装
 
@@ -41,6 +43,6 @@ curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.s
 2. 用授权地址、软件 ID 和签名公钥[接入 C11 或 Lua SDK](docs/QUICK-START.md#接入你的程序)，在执行受保护的操作前检查授权状态。
 3. [验证登录、续验和断开会话](docs/QUICK-START.md#验证授权)，再配置 [HTTPS 授权域名](server/README.md#公网授权)。
 
-管理令牌只留在管理端。关闭桌面管理端后，服务器仍可独立提供授权。
+Windows 桌面端只需一个 `TraaAuth.exe`。在同一窗口填写管理地址和管理令牌，点「连接」。验证成功后，原窗口展开为工作台。可同时连接多台服务器。桌面端按服务端配置组合内置组件，管理令牌只留在当前进程。关闭桌面管理端后，服务器仍可独立提供授权。
 
-[桌面手册](docs/NATIVE.md) · [自定义业务](server/API.md#自定义业务) · [开发指南](docs/DEVELOPING.md) · [参与贡献](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [AGPL-3.0](LICENSE)
+[桌面手册](docs/NATIVE.md) · [自定义业务](server/API.md#自定义业务) · [全项目架构](docs/ARCHITECTURE.md) · [开发指南](docs/DEVELOPING.md) · [参与贡献](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [AGPL-3.0](LICENSE)

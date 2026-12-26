@@ -6,13 +6,13 @@ Lua SDK 通过 Tarantool 的 fiber 自动续验。运行环境为 Linux、Tarant
 
 ## 私有试用
 
-[登录示例](../server/sdk/login.lua)固定连接 `127.0.0.1:8081`。服务与示例同机，或已转发授权端口时，直接进入下一步。否则，在运行示例的电脑另开终端，换成实际 SSH 地址并保持连接。
+[登录示例](../sdk/lua/login.lua)固定连接 `127.0.0.1:8081`。服务与示例同机，或已转发授权端口时，直接进入下一步。否则，在运行示例的电脑另开终端，换成实际 SSH 地址并保持连接。
 
 ```bash
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.example.com
 ```
 
-在桌面端打开测试软件的「概览」，点「查看签名公钥」。在源码或 SDK 包的 `server/` 目录打开 Bash，按提示填写软件 ID、公钥、设备标识和测试卡。
+在桌面端打开测试软件的「概览」，点「查看签名公钥」。在包含 `sdk/` 的源码或 SDK 包根目录打开 Bash，按提示填写软件 ID、公钥、设备标识和测试卡。
 
 ```bash
 read -r -p '软件 ID ' TRAAUTH_APP_ID
@@ -22,7 +22,7 @@ export TRAAUTH_APP_ID TRAAUTH_PUBLIC_KEY TRAAUTH_DEVICE_ID
 (
   read -rs -p '测试卡密 ' card || exit 1
   printf '\n'
-  printf '%s\n' "$card" | tarantool sdk/login.lua
+  printf '%s\n' "$card" | tarantool sdk/lua/login.lua
 )
 ```
 
@@ -30,12 +30,12 @@ export TRAAUTH_APP_ID TRAAUTH_PUBLIC_KEY TRAAUTH_DEVICE_ID
 
 ## 接入授权服务
 
-复制 [server/sdk/](../server/sdk/) 下除 `login.lua` 外的 Lua 文件到程序的 `sdk/` 目录。随程序发布软件 ID、授权地址和可信签名公钥。卡密由用户输入。宿主为每台设备保存一个独有的 1–128 字节标识，重启后沿用。
+将 [sdk/lua/](../sdk/lua/) 下除 `login.lua` 外的模块复制到程序的 `sdk/lua/`，保留目录层级。从程序根目录运行。随程序发布软件 ID、授权地址和可信签名公钥。卡密由用户输入。宿主为每台设备保存一个独有的 1–128 字节标识，重启后沿用。
 
 在管理端点「复制 Lua 参数」可取得初始化代码。公网接入时，程序要提供 `connect_tls` 和 `on_stop`。`domain` 只填域名，`public_key` 使用管理端提供的签名公钥。
 
 ```lua
-local sdk = require("sdk.traaauth")
+local sdk = require("sdk.lua.traaauth")
 
 local function sign_in(card, device)
     local client = sdk.new(app_id, {
@@ -119,6 +119,6 @@ SDK 在独立 fiber 中顺序执行回调。把耗时工作交给宿主调度，
 
 ## 开发验证
 
-在完整源码根目录按[独立测试](../server/README.md#独立测试)准备临时镜像，运行 `bash client/native/tests/live.sh sdk-call sdk-timing`。
+在完整源码根目录按[独立测试](../server/README.md#独立测试)准备临时镜像，运行 `bash server/tests/live.sh sdk-call sdk-timing`。
 
 前者覆盖调用、回调和错误处理，后者报告不同登录方式的耗时和新建连接数。独立 SDK 包可直接运行上面的登录示例。

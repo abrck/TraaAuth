@@ -47,7 +47,8 @@ case ${1:-status} in
             exit 1
         fi
         address=$(docker port traaauth 8080/tcp)
-        echo "本机服务已就绪，未检查公网授权。在管理电脑运行 TRAAUTH_PORT=${address##*:} bash TraaAuth.sh 用户名@服务器地址。"
+        echo '本机服务已就绪，未检查公网授权。在管理电脑运行以下命令。'
+        echo "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:${address##*:} 用户名@服务器地址"
         echo '默认转发地址 127.0.0.1:18080。查看令牌请运行 sudo traaauth token。'
         if [ "$#" -eq 0 ]; then usage; fi
         ;;
