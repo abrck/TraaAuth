@@ -9,7 +9,7 @@ TraaAuth 在 Linux 上运行，负责各款软件的授权校验、设备绑定�
 | 软件授权 | `127.0.0.1:8081` | `GET /api/realtime`，升级为 `traaauth/3` |
 | 桌面管理 | `127.0.0.1:8080` | `GET /api/login` 读取登录界面。`POST /api/manage` 需要管理令牌 |
 
-管理端通过 SSH 访问管理端口。对外提供服务时，仅将[授权域名](#公网授权)反向代理到授权端口。管理端退出不影响用户登录和续验。
+自动安装默认用 Nginx 在 TCP 18080 提供公网 HTTPS 管理。终端使用独立的[授权域名](#公网授权)。管理端退出不影响用户登录和续验。
 
 ## 自动安装
 
@@ -26,7 +26,11 @@ bash server/install.sh
 TRAAUTH_PORT=19080 TRAAUTH_PUBLIC_PORT=19081 bash server/install.sh
 ```
 
-发布版将上面的 `server/install.sh` 换成 `install.sh`。运行 `sudo traaauth status` 可查看对应的 SSH 转发命令。
+发布版将上面的 `server/install.sh` 换成 `install.sh`。按提示填写服务器公网 IPv4。仅在本机使用或已有管理代理时可加 `--local`，跳过公网配置。
+
+公网管理需要 Nginx、curl、[Certbot 5.4+](https://letsencrypt.org/2026/03/11/shorter-certs-certbot) 和自动续期定时器。允许外部访问 TCP 80 完成签发和续期，TCP 18080 建议只允许管理电脑的公网 IP。不要开放 8080、8081。安装器不修改防火墙。
+
+如系统软件源的 Certbot 版本过低，请先升级。安装器在创建服务账户前检查版本和续期定时器。安装器验证本机 HTTPS 登录接口后显示管理地址。用 `sudo traaauth status` 查看配置，公网可达性需从管理电脑验证。要撤销公网管理，先关闭 18080 的外部访问，把 `/etc/nginx/conf.d/traaauth-manage.conf` 移到配置目录外，检查 `sudo nginx -t` 后重载 Nginx。单独处理该站点的证书，保留授权站点。
 
 看到「服务已就绪」后保存管理令牌，按[接入指南](../docs/QUICK-START.md#连接并创建软件)创建软件并验证授权。
 
@@ -57,6 +61,7 @@ TRAAUTH_PORT=19080 TRAAUTH_PUBLIC_PORT=19081 bash server/install.sh
 | --- | --- |
 | 下载或构建失败 | 检查 GitHub、Docker Hub、容器内的系统软件源和 Tarantool 软件源。已安装的软件包会保留 |
 | 提示账户或目录已存在 | 用 `getent passwd traaauth` 核对账户，检查 `/opt/traaauth` 和现有服务。保留已有数据，先确认安装阶段 |
+| 本机服务已启动，公网管理失败 | 检查 TCP 80 和 18080、证书与代理。若站点配置已撤回，修复后执行 `sudo traaauth https --manage-ip 公网IPv4`，用 `sudo traaauth token` 查看令牌。已有其他代理时用 `--preview` 核对并手工合并，勿重装 |
 | systemd 连续启动失败 | 查 `sudo traaauth logs`。修复端口或权限问题后运行 `sudo systemctl reset-failed traaauth` 和 `sudo traaauth start` |
 
 仅当账户、服务目录、`service.env` 和镜像已经就位，且确认缺少命令和服务单元时，才补装这两个文件。
@@ -90,7 +95,7 @@ sudo certbot renew --cert-name traaauth-api.example.com --dry-run
 [参考配置](deploy/nginx.conf)放在 Nginx 的 `http` 块中。按需选取站点，替换域名和证书，并核对上游端口。保留原配置，`sudo nginx -t` 通过后再运行 `sudo systemctl reload nginx`。切换失败时恢复原站点和域名。
 
 - **授权站点**　只公开 `GET /api/realtime`。向上游转发 HTTP/1.1、`Connection: Upgrade` 和 `Upgrade: traaauth/3`。升级成功返回 `101`，之后双向转发二进制帧。每个终端占用客户端和上游各一条连接。
-- **管理站点**　只供可信管理网络使用。通过 HTTPS 转发 `GET /api/login` 和 `POST /api/manage`。登录路由不携带授权或软件范围请求头。管理请求保留 `Authorization` 和 `X-Traaauth-Software`。管理端口不得直接暴露到公网。
+- **管理站点**　公网入口限制为可信来源。通过 HTTPS 转发 `GET /api/login` 和 `POST /api/manage`。登录路由不携带授权或软件范围请求头。管理请求保留 `Authorization` 和 `X-Traaauth-Software`。后端明文管理端口不得直接暴露到公网。
 - **来源地址**　需要记录来源 IP 时，把 `TRAAUTH_TRUSTED_PROXY` 设为服务实际看到的代理 IP，由该代理覆盖 `X-Real-IP`。其他来源的转发地址会被忽略。
 - **健康检查**　在服务器本机请求 `GET /health`。私有管理套接字目录保持 `0700`。
 

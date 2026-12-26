@@ -132,6 +132,6 @@ jobs:
           curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh && bash install.sh
           ~~~
 
-          输入 y 确认，保存管理令牌。也可以先核对附件 install.sh 的 SHA-256 后用 Bash 运行。
+          公网管理需要 Nginx、curl、Certbot 5.4+ 和自动续期定时器。放行 TCP 80，向管理电脑开放 TCP 18080。按提示填写公网 IPv4 并输入 y 确认，保存管理地址和令牌。也可以先核对附件 install.sh 的 SHA-256 后用 Bash 运行。
           EOF
           gh release create "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --notes-file install-notes.md --generate-notes --verify-tag

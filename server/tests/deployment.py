@@ -70,6 +70,20 @@ def running(server, env):
             docker("stop", "-t", "8", name)
 
 
+def check_https(server):
+    command = ["bash", "deploy/https.sh", "--preview"]
+    env = dict(os.environ, TRAAUTH_PORT="19080", TRAAUTH_PUBLIC_PORT="19081")
+    management = subprocess.check_output([*command, "--manage-ip", "192.0.2.10"], cwd=server, env=env, text=True)
+    assert "listen 18080 ssl default_server;" in management
+    assert "server 127.0.0.1:19080;" in management and "server_name 192.0.2.10;" in management
+    assert "/api/login" in management and "/api/manage" in management and "/api/realtime" not in management
+    public = subprocess.check_output([*command, "api.example.test"], cwd=server, env=env, text=True)
+    assert "server 127.0.0.1:19081;" in public and "/api/realtime" in public
+    assert "/api/login" not in public and "/api/manage" not in public
+    invalid = subprocess.run([*command, "--manage-ip", "192.0.2.256"], cwd=server, capture_output=True)
+    assert invalid.returncode and not invalid.stdout
+
+
 def main():
     source = Path(os.environ["TRAAUTH_TEST_SERVER"]).resolve()
     uid = os.getuid() or 60001
@@ -81,7 +95,7 @@ def main():
         server = root / "server"
         host = root / "client"
         assert (server / "image.tar").stat().st_size > 0
-        assert (server / "deploy/https.sh").is_file()
+        check_https(server)
         assert not list(server.rglob("*.py"))
         assert (root / "sdk/lua/login.lua").is_file()
         desktop_inputs = ("scripts/package_desktop.py", "scripts/TraaAuth.sh", "docs/NATIVE.md")

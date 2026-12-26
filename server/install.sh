@@ -43,6 +43,16 @@ preflight() {
     listeners=$(ss -Hltn "sport = :$manage_port or sport = :$public_port") ||
         fail '无法检查端口，请确认 ss 命令可用。'
     [[ -z $listeners ]] || fail "端口 $manage_port 或 $public_port 已被占用，请用 TRAAUTH_PORT 和 TRAAUTH_PUBLIC_PORT 指定空闲端口。"
+    if ! $local_only; then
+        for port in "$manage_port" "$public_port"; do
+            [[ $port != 80 && $port != 18080 ]] || fail '公网管理需要保留 80 和 18080，请调整本机端口。'
+        done
+        listeners=$(ss -Hltnp 'sport = :80 or sport = :18080')
+        if [[ -n $listeners ]] && grep -qv '"nginx"' <<< "$listeners"; then
+            fail '80 或 18080 被其他程序占用。请先核对端口，或用 --local 保留已有代理。'
+        fi
+        [[ -z $(ss -Hltn 'sport = :18080') ]] || fail '公网管理端口 18080 已被占用。'
+    fi
     if command -v docker >/dev/null; then
         check_docker
     elif command -v apt-get >/dev/null; then
@@ -108,23 +118,28 @@ install_service() {
     # systemd 的 ExecStartPost 已等待容器健康检查通过。
     systemctl enable --now traaauth.service ||
         fail '文件与配置已保留。请运行 sudo traaauth logs 查看原因。'
+    if $local_only; then
+        echo "本机管理地址 http://127.0.0.1:$manage_port"
+    elif ! "$control" https --manage-ip "$manage_ip"; then
+        fail "本机服务已保留。修复后运行 sudo traaauth https --manage-ip $manage_ip，再用 sudo traaauth token 查看令牌。"
+    fi
     echo '服务已就绪。'
     printf '管理令牌（请妥善保存）  %s\n' "$token" > /dev/tty
-    echo '保存令牌后即可退出 SSH。管理时在电脑上运行并保持连接。'
-    echo "ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:$manage_port 用户名@服务器地址"
-    echo '填写管理地址 127.0.0.1:18080 和管理令牌，点「连接」。'
 }
 
 main() {
     local home=/opt/traaauth unit=/etc/systemd/system/traaauth.service control=/usr/local/bin/traaauth
     local manage_port=${TRAAUTH_PORT:-8080} public_port=${TRAAUTH_PUBLIC_PORT:-8081}
-    local packages=() answer
-    (( $# <= 1 )) || fail '用法：bash install.sh [--check]'
-    case ${1:-} in
-        -h|--help) echo '用法：bash install.sh [--check]   安装 TraaAuth，--check 仅检查安装条件。'; return ;;
-        --check|'') ;;
-        *) fail '用法：bash install.sh [--check]' ;;
-    esac
+    local packages=() answer manage_ip local_only=false octet arg
+    local check=false
+    for arg in "$@"; do
+        case $arg in
+            -h|--help) echo '用法：bash install.sh [--check] [--local]   默认配置公网 IPv4 HTTPS 管理。--check 只检查环境，--local 仅绑定本机。'; return ;;
+            --check) check=true ;;
+            --local) local_only=true ;;
+            *) fail '用法：bash install.sh [--check] [--local]' ;;
+        esac
+    done
     if [[ -z $revision && ( -n ${BASH_EXECUTION_STRING:-} || ! -f ${BASH_SOURCE[0]:-} ) ]]; then
         fail '请使用发布页的安装命令，或在完整源码中运行 bash server/install.sh。'
     fi
@@ -142,7 +157,16 @@ main() {
     echo "将安装至 $home，创建 traaauth 服务账户，并启用 Docker 和 TraaAuth 开机启动。"
     echo "管理端口 $manage_port 和授权端口 $public_port 只绑定本机，不修改 SSH 和防火墙。"
     if (( ${#packages[@]} )); then echo "将通过 APT 安装 ${packages[*]}。"; fi
-    if [[ ${1:-} == --check ]]; then return; fi
+    if ! $local_only; then
+        echo '将配置 Nginx、curl 和 Certbot 5.4+，缺少的软件包将通过 APT 安装。TCP 80 用于证书签发和续期，TCP 18080 用于 HTTPS 管理，建议只允许管理电脑的公网 IP。'
+    fi
+    if $check; then return; fi
+    if ! $local_only; then
+        read -r -p '服务器公网 IPv4（不含端口）：' manage_ip </dev/tty || fail '请在交互终端输入公网 IPv4。'
+        octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
+        [[ $manage_ip =~ ^($octet\.){3}$octet$ ]] || fail '请填写有效的 IPv4 地址。'
+        echo "将为 https://$manage_ip:18080 申请证书。"
+    fi
     if ! read -r -p '确认安装？[y/N] ' answer </dev/tty; then fail '请在交互终端中确认。'; fi
     case ${answer,,} in y|yes) ;; *) echo '已取消安装。'; return ;; esac
     if (( ${#packages[@]} )); then
@@ -155,6 +179,9 @@ main() {
     stage=$(mktemp -d /opt/.traaauth-XXXXXXXX)
     trap 'rm -rf -- "$stage"' EXIT
     prepare_server
+    if ! $local_only; then
+        TRAAUTH_PORT=$manage_port bash "$stage/source/server/deploy/https.sh" --manage-ip "$manage_ip" --prepare
+    fi
     install_service
 }
 

@@ -8,13 +8,7 @@ Windows 只需下载并运行 `TraaAuth.exe`。Linux 将便携包解压到可写
 
 ## 连接服务器
 
-若管理电脑通过 SSH 连接，打开终端，把示例地址换成你的 SSH 登录地址，保持转发窗口打开。
-
-```bash
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 user@server.example.com
-```
-
-若服务器的管理端口改为 `19080`，将上面命令中的 `:8080` 改为 `:19080`。本机转发端口仍为 `18080`。
+自动安装后，直接使用安装器显示的 HTTPS 管理地址和管理令牌。地址可在服务器执行 `sudo traaauth status` 查看。
 
 1. 填写管理地址，或从标题栏选择已记录的服务器。按 Enter 可移到令牌框。
 2. 核对地址，粘贴安装时生成的管理令牌，按 Enter 或点「连接」。修改地址、切换服务器或按 Esc 会清空令牌。
@@ -24,12 +18,12 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:18080:127.0.0.1:8080 user@server
 
 | 连接方式 | 桌面端填写 |
 | --- | --- |
-| 上面的 SSH 转发 | `127.0.0.1:18080` |
-| 本机转发端口改为 `18081` | `127.0.0.1:18081` |
+| 默认公网管理 | `https://192.0.2.10:18080`，替换为服务器公网 IPv4 |
+| 已有本机转发 | 转发地址，如 `127.0.0.1:18080` |
 | 服务与桌面同机 | `127.0.0.1:8080` |
 | 已部署受信任的管理代理 | 对应的 HTTPS 管理地址 |
 
-每台服务器分配不同的本机端口。在「服务器工具」里设置备注，清空后保存即可删除。地址、备注、最近项目和主题保存在用户的 `TraaAuth/start.json`。Windows 使用 `%LOCALAPPDATA%`，macOS 使用 `~/Library/Application Support`，Linux 使用绝对路径 `$XDG_CONFIG_HOME`，未设置或路径无效时使用 `~/.config`。管理令牌只留在当前进程。
+在「服务器工具」里设置备注，清空后保存即可删除。地址、备注、最近项目和主题保存在用户的 `TraaAuth/start.json`。Windows 使用 `%LOCALAPPDATA%`，macOS 使用 `~/Library/Application Support`，Linux 使用绝对路径 `$XDG_CONFIG_HOME`，未设置或路径无效时使用 `~/.config`。管理令牌只留在当前进程。
 
 ### 打开软件
 
@@ -250,7 +244,7 @@ Windows 发行版内置许可和依赖清单。在 Git Bash 中运行 `./TraaAut
 | 现象 | 先做什么 |
 | --- | --- |
 | 登录界面不可用 | 检查管理代理是否转发 `GET /api/login`。若文件损坏，管理员在服务端从已验证的同版备份恢复 `workbench/ui/Login.json`。禁止绕过证书校验。 |
-| 连不上管理端 | 检查 SSH 转发和本机端口。自动安装的服务器运行 `sudo traaauth status` 和 `sudo traaauth logs` |
+| 连不上管理端 | 检查管理地址、证书、TCP 18080 和防火墙。自动安装的服务器运行 `sudo traaauth status` 和 `sudo traaauth logs` |
 | 令牌被拒绝 | 核对 SSH 目标。自动安装的实例可在服务器私密终端用 `sudo traaauth token` 查看令牌 |
 | 终端连不上 | 核对授权端口、域名、证书、Upgrade 转发、签名公钥和两端时钟 |
 | 登录被拒绝 | 查看卡密到期日、冻结和封禁状态，再查设备绑定数和并发会话数 |

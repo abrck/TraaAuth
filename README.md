@@ -35,7 +35,7 @@ Windows 客户端只分发 `TraaAuth.exe`。连接后从服务器获取导航、
 curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.sh && bash install.sh
 ```
 
-看到「服务已就绪」后保存管理令牌。详见[安装条件](docs/QUICK-START.md#安装服务端)。没有 systemd 时可[用 Docker 手动部署](server/README.md#手动部署)。
+按提示填写服务器公网 IPv4，保存安装器显示的 HTTPS 管理地址和令牌。桌面端默认直连，无需 SSH 转发。详见[安装条件](docs/QUICK-START.md#安装服务端)。没有 systemd 时可[用 Docker 手动部署](server/README.md#手动部署)。
 
 ## 接入你的软件
 
