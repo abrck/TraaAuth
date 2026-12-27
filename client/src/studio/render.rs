@@ -223,7 +223,8 @@ pub(super) fn icon_for(name: &str) -> Option<IconName> {
     })
 }
 
-pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) -> AnyElement {
+pub fn render(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> AnyElement {
+    let narrow = w.viewport_size().width.as_f32() < 900.0;
     let locked = studio.needs_login();
     let brand_name = if locked {
         studio
@@ -246,10 +247,6 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
     );
     left = left.child(Label::new(brand_name).truncate());
     let connected = studio.source.connection().is_some();
-    let has_servers = !studio.desk.borrow().history.servers.is_empty();
-    if connected || (studio.login.is_some() && has_servers) {
-        left = left.child(server_picker(studio, cx));
-    }
     if connected && !locked {
         if matches!(studio.source, Workspace::Cloud(..)) {
             let center = studio.center_label.clone();
@@ -270,15 +267,6 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
                 .map(|page| page.label.clone())
                 .unwrap_or_default();
             left = left.child(Label::new(label));
-        } else if studio.page != studio.catalog.home {
-            let label = studio
-                .catalog
-                .page(&studio.page)
-                .map(|page| page.label.clone())
-                .unwrap_or_default();
-            if !label.is_empty() {
-                left = left.child(IconName::ChevronRight).child(Label::new(label));
-            }
         }
     }
     let mut right = h_flex().h_full().gap_1().items_center();
@@ -324,20 +312,20 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
         );
     }
     let entity = cx.entity();
-    let content = page_content(studio, &entity, cx);
+    let content = page_content(studio, &entity, narrow, cx);
     let inner = if matches!(studio.source, Workspace::Workbench(_)) {
         h_flex()
             .flex_1()
             .min_h_0()
             .items_stretch()
-            .child(launcher::quick_panel(studio, cx))
+            .child(launcher::quick_panel(studio, narrow, cx))
             .child(content)
     } else {
         h_flex()
             .flex_1()
             .min_h_0()
             .items_stretch()
-            .child(sidebar(studio, cx))
+            .child(sidebar(studio, narrow, cx))
             .child(content)
     };
     root.on_key_down(cx.listener(key_down))
@@ -345,16 +333,24 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
         .into_any_element()
 }
 
-fn page_content(studio: &Studio, entity: &Entity<Studio>, cx: &mut Context<Studio>) -> AnyElement {
+fn page_content(
+    studio: &Studio,
+    entity: &Entity<Studio>,
+    narrow: bool,
+    cx: &mut Context<Studio>,
+) -> AnyElement {
     let mut content = v_flex()
         .id("page-scroll")
         .flex_1()
         .min_w_0()
         .min_h_0()
         .overflow_y_scrollbar()
-        .px_6()
-        .py_4()
         .gap_4();
+    content = if narrow {
+        content.px_4().py_3()
+    } else {
+        content.px_6().py_4()
+    };
     let workbench = matches!(studio.source, Workspace::Workbench(_));
     if workbench
         && studio.page != studio.catalog.home
@@ -365,7 +361,7 @@ fn page_content(studio: &Studio, entity: &Entity<Studio>, cx: &mut Context<Studi
             .catalog
             .page(&home)
             .map(|page| page.label.clone())
-            .unwrap_or_else(|| "快速开始".into());
+            .unwrap_or_else(|| "管理软件".into());
         content = content.child(
             h_flex().child(
                 Button::new("back-home")
@@ -410,11 +406,16 @@ fn page_content(studio: &Studio, entity: &Entity<Studio>, cx: &mut Context<Studi
                 studio.message.clone(),
             ));
         }
+        if workbench && id == "server" {
+            content = content.child(launcher::server_switcher(studio, cx));
+        }
         let explorer_page = blocks.iter().any(|block| block["kind"] == "explorer");
         if explorer_page {
             content = content.child(explorer::explorer_view(studio, entity, cx));
         } else {
-            content = content.child(blocks::render_blocks(studio, &id, &blocks, "", entity, cx));
+            content = content.child(blocks::render_blocks(
+                studio, &id, &blocks, "", entity, narrow, cx,
+            ));
         }
     } else {
         content = content
@@ -466,8 +467,10 @@ fn key_down(studio: &mut Studio, event: &KeyDownEvent, w: &mut Window, cx: &mut 
     }
 }
 
-fn sidebar(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
-    let mut bar = Sidebar::new("navigation");
+fn sidebar(studio: &Studio, narrow: bool, cx: &mut Context<Studio>) -> AnyElement {
+    let mut bar = Sidebar::new("navigation")
+        .collapsible(SidebarCollapsible::Icon)
+        .collapsed(narrow);
     for (group, indices) in &studio.catalog.groups {
         let menu = SidebarMenu::new().children(indices.iter().map(|&index| {
             let page = &studio.catalog.pages[index];
@@ -486,61 +489,6 @@ fn sidebar(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
         bar = bar.child(SidebarGroup::new(group.clone()).child(menu));
     }
     bar.into_any_element()
-}
-
-fn server_picker(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
-    let weak = cx.weak_entity();
-    let label = studio
-        .source
-        .connection()
-        .map(|conn| conn.url.clone())
-        .or_else(|| {
-            studio
-                .login
-                .as_ref()
-                .map(|form| form.url.clone())
-                .filter(|url| !url.is_empty())
-        })
-        .map(|url| studio.desk.borrow().history.server_label(&url))
-        .unwrap_or_else(|| "选择服务器".to_owned());
-    Button::new("server-picker")
-        .ghost()
-        .small()
-        .label(label)
-        .icon(IconName::ChevronDown)
-        .accessibility_label("选择服务器")
-        .tooltip("选择服务器")
-        .dropdown_menu(move |mut menu, _, cx| {
-            let Some(view) = weak.upgrade() else {
-                return menu;
-            };
-            let servers = view.read_with(cx, |studio, _| {
-                let desk = studio.desk.borrow();
-                desk.history
-                    .servers
-                    .iter()
-                    .map(|url| (url.clone(), desk.history.server_label(url)))
-                    .collect::<Vec<_>>()
-            });
-            for (url, label) in servers {
-                let weak = weak.clone();
-                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, w, cx| {
-                    if let Some(view) = weak.upgrade() {
-                        let url = url.clone();
-                        view.update(cx, |s, cx| s.choose_server(url, w, cx));
-                    }
-                }));
-            }
-            let weak = weak.clone();
-            menu.item(
-                PopupMenuItem::new("连接其他服务器").on_click(move |_, w, cx| {
-                    if let Some(view) = weak.upgrade() {
-                        view.update(cx, |s, cx| s.choose_server(String::new(), w, cx));
-                    }
-                }),
-            )
-        })
-        .into_any_element()
 }
 
 fn software_picker(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {

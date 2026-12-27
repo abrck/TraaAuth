@@ -1,7 +1,8 @@
 {
-  "home": "start",
+  "home": "software",
   "pages": [
-    "Start.json",
+    "Software.json",
+    "Server.json",
     "Logs.json",
     "Schema.json",
     "Resources.json",

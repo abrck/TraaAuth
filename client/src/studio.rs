@@ -104,7 +104,7 @@ impl Studio {
             login_task: None,
             commands: Rc::default(),
             catalog: Arc::default(),
-            center_label: "快速开始".into(),
+            center_label: "管理软件".into(),
             apps: vec![],
             page: String::new(),
             filters: HashMap::new(),
@@ -646,6 +646,15 @@ impl Studio {
         let mut seen = std::collections::HashSet::new();
         for job in requests {
             match job.prepared {
+                Ok(prepared) if prepared.op == "context" => {
+                    if seen.insert(job.slot.clone()) {
+                        let value = self.context_value();
+                        let slot = self.data.entry(job.slot).or_default();
+                        slot.loading = false;
+                        slot.error = None;
+                        slot.result = value;
+                    }
+                }
                 Ok(prepared) => {
                     if seen.insert(job.slot.clone()) {
                         let slot = self.data.entry(job.slot.clone()).or_default();

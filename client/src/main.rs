@@ -105,6 +105,7 @@ fn settings(cx: &App) -> WindowOptions {
     });
     WindowOptions {
         window_bounds,
+        window_min_size: Some(size(px(520.0), px(420.0))),
         show: !cfg!(test) && std::env::var_os("TRAAUTH_TEST_HIDDEN").is_none(),
         ..TitleBar::window_options()
     }

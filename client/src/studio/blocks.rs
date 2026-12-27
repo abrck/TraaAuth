@@ -21,12 +21,13 @@ pub(super) fn render_blocks(
     blocks: &[Value],
     path: &str,
     entity: &Entity<Studio>,
+    narrow: bool,
     cx: &mut Context<Studio>,
 ) -> AnyElement {
     let mut list = v_flex().gap_4().min_w_0();
     for (index, block) in blocks.iter().enumerate() {
         let at = child_path(path, index);
-        list = list.child(render_block(s, page, block, &at, entity, cx));
+        list = list.child(render_block(s, page, block, &at, entity, narrow, cx));
     }
     list.into_any_element()
 }
@@ -75,6 +76,7 @@ fn render_block(
     block: &Value,
     at: &str,
     entity: &Entity<Studio>,
+    narrow: bool,
     cx: &mut Context<Studio>,
 ) -> AnyElement {
     let kind = block["kind"].as_str().unwrap_or_default();
@@ -90,7 +92,7 @@ fn render_block(
                 );
             }
             if let Some(children) = block["blocks"].as_array() {
-                group = group.child(render_blocks(s, page, children, at, entity, cx));
+                group = group.child(render_blocks(s, page, children, at, entity, narrow, cx));
             }
             group.into_any_element()
         }
@@ -99,7 +101,7 @@ fn render_block(
             let mut row = h_flex().gap_3().items_start().flex_wrap();
             for (index, child) in children.iter().enumerate() {
                 let child_at = child_path(at, index);
-                row = row.child(render_block(s, page, child, &child_at, entity, cx));
+                row = row.child(render_block(s, page, child, &child_at, entity, narrow, cx));
             }
             row.into_any_element()
         }
@@ -288,7 +290,7 @@ fn render_block(
             let target = forms::FieldTarget::Inline {
                 path: at.to_owned(),
             };
-            let mut form = v_form().small().columns(2);
+            let mut form = v_form().small().columns(if narrow { 1 } else { 2 });
             for def in &fields {
                 let state = forms::field_state(s, def, &target);
                 form = form.child(forms::field_element(def, &target, state, entity));

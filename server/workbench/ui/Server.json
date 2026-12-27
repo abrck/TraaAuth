@@ -1,0 +1,81 @@
+{
+  "id": "server",
+  "label": "管理服务器",
+  "group": "服务器",
+  "icon": "network",
+  "description": "查看服务器连接，或进入日志、数据库结构和资源维护",
+  "blocks": [
+    {
+      "kind": "description",
+      "data": {
+        "op": "context"
+      },
+      "fields": [
+        [
+          "/url",
+          "管理地址"
+        ]
+      ]
+    },
+    {
+      "kind": "server_note",
+      "label": "服务器备注",
+      "help": "仅保存在本机，留空删除。请勿填写凭据",
+      "save": "保存备注"
+    },
+    {
+      "kind": "row",
+      "blocks": [
+        {
+          "kind": "link",
+          "label": "运行日志",
+          "page": "logs"
+        },
+        {
+          "kind": "link",
+          "label": "数据库结构",
+          "page": "schema"
+        },
+        {
+          "kind": "link",
+          "label": "工作台资源",
+          "page": "resources"
+        },
+        {
+          "kind": "link",
+          "label": "偏好设置",
+          "page": "preferences"
+        },
+        {
+          "kind": "link",
+          "label": "使用手册",
+          "page": "manual"
+        }
+      ]
+    },
+    {
+      "kind": "row",
+      "blocks": [
+        {
+          "kind": "button",
+          "label": "进入服务器资源",
+          "icon": "folder-open",
+          "request": {
+            "op": "open_maintenance"
+          },
+          "result": "none"
+        },
+        {
+          "kind": "button",
+          "label": "断开连接",
+          "tone": "danger",
+          "confirm": "断开后需要重新验证管理令牌，确认断开？",
+          "request": {
+            "op": "disconnect"
+          },
+          "result": "none"
+        }
+      ]
+    }
+  ]
+}

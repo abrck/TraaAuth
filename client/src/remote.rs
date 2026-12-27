@@ -517,8 +517,8 @@ pub fn verify_live() -> (Remote, String, Value, Value) {
     let snapshot = desktop.snapshot(None).expect("读取主工作台");
     let main_files = snapshot.files.expect("主工作台资源");
     let main_catalog = main_files.catalog.expect("主工作台运行配置");
-    assert_eq!(main_catalog.home, "start");
-    assert_eq!(main_catalog.pages.len(), 6);
+    assert_eq!(main_catalog.home, "software");
+    assert_eq!(main_catalog.pages.len(), 7);
     assert!(
         snapshot
             .commands

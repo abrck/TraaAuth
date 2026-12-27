@@ -164,10 +164,10 @@ fn workbench() {
                 cx.update(|cx| {
                     let s = view.read(cx);
                     assert!(s.probe_signed_in(), "{}", s.probe_message());
-                    assert_eq!(s.probe_page(), "start");
-                    assert_eq!(s.probe_pages(), 6);
+                    assert_eq!(s.probe_page(), "software");
+                    assert_eq!(s.probe_pages(), 7);
                     assert_eq!(s.probe_brand(), "TraaAuth");
-                    assert_eq!(s.probe_center_label(), "快速开始");
+                    assert_eq!(s.probe_center_label(), "管理软件");
                     assert!(!s.probe_login_page());
                     assert_eq!(s.probe_software_names().len(), 2);
                     assert!(s.probe_commands().contains(&"refresh".to_owned()));
@@ -175,18 +175,23 @@ fn workbench() {
                     assert_eq!(s.desk.borrow().history.servers, std::slice::from_ref(&url));
                 });
                 draw!();
-                println!("登录页、错误令牌、正确令牌进入快速开始通过");
+                println!("登录页、错误令牌、正确令牌进入管理软件通过");
                 for page in [
+                    "server",
                     "logs",
                     "schema",
                     "resources",
                     "preferences",
                     "manual",
-                    "start",
+                    "software",
                 ] {
                     act!(|s, w, c| s.probe_nav(page, w, c));
                     cx.update(|cx| {
-                        assert_eq!(view.read(cx).probe_page(), page);
+                        let s = view.read(cx);
+                        assert_eq!(s.probe_page(), page);
+                        if page == "server" {
+                            assert!(s.probe_errors().is_empty(), "{:?}", s.probe_errors());
+                        }
                     });
                     draw!();
                 }
@@ -491,7 +496,7 @@ fn workbench() {
                 act!(|s, w, c| s.probe_open_center(w, c));
                 cx.update(|cx| {
                     let s = view.read(cx);
-                    assert_eq!(s.probe_page(), "start");
+                    assert_eq!(s.probe_page(), "software");
                     assert_eq!(s.probe_app_id(), "");
                     assert!(
                         s.probe_software_names()
@@ -505,7 +510,7 @@ fn workbench() {
                     );
                 });
                 draw!();
-                println!("软件切换与返回快速开始通过");
+                println!("软件切换与返回管理软件通过");
                 // 服务器资源维护
                 act!(|s, w, c| s.probe_open_maintenance(w, c));
                 cx.update(|cx| {
@@ -517,7 +522,7 @@ fn workbench() {
                 });
                 draw!();
                 act!(|s, w, c| s.probe_open_center(w, c));
-                cx.update(|cx| assert_eq!(view.read(cx).probe_page(), "start"));
+                cx.update(|cx| assert_eq!(view.read(cx).probe_page(), "software"));
                 println!("服务器资源维护进入与返回通过");
                 // 切换服务器：A 的窗口被重新绑定到 B，A 不再占用该窗口
                 cx.update(|cx| {
@@ -549,8 +554,8 @@ fn workbench() {
                     let s = view.read(cx);
                     assert!(s.probe_signed_in(), "{}", s.probe_message());
                     assert_eq!(s.probe_brand(), "独立服务");
-                    assert_eq!(s.probe_page(), "start");
-                    assert_eq!(s.probe_pages(), 6);
+                    assert_eq!(s.probe_page(), "software");
+                    assert_eq!(s.probe_pages(), 7);
                     assert!(s.probe_software_names().is_empty());
                     assert_eq!(
                         s.desk.borrow().windows[&peer_address].0.window_id(),

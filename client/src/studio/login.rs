@@ -311,23 +311,30 @@ impl Studio {
             error,
             connected,
         };
+        let saved = if connected {
+            Vec::new()
+        } else {
+            let desk = studio.desk.borrow();
+            desk.history
+                .servers
+                .iter()
+                .map(|url| (url.clone(), desk.history.server_label(url)))
+                .collect::<Vec<_>>()
+        };
         let mut content = EmptyContent::new().items_stretch().text_left();
-        content = content.child(Label::new("快速开始").text_xl());
+        content = content.child(Label::new("连接服务器").text_xl());
         content = content.child(
-            Label::new("连接管理服务器，管理软件、卡密与在线会话。")
-                .text_color(cx.theme().muted_foreground),
+            Label::new(if servers_empty {
+                "还没有服务器，填写管理地址和管理令牌添加一个。"
+            } else {
+                "连接管理服务器，管理软件、卡密与在线会话。"
+            })
+            .text_color(cx.theme().muted_foreground),
         );
-        if !connected && servers_empty {
-            content = content.child(
-                Label::new("还没有服务器，填写管理地址和管理令牌添加一个。")
-                    .text_color(cx.theme().muted_foreground),
-            );
-        }
         let mut card = v_flex().gap_4().min_w_0();
         if let Some(page) = page {
             card = card.child(render_login_blocks(&page.blocks, &entity, &context, cx));
         } else if form.is_some() {
-            card = card.child(Label::new("连接管理服务器").text_lg());
             card = card.child(
                 Label::new("管理令牌只保留在本次运行内存中，不会写入磁盘。")
                     .text_color(cx.theme().muted_foreground),
@@ -356,6 +363,36 @@ impl Studio {
             card = card.child(Alert::error("login-error", context.error.clone()));
         }
         content = content.child(GroupBox::new().id("login-card").fill().child(card));
+        if !saved.is_empty() {
+            let mut list = h_flex().flex_wrap().gap_2();
+            for (url, label) in saved {
+                let weak = entity.downgrade();
+                let target = url.clone();
+                list = list.child(
+                    Button::new(SharedString::from(format!("saved-server-{url}")))
+                        .small()
+                        .label(label)
+                        .disabled(busy)
+                        .on_click(move |_, w, cx| {
+                            if let Some(view) = weak.upgrade() {
+                                let target = target.clone();
+                                view.update(cx, |s, cx| choose_server(s, target, w, cx));
+                            }
+                        }),
+                );
+            }
+            content = content.child(
+                v_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(
+                        Label::new("已保存的服务器")
+                            .text_color(cx.theme().muted_foreground)
+                            .text_sm(),
+                    )
+                    .child(list),
+            );
+        }
         v_flex()
             .id("login-content")
             .flex_1()
@@ -537,7 +574,7 @@ pub(super) fn reset_to_login(studio: &mut Studio, w: &mut Window, cx: &mut Conte
     studio.bind(Workspace::Disconnected, cx);
     studio.login = None;
     studio.commands = Rc::default();
-    studio.center_label = "快速开始".into();
+    studio.center_label = "管理软件".into();
     rekey(studio, String::new(), w, cx);
     studio.login = Some(LoginForm::new(w, cx));
     studio.focus_address(w, cx);

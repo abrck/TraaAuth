@@ -2,10 +2,13 @@
   "brand": "TraaAuth",
   "blocks": [
     {
-      "kind": "section",
-      "title": "连接管理服务器",
-      "description": "管理令牌只保留在本次运行内存中，不会写入磁盘。",
-      "blocks": [{ "kind": "credentials", "label": "连接" }]
+      "kind": "text",
+      "text": "管理令牌只保留在本次运行内存中，不会写入磁盘。",
+      "muted": true
+    },
+    {
+      "kind": "credentials",
+      "label": "连接"
     }
   ]
 }
