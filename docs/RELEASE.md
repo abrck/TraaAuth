@@ -49,7 +49,7 @@ python scripts/package_desktop.py
 
 从服务器备份构建时，只将审核过的 `client/`、`LICENSE`、`rust-toolchain.toml`、`scripts/package_desktop.py`、`scripts/TraaAuth.sh` 和 `docs/NATIVE.md` 按原相对路径复制到独立构建目录。备份内的服务数据和凭据留在服务器。
 
-- Windows 只分发 `TraaAuth.exe`。打包时在仅含该程序的临时目录执行 `--licenses`，核对许可和依赖。检查首屏同时提供管理地址和管理令牌。一次提交连接到临时服务器，切换另一台时检查令牌清空、F1 手册和同窗首页。
+- Windows 只分发 `TraaAuth.exe`。打包时在仅含该程序的临时目录执行 `--licenses`，核对许可和依赖。检查首屏同时提供管理地址和管理令牌。一次提交连接到临时服务器的软件中心，进入软件后在同一窗口切换页面，切换另一台服务器时检查令牌清空、F1 手册和软件中心。
 - Linux 便携包含程序、手册、转发脚本、锁文件和许可。解压后核对 `NATIVE.md` 文内跳转。
 - 先部署支持 `GET /api/login` 和 `runtime_config` 的服务器，并同步管理代理。核对桌面端只加载运行配置，明确打开或导出文件才请求原文。不得随客户端分发工作台、Rust 和 Lua 源码、连接历史、凭据或业务数据。对外发布时另行提供对应版本的完整源码。
 

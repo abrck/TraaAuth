@@ -151,10 +151,18 @@ function management.handle(request, scope)
         workspace.unload(app.id)
         return result
     elseif op == "edit" then
-        if request.settings == nil then
+        if type(request.settings) ~= "table" then
             return nil, 400, "缺少软件选项"
         end
-        local options, reason, reset = runtime.settings(app.id, request.settings, app.settings)
+        -- 选项按字段合并：页面可以只提交自己负责的一组设置。
+        local merged = {}
+        for key, value in pairs(app.settings or {}) do
+            merged[key] = value
+        end
+        for key, value in pairs(request.settings) do
+            merged[key] = value
+        end
+        local options, reason, reset = runtime.settings(app.id, merged, app.settings)
         if not options then
             return nil, 400, reason
         end

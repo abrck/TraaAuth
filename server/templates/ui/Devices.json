@@ -1,0 +1,98 @@
+{
+  "id": "devices",
+  "label": "设备",
+  "group": "运营",
+  "icon": "cpu",
+  "description": "查看卡密绑定的设备并单个解绑",
+  "blocks": [
+    {
+      "kind": "filter",
+      "name": "license",
+      "label": "卡密 ID",
+      "type": "text",
+      "placeholder": "留空显示全部设备",
+      "help": "从卡密管理页选择「查看设备」时自动填入"
+    },
+    {
+      "kind": "table",
+      "id": "devices",
+      "data": {
+        "op": "invoke",
+        "action": "devices",
+        "input": { "license": "$filter.license", "after": "$cursor" }
+      },
+      "rows": "/items",
+      "columns": [
+        { "label": "设备", "path": "/device", "format": "code" },
+        {
+          "label": "状态",
+          "path": "/online",
+          "format": "tag",
+          "values": {
+            "true": ["在线", "success"],
+            "false": ["离线", "default"]
+          }
+        },
+        { "label": "关联卡密", "path": "/key", "format": "secret" },
+        { "label": "最近 IP", "path": "/ip" },
+        { "label": "使用次数", "path": "/uses" },
+        { "label": "最近使用", "path": "/touched", "format": "time" }
+      ],
+      "search": { "name": "q", "placeholder": "筛选本页设备", "mode": "local" },
+      "row_actions": [
+        {
+          "id": "unbind-device",
+          "label": "解绑设备",
+          "tone": "danger",
+          "confirm": "解除该设备的绑定并结束它的会话？",
+          "request": {
+            "op": "invoke",
+            "action": "unbind",
+            "input": { "ids": ["$row.license"], "device": "$row.device" }
+          },
+          "success": "设备已解绑"
+        },
+        {
+          "id": "view-license",
+          "label": "查看关联卡密",
+          "request": {
+            "op": "navigate",
+            "input": { "page": "licenses", "filters": { "search": "$row.license" } }
+          },
+          "result": "none"
+        },
+        {
+          "id": "view-sessions",
+          "label": "查看会话",
+          "request": {
+            "op": "navigate",
+            "input": { "page": "sessions", "filters": { "license": "$row.license" } }
+          },
+          "result": "none"
+        }
+      ],
+      "row_detail": {
+        "title": "设备详情",
+        "fields": [
+          ["/device", "设备", "code"],
+          ["/online", "状态", "tag", {
+            "true": ["在线", "success"],
+            "false": ["离线", "default"]
+          }],
+          ["/key", "关联卡密", "secret"],
+          ["/license", "卡密 ID", "code"],
+          ["/ip", "最近 IP"],
+          ["/uses", "使用次数"],
+          ["/touched", "最近使用", "time"],
+          ["/unbind_effect", "解绑后影响", "tag", {
+            "clear": ["保持有效期", "default"],
+            "reset": ["重置为未激活", "warning"],
+            "add": ["增加时长", "info"],
+            "subtract": ["扣减时长", "warning"]
+          }]
+        ]
+      },
+      "empty": "暂无绑定设备"
+    }
+  ]
+}

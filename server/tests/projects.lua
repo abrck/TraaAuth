@@ -32,13 +32,24 @@ local function inspect(app)
     end
     local entry = require("json").decode(read(app, root(app) .. "ui/App.json"))
     local blocks = {}
-    for _, page in ipairs(entry.pages) do
-        if type(page) == "table" then
-            blocks[page.id] = page.blocks[1].kind
+    local function kinds(page, out)
+        for _, block in ipairs(page.blocks) do
+            out[block.kind] = true
+            if block.blocks then
+                kinds(block, out)
+            end
         end
     end
-    assert(blocks.resources == "explorer" and blocks.sessions == "sessions")
-    assert(blocks.devices == "devices" and blocks.audit == "audit")
+    for _, page in ipairs(entry.pages) do
+        if type(page) == "string" then
+            page = require("json").decode(read(app, root(app) .. "ui/" .. page))
+        end
+        local found = {}
+        kinds(page, found)
+        blocks[page.id] = found
+    end
+    assert(blocks.resources.explorer and blocks.sessions.table)
+    assert(blocks.devices.table and blocks.audit.table and blocks.overview.metrics)
     assert(not snap.contents and not snap.config)
     for _, path in ipairs(snap.entries) do
         assert(path:sub(1, #root(app)) == root(app))

@@ -1,0 +1,8 @@
+{
+  "id": "resources",
+  "label": "资源",
+  "group": "开发",
+  "icon": "folder-open",
+  "description": "界面页面、业务 Lua、配置和资源文件",
+  "blocks": [{ "kind": "explorer" }]
+}

@@ -1,0 +1,14 @@
+{
+  "id": "preferences",
+  "label": "偏好设置",
+  "group": "工具",
+  "icon": "settings",
+  "blocks": [
+    {
+      "kind": "preferences",
+      "title": "颜色主题",
+      "light": "浅色",
+      "dark": "深色"
+    }
+  ]
+}

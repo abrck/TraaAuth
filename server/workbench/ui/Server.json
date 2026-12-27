@@ -1,0 +1,54 @@
+{
+  "id": "server",
+  "label": "服务器",
+  "group": "服务器",
+  "icon": "network",
+  "description": "管理服务器连接和资源维护",
+  "blocks": [
+    {
+      "kind": "section",
+      "title": "连接",
+      "blocks": [
+        {
+          "kind": "description",
+          "data": { "op": "context" },
+          "fields": [["/url", "管理地址"]]
+        },
+        {
+          "kind": "server_note",
+          "label": "服务器备注",
+          "help": "仅保存在本机，留空删除。请勿填写凭据",
+          "save": "保存备注"
+        },
+        {
+          "kind": "row",
+          "blocks": [
+            {
+              "kind": "button",
+              "label": "断开连接",
+              "tone": "danger",
+              
+              "confirm": "断开后需要重新验证管理令牌，确认断开？",
+              "request": { "op": "disconnect" },
+              "result": "none"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "section",
+      "title": "资源维护",
+      "description": "服务器开启资源维护后可编辑核心、模板和原生源码。",
+      "blocks": [
+        {
+          "kind": "button",
+          "label": "进入服务器资源",
+          "icon": "folder-open",
+          "request": { "op": "open_maintenance" },
+          "result": "none"
+        }
+      ]
+    }
+  ]
+}

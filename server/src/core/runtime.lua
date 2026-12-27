@@ -7,6 +7,7 @@ local runtime = {}
 local sandbox = require("core.sandbox")
 local report = require("core.diagnostics")
 local signals = require("core.signals")
+local channel = require("core.channel")
 local limited, compile, reject = sandbox.limited, sandbox.compile, sandbox.reject
 local templates, resources = {}, {}
 
@@ -327,11 +328,13 @@ function runtime.invoke(app, scope, action, input, client, session)
     local now = clock.time()
     local records, live = data.open(app.id, now)
     local ctx = {
+        id = app.id,
         name = app.name,
         settings = app.settings,
         input = input,
         session = session,
         now = now,
+        public_key = channel.pin,
         json_size = json_size,
         json_object = json_object,
         notify = function(id)

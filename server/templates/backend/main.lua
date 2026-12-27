@@ -32,6 +32,9 @@ if not scope or scope == "manage" then
     manage.client_result = function(ctx)
         return calls.result(ctx, ctx.input.id)
     end
+    manage.integration = require("backend.integration")
+    manage.import_text_preview = require("backend.importer").preview
+    manage.import_text = require("backend.importer").import
 end
 
 return {

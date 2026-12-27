@@ -2,31 +2,16 @@
 mod catalog;
 #[cfg(test)]
 mod live;
-mod operations;
 mod remote;
 mod studio;
 mod workspace;
 
+use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    component::{
-        IconName, Selectable, Sizable, TitleBar,
-        button::*,
-        empty::{Empty, EmptyContent, EmptyDescription, EmptyHeader, EmptyTitle},
-        group_box::{GroupBox, GroupBoxVariants},
-        h_flex,
-        input::{Editor, EditorState, Input, InputEvent, InputState},
-        label::Label,
-        scroll::ScrollableElement,
-        sidebar::*,
-        status_bar::StatusBar,
-        v_flex,
-    },
-    prelude::FluentBuilder,
+    component::{Disableable, StyleSized, TitleBar, h_flex, scroll::ScrollableElement, v_flex},
     *,
 };
-use remote::Remote;
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
 use std::{cell::RefCell, collections::HashMap, fs, path::PathBuf, rc::Rc};
 use studio::Studio;
 
@@ -36,13 +21,7 @@ struct History {
     servers: Vec<String>,
     #[serde(skip_serializing_if = "HashMap::is_empty")]
     server_notes: HashMap<String, String>,
-    recent: Vec<Recent>,
     dark: Option<bool>,
-}
-#[derive(Clone, Serialize, Deserialize)]
-struct Recent {
-    url: String,
-    id: String,
 }
 impl History {
     fn server_label(&self, url: &str) -> String {
@@ -50,19 +29,9 @@ impl History {
             .get(url)
             .map_or_else(|| url.to_owned(), |note| format!("{note} · {url}"))
     }
-    fn remember(&mut self, item: Recent) {
-        self.recent
-            .retain(|r| (r.url.as_str(), r.id.as_str()) != (&item.url, &item.id));
-        self.recent.insert(0, item);
-        let url = self.recent[0].url.clone();
-        let mut kept = 0;
-        self.recent.retain(|r| {
-            if r.url != url {
-                return true;
-            }
-            kept += 1;
-            kept <= 12
-        });
+    fn remember_server(&mut self, url: &str) {
+        self.servers.retain(|old| old != url);
+        self.servers.insert(0, url.to_owned());
     }
     fn store(&self, dir: PathBuf) -> Result<(), String> {
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -73,16 +42,14 @@ impl History {
         Ok(())
     }
 }
+// 每个服务器地址一个窗口；软件和服务器资源都在该窗口内就地切换。
 #[derive(Default)]
 struct Desktop {
     history: History,
-    windows: HashMap<WindowKey, (AnyWindowHandle, WeakEntity<Studio>)>,
-    bindings: HashMap<String, WeakEntity<Rc<catalog::Commands>>>,
+    windows: HashMap<String, (AnyWindowHandle, WeakEntity<Studio>)>,
 }
 type Shared = Rc<RefCell<Desktop>>;
-fn now() -> i64 {
-    jiff::Timestamp::now().as_second()
-}
+
 fn brand() -> impl IntoElement + Styled {
     static LOGO: std::sync::OnceLock<std::sync::Arc<Image>> = std::sync::OnceLock::new();
     img(LOGO
@@ -128,21 +95,10 @@ fn persist(desk: &Shared, cx: &mut App) {
         })
         .detach();
 }
-fn settings(target: &Destination, cx: &App) -> WindowOptions {
-    use gpui_kit::component::ActiveTheme;
-
+fn settings(cx: &App) -> WindowOptions {
     let window_bounds = cx.primary_display().map(|screen| {
         let available = screen.visible_bounds();
-        let initial = if matches!(target, Destination::Connect(_)) {
-            // 连接时只需容纳一个表单，窗口随主题字号和桌面工作区缩放。
-            let em = cx.theme().font_size;
-            size(em * 23., em * 16.).min(&size(
-                available.size.width * 0.94,
-                available.size.height * 0.94,
-            ))
-        } else {
-            size(available.size.width * 0.86, available.size.height * 0.91)
-        };
+        let initial = size(available.size.width * 0.86, available.size.height * 0.91);
         WindowBounds::Windowed(Bounds::centered_at(available.center(), initial))
     });
     WindowOptions {
@@ -153,42 +109,18 @@ fn settings(target: &Destination, cx: &App) -> WindowOptions {
 }
 
 #[cfg(test)]
-fn size_hidden(w: &mut Window, target: &Destination, cx: &App) {
-    if let Some(WindowBounds::Windowed(bounds)) = settings(target, cx).window_bounds {
+fn size_hidden(w: &mut Window, cx: &App) {
+    if let Some(WindowBounds::Windowed(bounds)) = settings(cx).window_bounds {
         w.resize(bounds.size)
     }
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
-enum WindowKey {
-    Main(String),
-    Software(String, String),
-    Maintenance(String),
-}
-
-#[derive(Clone)]
-enum Destination {
-    Connect(String),
-    App(String, Remote, Value),
-    Maintenance(String, Remote),
-}
-
-impl Destination {
-    fn key(&self) -> WindowKey {
-        match self {
-            Self::Connect(url) => WindowKey::Main(url.clone()),
-            Self::App(url, _, app) => WindowKey::Software(
-                url.clone(),
-                app["id"].as_str().expect("已校验软件 ID").to_owned(),
-            ),
-            Self::Maintenance(url, _) => WindowKey::Maintenance(url.clone()),
-        }
-    }
-}
-
-fn activate(desk: &Shared, key: &WindowKey, cx: &mut App) -> bool {
+fn activate(desk: &Shared, key: &str, current: Option<gpui::WindowId>, cx: &mut App) -> bool {
     let handle = desk.borrow().windows.get(key).map(|item| item.0);
     handle.is_some_and(|h| {
+        if Some(h.window_id()) == current {
+            return false;
+        }
         h.update(cx, |_, w, _| {
             if !cfg!(test) {
                 w.activate_window()
@@ -198,35 +130,22 @@ fn activate(desk: &Shared, key: &WindowKey, cx: &mut App) -> bool {
     })
 }
 
-fn open(desk: Shared, target: Destination, cx: &mut App) {
-    if activate(&desk, &target.key(), cx) {
+fn open(desk: Shared, address: Option<String>, cx: &mut App) {
+    let key = address.clone().unwrap_or_default();
+    if activate(&desk, &key, None, cx) {
         return;
     }
-    gpui_kit::open_window(settings(&target, cx), cx, move |w, cx| {
+    gpui_kit::open_window(settings(cx), cx, move |w, cx| {
         #[cfg(test)]
-        size_hidden(w, &target, cx);
-        cx.new(|cx| Studio::new(desk, target, w, cx))
+        size_hidden(w, cx);
+        cx.new(|cx| Studio::new(desk, address, w, cx))
     })
     .detach_and_log_err(cx);
 }
 
 fn start(desk: Shared, address: Option<String>, cx: &mut App) {
-    let chosen = address
-        .or_else(|| desk.borrow().history.servers.first().cloned())
-        .unwrap_or_default();
-    open(desk, Destination::Connect(chosen), cx);
-}
-fn matches_keywords(query: &str, values: impl IntoIterator<Item = impl AsRef<str>>) -> bool {
-    if query.trim().is_empty() {
-        return true;
-    }
-    let fields = values
-        .into_iter()
-        .map(|field| field.as_ref().to_lowercase())
-        .collect::<Vec<_>>();
-    query
-        .split_whitespace()
-        .all(|word| fields.iter().any(|field| field.contains(word)))
+    let chosen = address.or_else(|| desk.borrow().history.servers.first().cloned());
+    open(desk, chosen, cx);
 }
 fn boot(cx: &mut App) -> Shared {
     gpui_kit::init(cx);

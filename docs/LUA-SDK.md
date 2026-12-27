@@ -12,7 +12,7 @@ Lua SDK 通过 Tarantool 的 fiber 自动续验。运行环境为 Linux、Tarant
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.example.com
 ```
 
-在桌面端打开测试软件的「概览」，点「查看签名公钥」。在包含 `sdk/` 的源码或 SDK 包根目录打开 Bash，按提示填写软件 ID、公钥、设备标识和测试卡。
+在桌面端进入测试软件的「终端接入」页，页面列出签名公钥。在包含 `sdk/` 的源码或 SDK 包根目录打开 Bash，按提示填写软件 ID、公钥、设备标识和测试卡。
 
 ```bash
 read -r -p '软件 ID ' TRAAUTH_APP_ID

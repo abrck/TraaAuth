@@ -1,0 +1,8 @@
+{
+  "id": "resources",
+  "label": "工作台资源",
+  "group": "服务器",
+  "icon": "folder-open",
+  "description": "主工作台的界面页面、命令和资源",
+  "blocks": [{ "kind": "explorer" }]
+}

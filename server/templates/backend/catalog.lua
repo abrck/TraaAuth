@@ -180,4 +180,84 @@ local function overview(ctx)
     }
 end
 
-return { licenses = licenses, catalog = catalog, overview = overview }
+-- 概览页直接可用的汇总：按天补齐的明细和状态计数，一次请求内完成。
+local function day_text(days)
+    local z = days + 719468
+    local era = math.floor(z / 146097)
+    local doe = z - era * 146097
+    local yoe = math.floor(
+        (doe - math.floor(doe / 1460) + math.floor(doe / 36524) - math.floor(doe / 146096)) / 365
+    )
+    local year = yoe + era * 400
+    local doy = doe - (365 * yoe + math.floor(yoe / 4) - math.floor(yoe / 100))
+    local mp = math.floor((5 * doy + 2) / 153)
+    local day = doy - math.floor((153 * mp + 2) / 5) + 1
+    local month = mp + (mp < 10 and 3 or -9)
+    if month <= 2 then
+        year = year + 1
+    end
+    return string.format("%04d-%02d-%02d", year, month, day)
+end
+
+local function query_integer(value)
+    if type(value) == "string" and value:match("^%-?%d+$") then
+        return tonumber(value)
+    end
+    return value
+end
+
+local function dashboard(ctx)
+    local days, offset = query_integer(ctx.input.days), query_integer(ctx.input.offset)
+    if days == nil then
+        days = 30
+    end
+    if offset == nil then
+        offset = 0
+    end
+    if not integer(days, 1, 366) or not integer(offset, -840, 840) then
+        ctx.reject(400, "请选择 1–366 天的时间范围")
+    end
+    local today = math.floor((ctx.now + offset * 60) / 86400)
+    local start_day = today - days + 1
+    local slots, items = {}, {}
+    for i = 1, days do
+        slots[start_day + i - 1] = i
+        items[i] = {
+            day = day_text(start_day + i - 1),
+            created = 0,
+            activated = 0,
+        }
+    end
+    local counts = { unused = 0, active = 0, expired = 0, banned = 0, frozen = 0 }
+    local sessions, activated_count, total = ctx.live.count("free."), 0, 0
+    local after
+    repeat
+        local rows
+        rows, after = license_rows(ctx, after)
+        for _, card in ipairs(rows) do
+            total = total + 1
+            counts[card.status] = counts[card.status] + 1
+            sessions = sessions + card.sessions
+            local created = slots[math.floor((card.created + offset * 60) / 86400)]
+            if created then
+                items[created].created = items[created].created + 1
+            end
+            if card.activated then
+                activated_count = activated_count + 1
+                local activated = slots[math.floor((card.activated + offset * 60) / 86400)]
+                if activated then
+                    items[activated].activated = items[activated].activated + 1
+                end
+            end
+        end
+    until not after
+    return {
+        total = total,
+        activated_count = activated_count,
+        sessions = sessions,
+        status = counts,
+        items = items,
+    }
+end
+
+return { licenses = licenses, catalog = catalog, overview = overview, dashboard = dashboard }

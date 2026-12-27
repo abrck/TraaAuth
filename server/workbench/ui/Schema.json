@@ -1,0 +1,43 @@
+{
+  "id": "schema",
+  "label": "数据库结构",
+  "group": "服务器",
+  "icon": "hard-drive",
+  "description": "只展示空间和索引定义，不读取数据",
+  "blocks": [
+    {
+      "kind": "table",
+      "id": "spaces",
+      "data": { "op": "database_schema" },
+      "rows": "/",
+      "columns": [
+        { "label": "空间", "path": "/name", "format": "code" },
+        {
+          "label": "类型",
+          "path": "/system",
+          "format": "tag",
+          "values": {
+            "true": ["系统", "default"],
+            "false": ["应用", "info"]
+          }
+        },
+        {
+          "label": "字段",
+          "path": "/fields",
+          "format": "list",
+          "of": ["/name", "/type"],
+          "sep": " "
+        },
+        {
+          "label": "索引",
+          "path": "/indexes",
+          "format": "list",
+          "of": ["/name", "/type"],
+          "sep": " "
+        }
+      ],
+      "search": { "name": "q", "placeholder": "筛选空间或字段", "mode": "local" },
+      "empty": "暂无数据库空间"
+    }
+  ]
+}

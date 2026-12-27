@@ -283,14 +283,8 @@ impl Workspace {
         }
         let catalog = if let Some(issue) = snapshot["page_error"].as_str() {
             Err(issue.to_owned())
-        } else if let Some(software) = software {
-            Catalog::runtime(
-                snapshot["config"].take(),
-                software,
-                &entries,
-                known,
-                version,
-            )
+        } else if software.is_some() {
+            Catalog::runtime(snapshot["config"].take(), &entries, known, version)
         } else {
             Catalog::maintenance(snapshot["page"].take())
         };

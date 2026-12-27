@@ -1,265 +1,166 @@
 use super::*;
+mod blocks;
+mod explorer;
+mod forms;
 mod login;
-mod session;
-mod transfers;
-use catalog::{Catalog, Commands};
-use gpui_kit::component::{
-    ActiveTheme, Disableable, Size, StyleSized, Theme, ThemeMode, input,
-    menu::{DropdownMenu, PopupMenuItem},
-    resizable::*,
-    spinner::Spinner,
-    tab::*,
-    toolbar::Toolbar,
-};
-use workspace::{Connection, Workspace};
-
-mod resources;
-use resources::ResourceTree;
-
-mod documents;
-mod panels;
+#[cfg(test)]
+mod probe;
 mod render;
-pub(crate) use documents::{Documents, image_format};
+mod session;
+mod table;
+use crate::catalog::{Catalog, Commands};
+use crate::remote::Remote;
+use crate::workspace::Workspace;
+use gpui_kit::component::{
+    ActiveTheme, Sizable, WindowExt,
+    button::ButtonVariant,
+    input::InputEvent,
+    input::{InputState, TextareaState},
+    notification::Notification,
+    spinner::Spinner,
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeSet, HashMap};
+use std::sync::Arc;
+
+#[derive(Clone, Default)]
+pub(super) struct DataSlot {
+    pub(super) result: Value,
+    pub(super) error: Option<String>,
+    pub(super) loading: bool,
+}
+
+#[derive(Default)]
+pub(super) struct TableState {
+    pub(super) cursor: Option<Value>,
+    pub(super) previous: Vec<Option<Value>>,
+    pub(super) selected: BTreeSet<String>,
+}
+
+/// 一次命令执行所处的页面、组件和行。表格命令才带 table，行命令才带 row。
+#[derive(Clone, Default)]
+pub(super) struct CmdContext {
+    pub(super) page: String,
+    pub(super) table: Option<String>,
+    pub(super) row: Option<Value>,
+}
+
+#[derive(Clone)]
+pub(super) struct Prepared {
+    pub(super) op: String,
+    pub(super) action: Option<String>,
+    pub(super) input: Option<Value>,
+}
 
 pub(super) struct Studio {
     pub desk: Shared,
     pub source: Workspace,
     pub app: Value,
-    pub apps: Vec<Value>,
-    login: Option<login::LoginForm>,
-    login_task: Option<Task<()>>,
-    commands: Entity<Rc<Commands>>,
-    command_watch: Option<Subscription>,
-    pub(super) catalog: std::sync::Arc<Catalog>,
-    pub(crate) documents: Documents,
-    pub(crate) overview: crate::operations::overview::Overview,
-    pub(crate) cards: crate::operations::cards::Cards,
-    pub(crate) forms: crate::operations::forms::Forms,
-    pub(crate) server_panel: Option<&'static str>,
-    pub(crate) server_form: Option<&'static str>,
-    pub(crate) session_tools_open: bool,
-    pub(crate) data_editor_open: bool,
-    pub(crate) related: HashMap<String, (String, String)>,
-    pub(crate) data_prefix: String,
-    tabs: Vec<String>,
-    pub(crate) active: String,
-    pub(crate) comparison: Option<(String, bool)>,
-    sidebar: bool,
-    explorer: bool,
-    pub(crate) focused: bool,
-    pub inputs: HashMap<&'static str, Entity<InputState>>,
-    pub records: HashMap<String, crate::operations::query::Records>,
-    pub message: String,
-    busy: Option<&'static str>,
-    pub confirm: Option<crate::operations::Request>,
-    pub output: String,
-    close_pending: bool,
+    pub(super) login: Option<login::LoginForm>,
+    pub(super) login_task: Option<Task<()>>,
+    pub(super) commands: Rc<Commands>,
+    pub(super) catalog: Arc<Catalog>,
+    pub(super) center_label: String,
+    pub(super) apps: Vec<Value>,
+    pub(super) page: String,
+    pub(super) filters: HashMap<String, String>,
+    pub(super) local_search: HashMap<String, String>,
+    pub(super) data: HashMap<String, DataSlot>,
+    pub(super) tables: HashMap<String, TableState>,
+    pub(super) inputs: HashMap<String, Entity<InputState>>,
+    pub(super) textareas: HashMap<String, Entity<TextareaState>>,
+    pub(super) inline: HashMap<String, Value>,
+    pub(super) message: String,
+    pub(super) inflight: usize,
+    pub(super) scope_busy: bool,
+    pub(super) dialog: Option<forms::DialogState>,
+    pub(super) sheet: Option<forms::SheetState>,
+    pub(super) server_note_input: Entity<InputState>,
+    pub(super) documents: explorer::Documents,
+    pub(super) doc_tabs: Vec<String>,
+    pub(super) doc_active: String,
+    pub(super) explorer_inputs: explorer::ExplorerInputs,
 }
+
 impl Studio {
-    pub fn new(desk: Shared, target: Destination, w: &mut Window, cx: &mut Context<Self>) -> Self {
-        desk.borrow_mut()
-            .windows
-            .insert(target.key(), (w.window_handle(), cx.weak_entity()));
-        let mut inputs = HashMap::new();
-        let filters = [
-            "apps_filter",
-            "server_logs_filter",
-            "database_schema_filter",
-            "sessions_filter",
-            "devices_filter",
-            "audit_filter",
-            "data_filter",
-            "diagnostics_filter",
-        ];
-        for (id, default) in [
-            ("address", ""),
-            ("name", ""),
-            ("file", ""),
-            ("rename", ""),
-            ("duration", ""),
-            ("server_note", ""),
-            ("auth_url", ""),
-            ("search", ""),
-            ("hours", "24"),
-            ("count", "1"),
-            ("method", ""),
-            ("args", "{}"),
-            ("session_id", ""),
-            ("session_method", ""),
-            ("session_args", "{}"),
-            ("import_args", "{}"),
-            ("receipt", ""),
-            ("settings", "{}"),
-            ("title", ""),
-            ("data", ""),
-            ("prefix", ""),
-            ("source", "{}"),
-            ("run", ""),
-        ]
-        .into_iter()
-        .chain(filters.map(|id| (id, "")))
-        .chain(crate::operations::cards::INPUTS.iter().copied())
-        .chain(crate::operations::forms::INPUTS.iter().copied())
-        {
-            inputs.insert(
-                id,
-                cx.new(|cx| {
-                    InputState::new(w, cx)
-                        .placeholder(match id {
-                            "search" => "卡密、ID 或备注",
-                            "auth_url" => "https://api.example.com",
-                            "apps_filter" => "软件名称、ID 或状态",
-                            "sessions_filter" | "devices_filter" | "audit_filter"
-                            | "data_filter" | "diagnostics_filter" => "输入关键词，空格分隔",
-                            _ => "",
-                        })
-                        .default_value(default)
-                }),
-            );
-        }
-        let mut s = Self {
-            desk,
+    pub fn new(
+        desk: Shared,
+        address: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let key = address
+            .as_deref()
+            .and_then(|value| Remote::origin(value).ok())
+            .unwrap_or_default();
+        let server_note_input = cx.new(|cx| InputState::new(w, cx));
+        let explorer_inputs = explorer::ExplorerInputs::new(w, cx);
+        let mut studio = Self {
+            desk: desk.clone(),
             source: Workspace::Disconnected,
             app: Value::Null,
-            apps: vec![],
             login: None,
             login_task: None,
-            commands: cx.new(|_| Rc::default()),
-            command_watch: None,
-            catalog: Catalog::default().into(),
-            documents: Documents::default(),
-            overview: Default::default(),
-            cards: Default::default(),
-            forms: Default::default(),
-            server_panel: None,
-            server_form: None,
-            session_tools_open: false,
-            data_editor_open: false,
-            related: HashMap::new(),
-            data_prefix: String::new(),
-            tabs: vec![],
-            active: String::new(),
-            comparison: None,
-            sidebar: true,
-            explorer: false,
-            focused: false,
-            inputs,
-            records: HashMap::new(),
+            commands: Rc::default(),
+            catalog: Arc::default(),
+            center_label: "软件中心".into(),
+            apps: vec![],
+            page: String::new(),
+            filters: HashMap::new(),
+            local_search: HashMap::new(),
+            data: HashMap::new(),
+            tables: HashMap::new(),
+            inputs: HashMap::new(),
+            textareas: HashMap::new(),
+            inline: HashMap::new(),
             message: String::new(),
-            busy: None,
-            confirm: None,
-            output: String::new(),
-            close_pending: false,
+            inflight: 0,
+            scope_busy: false,
+            dialog: None,
+            sheet: None,
+            server_note_input,
+            documents: Default::default(),
+            doc_tabs: vec![],
+            doc_active: String::new(),
+            explorer_inputs,
         };
+        desk.borrow_mut()
+            .windows
+            .insert(key, (w.window_handle(), cx.weak_entity()));
         let weak = cx.weak_entity();
-        w.on_window_should_close(cx, move |_, cx| {
-            weak.upgrade()
-                .is_none_or(|view| view.update(cx, |s, cx| s.can_close(cx)))
+        w.on_window_should_close(cx, move |w, cx| {
+            let Some(view) = weak.upgrade() else {
+                return true;
+            };
+            if !view.read(cx).documents.has_drafts(cx) {
+                return true;
+            }
+            w.open_alert_dialog(cx, move |alert, _, _| {
+                alert
+                    .title("草稿尚未保存")
+                    .description("丢弃未保存的修改并关闭窗口？")
+                    .show_cancel(true)
+                    .ok_text("丢弃并关闭")
+                    .cancel_text("继续编辑")
+                    .ok_variant(ButtonVariant::Danger)
+                    .on_ok(|_, w, _| {
+                        w.remove_window();
+                        true
+                    })
+            });
+            false
         });
-        for id in filters.into_iter().chain(["session_id"]) {
-            cx.subscribe(&s.inputs[id], |_, _, event: &InputEvent, cx| {
-                if matches!(event, InputEvent::Change) {
-                    cx.notify();
-                }
-            })
-            .detach();
+        studio.login = Some(login::LoginForm::new(w, cx));
+        if let Some(address) = address.filter(|value| !value.trim().is_empty()) {
+            studio.set_login_address(address, w, cx);
+            studio.load_login(w, cx);
+        } else {
+            studio.focus_address(w, cx);
         }
-        cx.subscribe_in(
-            &s.inputs["address"],
-            w,
-            |s, _, event: &InputEvent, w, cx| match event {
-                InputEvent::PressEnter { .. } => s.focus_token(w, cx),
-                InputEvent::Change => s.address_changed(w, cx),
-                _ => (),
-            },
-        )
-        .detach();
-        for id in ["search", "file", "prefix", "name", "server_note"] {
-            cx.subscribe_in(&s.inputs[id], w, move |s, _, e: &InputEvent, w, cx| {
-                if matches!(e, InputEvent::PressEnter { .. }) {
-                    match id {
-                        "prefix" => s.search_data(w, cx),
-                        "name" => s.prepare("创建软件", "create", w, cx),
-                        "server_note" => s.save_server_note(w, cx),
-                        "search" => s.query("licenses", None, true, w, cx),
-                        _ => s.create(s.documents.creating.unwrap_or(false), w, cx),
-                    }
-                }
-            })
-            .detach()
-        }
-        match target {
-            Destination::Maintenance(url, api) => {
-                w.set_window_title(&format!("服务器资源 · {url}"));
-                s.bind(Workspace::Maintenance(Connection { url, api }), cx);
-                s.explorer = true;
-                s.reload(w, cx);
-            }
-            Destination::App(url, api, app) => {
-                let name = app["name"].as_str().unwrap_or_default().to_owned();
-                let id = app["id"].as_str().unwrap_or_default().to_owned();
-                w.set_window_title(&format!("{name} · TraaAuth"));
-
-                s.bind(
-                    Workspace::Cloud(
-                        Connection {
-                            url: url.clone(),
-                            api,
-                        },
-                        id.clone(),
-                    ),
-                    cx,
-                );
-                s.app = app;
-                s.sync_settings(w, cx);
-                s.desk.borrow_mut().history.remember(Recent {
-                    url: url.clone(),
-                    id,
-                });
-                let main = s
-                    .desk
-                    .borrow()
-                    .windows
-                    .get(&WindowKey::Main(url))
-                    .map(|(h, _)| *h);
-                if let Some(main) = main {
-                    cx.defer(move |cx| {
-                        if let Err(e) = main.update(cx, |_, w, _| w.refresh()) {
-                            eprintln!("最近项目刷新失败，{e}");
-                        }
-                    });
-                }
-                persist(&s.desk, cx);
-                s.reload(w, cx);
-            }
-            Destination::Connect(address) => {
-                w.set_window_title("TraaAuth");
-                s.login = Some(login::LoginForm::new(w, cx));
-                s.inputs["address"].update(cx, |v, cx| v.focus(w, cx));
-                if !address.is_empty() {
-                    s.set("address", address, w, cx);
-                    s.load_login(w, cx);
-                }
-            }
-        }
-        s
-    }
-    fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if !self.children_closed(cx) {
-            return false;
-        }
-        if self.settings_dirty(cx) || self.documents.has_drafts(cx) {
-            self.close_pending = true;
-            cx.notify();
-            return false;
-        }
-        true
+        studio
     }
 
-    pub(super) fn busy(&self) -> bool {
-        self.busy.is_some()
-    }
-    /// 后台结果只提交给仍存活且仍绑定同一工作区的窗口；切换服务器或关闭窗口后丢弃。
+    /// 后台结果只提交给仍存活且仍绑定同一工作区的窗口；切换范围或关闭窗口后丢弃。
     pub(super) fn settle(
         weak: WeakEntity<Self>,
         cx: &mut AsyncWindowContext,
@@ -278,219 +179,620 @@ impl Studio {
             eprintln!("窗口已关闭，{e}");
         }
     }
-    pub(super) fn run_named<T: Send + 'static>(
+
+    pub(super) fn run_async<T: Send + 'static>(
         &mut self,
-        label: &'static str,
         w: &Window,
         cx: &mut Context<Self>,
         work: impl FnOnce() -> Result<T, String> + Send + 'static,
-        done: impl FnOnce(&mut Self, T, &mut Window, &mut Context<Self>) + 'static,
+        done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
     ) {
-        if self.busy() {
-            self.message = "请等当前操作完成后重试".into();
-            cx.notify();
-            return;
-        }
         let origin = self.source.clone();
-        self.busy = Some(label);
-        self.message.clear();
+        self.inflight += 1;
         cx.notify();
         let task = cx.background_executor().spawn(async move { work() });
-        let signing_in = self.needs_login();
-        let completion = cx.spawn_in(w, async move |this, cx| {
+        cx.spawn_in(w, async move |this, cx| {
             let response = task.await;
             Self::settle(this, cx, &origin, |s, w, cx| {
-                s.busy = None;
-                s.login_task = None;
-                match response {
-                    Ok(value) => done(s, value, w, cx),
-                    Err(error) => {
-                        s.message = error;
-                        s.connection_error(w, cx);
-                    }
-                }
+                s.inflight = s.inflight.saturating_sub(1);
+                done(s, response, w, cx);
                 cx.notify();
             });
-        });
-        if signing_in {
-            self.login_task = Some(completion)
-        } else {
-            completion.detach()
-        }
+        })
+        .detach();
     }
-    pub fn get(&self, key: &str, cx: &App) -> String {
-        self.inputs[key].read(cx).value().to_string()
+
+    pub(super) fn toast(&self, message: impl Into<SharedString>, w: &mut Window, cx: &mut App) {
+        w.push_notification(Notification::success(message), cx);
     }
-    pub fn set(&self, key: &str, value: String, w: &mut Window, cx: &mut Context<Self>) {
-        self.inputs[key].update(cx, |s, cx| s.set_value(value, w, cx))
-    }
-    fn select(&mut self, tab: String, cx: &mut Context<Self>) {
-        if !self.tabs.contains(&tab) {
-            self.tabs.push(tab.clone())
-        }
-        if let Some((other, _)) = &mut self.comparison
-            && *other == tab
+
+    pub(super) fn report_error(&mut self, message: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .source
+            .connection()
+            .is_some_and(|conn| !conn.api.signed_in())
         {
-            *other = self.active.clone();
+            login::unauthorized(self, w, cx);
+            return;
         }
-        if self.active != tab && self.message == "草稿尚未保存" {
-            self.message.clear();
-        }
-        self.active = tab;
-        self.confirm = None;
-        self.output.clear();
-        cx.notify()
+        w.push_notification(Notification::error(message), cx);
     }
-    pub fn navigate(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(page) = self.catalog.pages.iter().find(|p| p.id == id) else {
+
+    pub(super) fn context_value(&self) -> Value {
+        let url = self
+            .source
+            .connection()
+            .map(|conn| conn.url.clone())
+            .unwrap_or_default();
+        let local = self
+            .source
+            .connection()
+            .and_then(|conn| conn.api.local_management_port());
+        let offset = 0;
+        json!({
+            "url": url,
+            "local": local,
+            "offset": offset,
+            "app": if matches!(self.source, Workspace::Cloud(..)) { self.app.clone() } else { Value::Null },
+        })
+    }
+
+    pub(super) fn bindings_for(
+        &self,
+        ctx: &CmdContext,
+        form: Option<&HashMap<String, Value>>,
+        result: Option<&Value>,
+    ) -> forms::Bindings {
+        self.bindings_full(ctx, form, result, None)
+    }
+
+    pub(super) fn bindings_full(
+        &self,
+        ctx: &CmdContext,
+        form: Option<&HashMap<String, Value>>,
+        result: Option<&Value>,
+        cursor: Option<Value>,
+    ) -> forms::Bindings {
+        let selected = ctx
+            .table
+            .as_ref()
+            .and_then(|path| self.tables.get(path))
+            .map(|table| table.selected.iter().cloned().collect::<Vec<_>>());
+        forms::Bindings {
+            form: form.cloned(),
+            row: ctx.row.clone(),
+            result: result.cloned(),
+            selected,
+            filters: self.filters.clone(),
+            local_search: self.local_search.clone(),
+            cursor,
+            context: self.context_value(),
+        }
+    }
+
+    pub(super) fn prepare_request(
+        &self,
+        request: &Value,
+        bindings: &forms::Bindings,
+    ) -> Result<Prepared, String> {
+        forms::prepare_request(request, bindings)
+    }
+
+    pub(super) fn navigate(
+        &mut self,
+        page: String,
+        overrides: Option<HashMap<String, String>>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.catalog.page(&page).is_none() {
+            return;
+        }
+        self.page = page;
+        self.message.clear();
+        self.filters.clear();
+        self.local_search.clear();
+        self.inputs.clear();
+        self.textareas.clear();
+        self.inline.clear();
+        self.data.clear();
+        self.tables.clear();
+        if let Some(overrides) = overrides {
+            for (name, value) in overrides {
+                if !value.is_empty() {
+                    self.filters.insert(name, value);
+                }
+            }
+        }
+        self.prepare_page(w, cx);
+        self.load_page_data(w, cx);
+        cx.notify();
+    }
+
+    pub(super) fn refresh_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page.is_empty() || self.source.connection().is_none() {
+            return;
+        }
+        for table in self.tables.values_mut() {
+            table.cursor = None;
+            table.previous.clear();
+            table.selected.clear();
+        }
+        self.refresh_inline_defaults(w, cx);
+        self.load_page_data(w, cx);
+        cx.notify();
+    }
+
+    fn prepare_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self
+            .catalog
+            .page(&self.page)
+            .map(|page| page.blocks.to_vec())
+        else {
             return;
         };
-        self.focused = false;
-        self.sidebar = true;
-        self.explorer = page.component() == "explorer";
-        if self.explorer && !self.tabs.is_empty() {
+        self.prepare_blocks(&page, "", false, w, cx);
+    }
+
+    fn refresh_inline_defaults(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(blocks) = self
+            .catalog
+            .page(&self.page)
+            .map(|page| page.blocks.clone())
+        else {
+            return;
+        };
+        self.prepare_blocks(&blocks, "", true, w, cx);
+    }
+
+    fn prepare_blocks(
+        &mut self,
+        blocks: &[Value],
+        path: &str,
+        refresh: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for (index, block) in blocks.iter().enumerate() {
+            let at = child_path(path, index);
+            match block["kind"].as_str().unwrap_or_default() {
+                "section" | "row" => {
+                    if let Some(children) = block["blocks"].as_array() {
+                        self.prepare_blocks(children, &at, refresh, w, cx);
+                    }
+                }
+                "filter" => {
+                    let name = block["name"].as_str().unwrap_or_default().to_owned();
+                    let kind = block["type"].as_str().unwrap_or("text");
+                    let default = self.filter_default(&name, block.get("default"), refresh);
+                    if kind == "text" {
+                        let key = format!("filter:{name}");
+                        let placeholder = block["placeholder"].as_str().unwrap_or("").to_owned();
+                        if refresh {
+                            if let Some(entity) = self.inputs.get(&key) {
+                                entity.update(cx, |input, cx| {
+                                    input.set_value(default.clone(), w, cx)
+                                });
+                            }
+                        } else {
+                            let entity = cx.new(|cx| {
+                                InputState::new(w, cx)
+                                    .placeholder(placeholder)
+                                    .default_value(default.clone())
+                            });
+                            Self::watch_filter_input(cx, w, &entity, name.clone(), key.clone());
+                            self.inputs.insert(key, entity);
+                        }
+                    }
+                }
+                "table" => {
+                    self.tables.entry(at.clone()).or_default();
+                    if let Some(search) = block["search"].as_object() {
+                        let name = search["name"].as_str().unwrap_or_default().to_owned();
+                        let placeholder = search["placeholder"].as_str().unwrap_or("").to_owned();
+                        if search["mode"].as_str() == Some("remote") {
+                            let key = format!("filter:{name}");
+                            let default = self.filter_default(&name, None, refresh);
+                            if refresh {
+                                if let Some(entity) = self.inputs.get(&key) {
+                                    entity.update(cx, |input, cx| {
+                                        input.set_value(default.clone(), w, cx)
+                                    });
+                                }
+                            } else if let std::collections::hash_map::Entry::Vacant(slot) =
+                                self.inputs.entry(key.clone())
+                            {
+                                let entity = cx.new(|cx| {
+                                    InputState::new(w, cx)
+                                        .placeholder(placeholder)
+                                        .default_value(default.clone())
+                                });
+                                Self::watch_filter_input(cx, w, &entity, name.clone(), key);
+                                slot.insert(entity);
+                            }
+                        } else {
+                            let key = format!("search:{at}");
+                            let value = self.local_search.get(&at).cloned().unwrap_or_default();
+                            if let std::collections::hash_map::Entry::Vacant(slot) =
+                                self.inputs.entry(key)
+                            {
+                                let entity = cx.new(|cx| {
+                                    InputState::new(w, cx)
+                                        .placeholder(placeholder)
+                                        .default_value(value)
+                                });
+                                let clean = at.clone();
+                                cx.subscribe_in(
+                                    &entity,
+                                    w,
+                                    move |s, _, event: &InputEvent, _, cx| {
+                                        if let InputEvent::Change = event {
+                                            let value = s.inputs[&format!("search:{clean}")]
+                                                .read(cx)
+                                                .value()
+                                                .to_string();
+                                            s.local_search.insert(clean.clone(), value);
+                                            cx.notify();
+                                        }
+                                    },
+                                )
+                                .detach();
+                                slot.insert(entity);
+                            }
+                        }
+                    }
+                    if let Some(filters) = block["filters"].as_array() {
+                        for filter in filters {
+                            let name = filter["name"].as_str().unwrap_or_default().to_owned();
+                            self.filter_default(&name, filter.get("default"), refresh);
+                        }
+                    }
+                }
+                "form" => {
+                    if let Some(fields) = block["fields"].as_array() {
+                        self.prepare_inline_form(&at, fields, refresh, w, cx);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn filter_default(&mut self, name: &str, default: Option<&Value>, refresh: bool) -> String {
+        if !refresh && let Some(value) = self.filters.get(name) {
+            return value.clone();
+        }
+        let value = match default {
+            Some(value @ Value::String(text)) if text.starts_with('$') => {
+                let bindings = self.bindings_full(&CmdContext::default(), None, None, None);
+                forms::resolve(value, &bindings)
+                    .ok()
+                    .flatten()
+                    .and_then(|v| forms::scalar_text(&v))
+                    .unwrap_or_default()
+            }
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Number(number)) => number.to_string(),
+            Some(Value::Bool(flag)) => flag.to_string(),
+            _ => String::new(),
+        };
+        if !refresh {
+            self.filters.insert(name.to_owned(), value.clone());
+        }
+        value
+    }
+
+    fn watch_filter_input(
+        cx: &mut Context<Self>,
+        w: &mut Window,
+        entity: &Entity<InputState>,
+        name: String,
+        key: String,
+    ) {
+        cx.subscribe_in(
+            entity,
+            w,
+            move |s, _, event: &InputEvent, w, cx| match event {
+                InputEvent::Change => {
+                    let value = s
+                        .inputs
+                        .get(&key)
+                        .map(|input| input.read(cx).value().to_string())
+                        .unwrap_or_default();
+                    let cleared =
+                        value.is_empty() && s.filters.get(&name).is_some_and(|old| !old.is_empty());
+                    s.filters.insert(name.clone(), value);
+                    if cleared {
+                        s.refresh_page(w, cx);
+                    }
+                }
+                InputEvent::PressEnter { .. } => s.refresh_page(w, cx),
+                _ => {}
+            },
+        )
+        .detach();
+    }
+
+    fn prepare_inline_form(
+        &mut self,
+        path: &str,
+        fields: &[Value],
+        refresh: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let bindings = self.bindings_full(&CmdContext::default(), None, None, None);
+        for field in fields {
+            let name = field["name"].as_str().unwrap_or_default().to_owned();
+            let kind = field["type"].as_str().unwrap_or("text");
+            let key = format!("form:{path}:{name}");
+            let initial = field
+                .get("default")
+                .and_then(|value| forms::resolve(value, &bindings).ok().flatten());
+            match kind {
+                "toggle" => {
+                    let value = initial.and_then(|value| value.as_bool()).unwrap_or(false);
+                    self.inline.insert(key, Value::Bool(value));
+                }
+                "select" => {
+                    let options = field["options"].as_array().cloned().unwrap_or_default();
+                    let value = initial
+                        .and_then(|value| value.as_str().map(str::to_owned))
+                        .or_else(|| {
+                            options
+                                .first()
+                                .and_then(|pair| pair[0].as_str().map(str::to_owned))
+                        })
+                        .unwrap_or_default();
+                    self.inline.insert(key, Value::String(value));
+                }
+                "file" => {
+                    if refresh {
+                        self.inline.remove(&key);
+                    }
+                }
+                "textarea" | "json" => {
+                    let text = initial
+                        .as_ref()
+                        .and_then(forms::scalar_text)
+                        .unwrap_or_default();
+                    let placeholder = field["placeholder"].as_str().unwrap_or("").to_owned();
+                    if refresh {
+                        if let Some(entity) = self.textareas.get(&key) {
+                            entity.update(cx, |area, cx| area.set_value(text, w, cx));
+                        }
+                    } else {
+                        let entity = cx.new(|cx| {
+                            TextareaState::new(w, cx)
+                                .placeholder(placeholder)
+                                .default_value(text)
+                        });
+                        self.textareas.insert(key, entity);
+                    }
+                }
+                "number" => {
+                    let text = initial
+                        .as_ref()
+                        .and_then(forms::scalar_text)
+                        .unwrap_or_default();
+                    let placeholder = field["placeholder"].as_str().unwrap_or("").to_owned();
+                    if refresh {
+                        if let Some(entity) = self.inputs.get(&key) {
+                            entity.update(cx, |input, cx| input.set_value(text, w, cx));
+                        }
+                    } else {
+                        let entity = cx.new(|cx| {
+                            InputState::new(w, cx)
+                                .placeholder(placeholder)
+                                .default_value(text)
+                        });
+                        self.inputs.insert(key, entity);
+                    }
+                }
+                _ => {
+                    let text = initial
+                        .as_ref()
+                        .and_then(forms::scalar_text)
+                        .unwrap_or_default();
+                    let placeholder = field["placeholder"].as_str().unwrap_or("").to_owned();
+                    let readonly = field["readonly"].as_bool() == Some(true);
+                    if refresh {
+                        if let Some(entity) = self.inputs.get(&key) {
+                            entity.update(cx, |input, cx| input.set_value(text, w, cx));
+                        } else {
+                            self.inline.insert(key, Value::String(text));
+                        }
+                    } else if readonly {
+                        self.inline.insert(key, Value::String(text));
+                    } else {
+                        let password = kind == "password";
+                        let entity = cx.new(|cx| {
+                            InputState::new(w, cx)
+                                .placeholder(placeholder)
+                                .masked(password)
+                                .default_value(text)
+                        });
+                        self.inputs.insert(key, entity);
+                    }
+                }
+            }
+        }
+    }
+
+    /// 收集当前页面上的数据请求，按请求内容去重后依次在后台执行。
+    pub(super) fn load_page_data(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.source.connection().is_none() || self.page.is_empty() {
+            return;
+        }
+        let Some(blocks) = self
+            .catalog
+            .page(&self.page)
+            .map(|page| page.blocks.clone())
+        else {
+            self.message = "当前页面不存在".into();
+            cx.notify();
+            return;
+        };
+        let requests = table::collect_requests(self, &blocks);
+        let mut jobs: Vec<(String, Prepared)> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        for job in requests {
+            match job.prepared {
+                Ok(prepared) => {
+                    if seen.insert(job.slot.clone()) {
+                        let slot = self.data.entry(job.slot.clone()).or_default();
+                        slot.loading = true;
+                        slot.error = None;
+                        jobs.push((job.slot, prepared));
+                    }
+                }
+                Err(error) => {
+                    let slot = self.data.entry(job.slot).or_default();
+                    slot.loading = false;
+                    slot.error = Some(error);
+                }
+            }
+        }
+        if jobs.is_empty() {
             cx.notify();
             return;
         }
-        self.select(id, cx);
-        self.load_visible(w, cx);
-    }
-
-    fn command(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
-        match id {
-            "home" | "manual" => self.main_page(id, w, cx),
-            "edit_page" => {
-                if let Some(page) = self
-                    .catalog
-                    .pages
-                    .iter()
-                    .find(|p| p.id == self.active && !p.path.is_empty())
-                {
-                    self.edit(page.path.clone(), w, cx)
+        let (source, app) = (self.source.clone(), self.app.clone());
+        self.run_async(
+            w,
+            cx,
+            move || {
+                let mut results = Vec::with_capacity(jobs.len());
+                for (slot, prepared) in jobs {
+                    let result = call_prepared(&source, &app, &prepared);
+                    results.push((slot, result));
                 }
-            }
-            "save" => self.save(w, cx),
-            "close" => self.close(false, w, cx),
-            "preferences" if matches!(self.source, Workspace::Maintenance(_)) => {
-                self.main_page(id, w, cx)
-            }
-            "preferences" => self.navigate(
-                if self.app.is_null() {
-                    "preferences"
-                } else {
-                    "settings"
+                Ok(results)
+            },
+            |s, results, w, cx| match results {
+                Ok(results) => {
+                    let mut unauthorized = false;
+                    for (slot, result) in results {
+                        let entry = s.data.entry(slot).or_default();
+                        entry.loading = false;
+                        match result {
+                            Ok(value) => {
+                                entry.result = value;
+                                entry.error = None;
+                            }
+                            Err(error) => {
+                                if error.contains("HTTP 401")
+                                    || !s
+                                        .source
+                                        .connection()
+                                        .is_some_and(|conn| conn.api.signed_in())
+                                {
+                                    unauthorized = true;
+                                }
+                                entry.error = Some(error);
+                            }
+                        }
+                    }
+                    if unauthorized {
+                        login::unauthorized(s, w, cx);
+                    }
                 }
-                .into(),
-                w,
-                cx,
-            ),
-            "refresh" => {
-                if let Some(tool) = self.server_panel
-                    && self.active == "servers"
-                {
-                    self.load_server_tool(tool, w, cx);
-                    return;
-                }
-                if self.active == "servers"
-                    && let Some(conn) = self.source.connection().cloned()
-                {
-                    self.load_apps(conn, w, cx);
-                    return;
-                }
-                if !self.app.is_null() {
-                    self.refresh_software(w, cx)
-                } else {
-                    self.reload(w, cx)
-                }
-            }
-            "explorer" => {
-                self.focused = false;
-                self.sidebar = true;
-                self.explorer = true;
-            }
-            "navigation" => {
-                self.sidebar = true;
-                self.explorer = false;
-            }
-            "sidebar" => self.sidebar = !self.sidebar,
-            "focus" => {
-                self.focused = !self.focused;
-                self.load_visible(w, cx);
-            }
-            "split_right" | "split_down" => {
-                let down = id == "split_down";
-                self.comparison = if self.comparison.as_ref().is_some_and(|(_, v)| *v == down) {
-                    None
-                } else {
-                    self.tabs
-                        .iter()
-                        .rev()
-                        .find(|tab| **tab != self.active)
-                        .cloned()
-                        .map(|tab| (tab, down))
-                };
-                self.load_visible(w, cx);
-            }
-            "other_pane" => {
-                if let Some((other, _)) = &mut self.comparison {
-                    std::mem::swap(other, &mut self.active);
-                    self.load_visible(w, cx);
-                }
-            }
-            _ => return,
-        }
-        cx.notify()
+                Err(error) => s.report_error(error, w, cx),
+            },
+        );
     }
 }
+
+pub(super) fn child_path(parent: &str, index: usize) -> String {
+    if parent.is_empty() {
+        index.to_string()
+    } else {
+        format!("{parent}.{index}")
+    }
+}
+
+/// 按当前工作区范围调用管理接口。软件范围的请求带上软件 ID 和最新修订号。
+pub(super) fn call_prepared(
+    source: &Workspace,
+    app: &Value,
+    prepared: &Prepared,
+) -> Result<Value, String> {
+    match source {
+        Workspace::Cloud(conn, id) => {
+            let revision = app["revision"].clone();
+            match prepared.op.as_str() {
+                "invoke" => {
+                    let input = prepared
+                        .input
+                        .clone()
+                        .filter(Value::is_object)
+                        .ok_or("缺少操作参数")?;
+                    let action = prepared
+                        .action
+                        .clone()
+                        .filter(|name| !name.is_empty())
+                        .ok_or("缺少操作名")?;
+                    conn.api.call(
+                        "invoke",
+                        json!({"id": id, "revision": revision, "action": action, "input": input}),
+                    )
+                }
+                "run" => conn.api.call(
+                    "run",
+                    json!({"id": id, "revision": revision, "input": prepared.input.clone().unwrap_or(Value::Null)}),
+                ),
+                "actions" => conn.api.call("actions", json!({"id": id, "revision": revision})),
+                "diagnostics_list" | "data_list" | "data_read" | "data_create" | "data_save"
+                | "data_delete" => {
+                    let input = prepared.input.clone().unwrap_or_else(|| json!({}));
+                    conn.api.call(
+                        &prepared.op,
+                        json!({"id": id, "revision": revision, "input": input}),
+                    )
+                }
+                "edit" | "enable" | "delete" => {
+                    let mut params = match prepared.input.clone() {
+                        Some(value) if value.is_object() => value,
+                        None => json!({}),
+                        Some(_) => return Err("操作参数应为 JSON 对象".into()),
+                    };
+                    if let Some(object) = params.as_object_mut() {
+                        object.entry("id").or_insert_with(|| json!(id));
+                        object.entry("revision").or_insert(revision);
+                    }
+                    conn.api.call(&prepared.op, params)
+                }
+                "list" => conn.api.call("list", json!({"id": id})),
+                "signing_key" => conn.api.call("signing_key", json!({})),
+                other => conn
+                    .api
+                    .call(other, prepared.input.clone().unwrap_or_else(|| json!({}))),
+            }
+        }
+        Workspace::Workbench(conn) => conn.api.call(
+            &prepared.op,
+            prepared.input.clone().unwrap_or_else(|| json!({})),
+        ),
+        Workspace::Maintenance(conn) => conn.api.maintenance(
+            &prepared.op,
+            prepared.input.clone().unwrap_or_else(|| json!({})),
+        ),
+        Workspace::Disconnected => Err("请先连接服务器".into()),
+    }
+}
+
 #[cfg(test)]
 impl Studio {
-    pub fn current_brand(&self, cx: &App) -> String {
-        self.commands.read(cx).brand.clone()
-    }
-
-    pub fn login_input(&self) -> Option<Entity<InputState>> {
-        self.login.as_ref().map(|f| f.token.clone())
-    }
-
     pub fn ready(&self) -> bool {
-        !self.busy()
-            && self.active.is_empty()
+        self.inflight == 0
+            && self.page.is_empty()
             && self.source.connection().is_none()
             && self.documents.files.paths().is_empty()
     }
+}
 
-    pub fn shortcut(&self, id: &str, cx: &App) -> String {
-        self.commands
-            .read(cx)
-            .items
-            .iter()
-            .find(|cmd| cmd.id == id)
-            .map(|c| c.keys.clone())
-            .unwrap_or_default()
-    }
-
-    pub fn replace_command(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let draft = &self.documents.drafts["/commands/main.lua"];
-        let updated = draft.saved.original.replace("ctrl-shift-o", "ctrl-shift-g");
-        assert_ne!(updated, draft.saved.original);
-        draft.text.update(cx, |ed, cx| ed.set_value(updated, w, cx));
-    }
-
-    pub fn save_command(&mut self, w: &Window, cx: &mut Context<Self>) {
-        self.save(w, cx);
-    }
-
-    pub(super) fn probe_save(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let draft = &self.documents.drafts["/backend/main.lua"];
-        let text = format!(
-            "-- temporary coverage check{}{}",
-            char::from(10),
-            draft.saved.original
-        );
-        draft.text.update(cx, |ed, cx| ed.set_value(text, w, cx));
-        self.save(w, cx);
-    }
-    pub(super) fn probe_refresh(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.command("refresh", w, cx)
+impl Render for Studio {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        render::render(self, w, cx)
     }
 }

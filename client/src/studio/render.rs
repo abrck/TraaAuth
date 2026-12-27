@@ -1,569 +1,551 @@
 use super::*;
+use gpui_kit::component::{
+    ActiveTheme, IconName, Sizable, Size, TitleBar,
+    alert::Alert,
+    button::*,
+    label::Label,
+    menu::{DropdownMenu, PopupMenuItem},
+    sidebar::*,
+    tag::Tag,
+};
+use serde_json::Value;
 
-impl Render for Studio {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let locked = self.needs_login();
-        let bindings = if locked {
-            Rc::new(Commands::default())
-        } else {
-            self.commands.read(cx).clone()
-        };
-        let mut menus = h_flex().h_full().min_w_0();
-        if !locked {
-            menus = menus.child(
-                h_flex()
-                    .input_h(Size::XSmall)
-                    .aspect_square()
-                    .child(brand().w_full()),
-            );
-        }
-        let name = if locked {
-            self.login
-                .as_ref()
-                .and_then(|form| form.page.as_ref())
-                .map_or("TraaAuth", |page| page.brand.as_str())
-        } else {
-            &bindings.brand
-        };
-        if !name.is_empty() {
-            menus = menus.child(Label::new(name.to_owned()).truncate());
-        }
-        if matches!(self.source, Workspace::Workbench(_))
-            || (matches!(self.source, Workspace::Disconnected)
-                && !self.desk.borrow().history.servers.is_empty())
-        {
-            menus = menus.child(self.server_picker(cx));
-        }
-        for (index, (label, _)) in bindings.menus.iter().enumerate() {
-            let commands = bindings.clone();
-            let weak = cx.weak_entity();
-            let label = SharedString::from(label.clone());
-            menus = menus.child(
-                Button::new(label.clone())
-                    .ghost()
-                    .small()
-                    .label(label)
-                    .dropdown_menu(move |mut menu, _, _| {
-                        for &item in &commands.menus[index].1 {
-                            let cmd = &commands.items[item];
-                            let action: Option<Box<dyn Action>> = match cmd.id.as_str() {
-                                "undo" => Some(Box::new(input::Undo)),
-                                "redo" => Some(Box::new(input::Redo)),
-                                "cut" => Some(Box::new(input::Cut)),
-                                "copy" => Some(Box::new(input::Copy)),
-                                "paste" => Some(Box::new(input::Paste)),
-                                "find" => Some(Box::new(input::Search)),
-                                _ => None,
-                            };
-                            if let Some(action) = action {
-                                menu = menu.menu(cmd.title.clone(), action);
-                                continue;
-                            }
-                            let weak = weak.clone();
-                            let id = cmd.id.clone();
-                            menu = menu.item(PopupMenuItem::new(cmd.title.clone()).on_click(
-                                move |_, w, cx| {
-                                    if let Some(view) = weak.upgrade() {
-                                        view.update(cx, |s, cx| s.command(&id, w, cx))
-                                    }
-                                },
-                            ));
-                        }
-                        menu
-                    }),
-            );
-        }
-        let mut tools = h_flex().when(
-            !locked && self.documents.drafts.contains_key(&self.active),
-            |v| {
-                v.child(
-                    Button::new("search")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::Search)
-                        .accessibility_label("查找")
-                        .tooltip("查找")
-                        .on_click(cx.listener(|s, _, w, cx| {
-                            if let Some(d) = s.documents.drafts.get(&s.active) {
-                                d.text.update(cx, |t, cx| t.focus(w, cx));
-                                w.dispatch_action(Box::new(input::Search), cx)
-                            }
-                        })),
-                )
-            },
-        );
-        for cmd in &bindings.items {
-            let icon = match cmd.id.as_str() {
-                "sidebar" if !self.focused => IconName::PanelLeft,
-                "split_right" if self.tabs.len() > 1 && !self.focused => IconName::PanelRight,
-                "focus" if self.focused => IconName::Minimize,
-                "focus" => IconName::Maximize,
-                _ => continue,
-            };
-            let id = cmd.id.clone();
-            tools = tools.child(
-                Button::new(SharedString::from(id.clone()))
-                    .ghost()
-                    .xsmall()
-                    .icon(icon)
-                    .accessibility_label(cmd.title.clone())
-                    .tooltip(format!("{} · {}", cmd.title, cmd.keys))
-                    .on_click(cx.listener(move |s, _, w, cx| s.command(&id, w, cx))),
-            );
-        }
-        let name = match &self.source {
-            Workspace::Disconnected => String::new(),
-            Workspace::Workbench(conn) => format!("工作台 · {}", conn.url),
-            Workspace::Maintenance(conn) => format!("服务器资源 · {}", conn.url),
-            Workspace::Cloud(conn, _) => format!(
-                "{} · {}",
-                self.app["name"].as_str().unwrap_or_default(),
-                conn.url
-            ),
-        };
-        let middle = Label::new(name).min_w_0().truncate();
-        let header = TitleBar::new()
-            .border_b_0()
-            .on_close_window(cx.listener(|s, _, w, cx| {
-                if s.can_close(cx) {
-                    w.remove_window()
-                }
-            }))
-            .child(
-                h_flex()
-                    .w_full()
-                    .h_full()
-                    .justify_between()
-                    .child(menus)
-                    .child(middle)
-                    .child(tools),
-            );
-        let mut root = v_flex().size_full().child(header).id("studio");
-        if self.close_pending {
-            root =
-                root.child(
-                    Toolbar::new("unsaved")
-                        .small()
-                        .flex_wrap()
-                        .content(Label::new("有未保存的文件或软件设置"))
-                        .content(h_flex().flex_1())
-                        .child(Button::new("continue").small().label("取消关闭").on_click(
-                            cx.listener(|s, _, _, cx| {
-                                s.close_pending = false;
-                                cx.notify()
-                            }),
-                        ))
-                        .content(
-                            Button::new("quit")
-                                .small()
-                                .danger()
-                                .label("丢弃草稿并关闭")
-                                .on_click(cx.listener(|s, _, w, cx| {
-                                    if s.children_closed(cx) {
-                                        w.remove_window()
-                                    }
-                                })),
-                        ),
-                );
-        }
-        if locked {
-            let compact = w.bounds().size.width < w.rem_size() * 72.;
-            return root
-                .on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
-                    if e.keystroke.key == "escape" {
-                        s.cancel_login(w, cx)
-                    }
-                }))
-                .child(self.sign_in_surface(compact, cx))
-                .into_any_element();
-        }
-        let weak = cx.weak_entity();
-        let mut tabs = TabBar::new("documents")
-            .small()
-            .menu(self.tabs.len() > 3)
-            .on_reorder(move |from, to, _, cx| {
-                if let Some(view) = weak.upgrade() {
-                    view.update(cx, |s, cx| {
-                        if from < s.tabs.len() {
-                            let tab = s.tabs.remove(from);
-                            s.tabs.insert(to.min(s.tabs.len()), tab);
-                            cx.notify();
-                        }
-                    })
-                }
-            })
-            .folder()
-            .children(self.tabs.iter().map(|tab| {
-                let key = tab.clone();
-                let title = self.title(tab, cx);
-                Tab::new()
-                    .label(title.clone())
-                    .when(tab.starts_with('/'), |v| v.prefix(IconName::FileText))
-                    .suffix(
-                        Button::new(SharedString::from(format!("close-{key}")))
-                            .ghost()
-                            .xsmall()
-                            .icon(IconName::Close)
-                            .accessibility_label(format!("关闭 {title}"))
-                            .tooltip(format!("关闭 {title}"))
-                            .on_click(cx.listener(move |s, _, w, cx| {
-                                cx.stop_propagation();
-                                let prev = s.active.clone();
-                                s.select(key.clone(), cx);
-                                s.close(false, w, cx);
-                                if !s.tabs.contains(&key) && s.tabs.contains(&prev) {
-                                    s.select(prev, cx)
-                                }
-                            })),
-                    )
-            }))
-            .selected_index(
-                self.tabs
-                    .iter()
-                    .position(|t| t == &self.active)
-                    .unwrap_or_default(),
-            )
-            .on_click(cx.listener(|s, i: &usize, w, cx| {
-                if let Some(tab) = s.tabs.get(*i) {
-                    s.select(tab.clone(), cx);
-                    s.load_visible(w, cx)
-                }
-            }));
-        let tab_action = if self
-            .documents
-            .drafts
-            .get(&self.active)
-            .is_some_and(|d| d.dirty(cx))
-        {
-            Some("save")
-        } else if self
-            .catalog
-            .pages
-            .iter()
-            .any(|p| p.id == self.active && !p.path.is_empty())
-        {
-            Some("edit_page")
-        } else {
-            None
-        };
-        if let Some(action) = tab_action {
-            // 命令文件损坏时仍能通过原生按钮修复并保存。
-            let title = bindings
-                .items
-                .iter()
-                .find(|c| c.id == action)
-                .map(|c| c.title.clone())
-                .unwrap_or_else(|| {
-                    if action == "save" {
-                        "保存".into()
-                    } else {
-                        "编辑此页".into()
-                    }
-                });
-            let id = action.to_owned();
-            tabs = tabs.suffix(
-                Button::new("document-action")
-                    .xsmall()
-                    .ghost()
-                    .icon(if id == "save" {
-                        IconName::Check
-                    } else {
-                        IconName::FileText
-                    })
-                    .accessibility_label(title.clone())
-                    .tooltip(title.clone())
-                    .when(
-                        id == "save" || w.bounds().size.width > w.rem_size() * 64.,
-                        |b| b.label(title.clone()),
-                    )
-                    .when(id == "save", |b| b.primary())
-                    .disabled(self.busy())
-                    .on_click(cx.listener(move |s, _, w, cx| s.command(&id, w, cx))),
-            );
-        }
-        let mut status = StatusBar::new().left(
-            self.active
-                .strip_prefix('/')
-                .map(str::to_owned)
-                .unwrap_or_else(|| self.title(&self.active, cx)),
-        );
-        if let Some(d) = self.documents.drafts.get(&self.active) {
-            let pos = d.text.read(cx).cursor_position();
-            let language = match self.active.rsplit('.').next().unwrap_or_default() {
-                "lua" => "Lua",
-                "json" => "JSON",
-                "md" => "Markdown",
-                "rs" => "Rust",
-                "toml" => "TOML",
-                _ => "纯文本",
-            };
-            if d.dirty(cx) {
-                status = status.left("● 未保存")
-            }
-            status = status
-                .right(format!(
-                    "第 {} 行，第 {} 列",
-                    pos.line + 1,
-                    pos.character + 1
-                ))
-                .right(language)
-                .right("UTF-8");
-        }
-        let compact = w.bounds().size.width < w.rem_size() * 72.
-            || (!self.focused && matches!(self.comparison, Some((_, false))));
-        let main = self.panel(&self.active, compact, cx);
-        let content = if let Some((tab, down)) = &self.comparison
-            && !self.focused
-        {
-            let split = if *down {
-                v_resizable("rows")
+pub(super) fn pointer(value: &Value, path: &str) -> Value {
+    if path.is_empty() || path == "/" {
+        return value.clone();
+    }
+    value.pointer(path).cloned().unwrap_or(Value::Null)
+}
+
+fn map_key(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn map_label(values: Option<&Value>, key: &str) -> Option<(String, String)> {
+    let entry = values?.get(key)?;
+    match entry {
+        Value::String(label) => Some((label.clone(), "default".into())),
+        Value::Array(pair) => Some((
+            pair.first()?.as_str()?.to_owned(),
+            pair.get(1)
+                .and_then(Value::as_str)
+                .unwrap_or("default")
+                .to_owned(),
+        )),
+        _ => None,
+    }
+}
+
+pub(super) fn raw_text(value: &Value) -> String {
+    match value {
+        Value::Null => "—".into(),
+        Value::String(text) => text.clone(),
+        Value::Bool(flag) => {
+            if *flag {
+                "是".into()
             } else {
-                h_resizable("columns")
-            };
-            split
-                .child(resizable_panel().child(main))
-                .child(resizable_panel().child(self.panel(tab, compact, cx)))
-                .into_any_element()
-        } else {
-            main
-        };
-        let mut surface = v_flex()
-            .flex_1()
-            .h_full()
-            .min_w_0()
-            .when(!self.focused, |v| v.child(tabs));
-        if let Some(label) = self.busy {
-            surface = surface.child(
-                Toolbar::new("loading")
-                    .small()
-                    .content(Spinner::new().small())
-                    .content(Label::new(format!("{label}…"))),
-            );
+                "否".into()
+            }
         }
-        if !self.message.is_empty() {
-            surface = surface.child(
-                Toolbar::new("feedback")
-                    .small()
-                    .flex_wrap()
-                    .content(Label::new(self.message.clone()).selectable(true))
-                    .content(h_flex().flex_1())
-                    .when(self.message == "草稿尚未保存", |v| {
-                        v.child(
-                            Button::new("discard")
-                                .small()
-                                .danger()
-                                .label("丢弃草稿")
-                                .on_click(cx.listener(|s, _, w, cx| s.close(true, w, cx))),
-                        )
-                    })
-                    .child(
-                        Button::new("dismiss-message")
-                            .xsmall()
-                            .ghost()
-                            .icon(IconName::Close)
-                            .accessibility_label("关闭提示")
-                            .tooltip("关闭提示")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.message.clear();
-                                cx.notify();
-                            })),
-                    ),
-            );
-        }
-        if let Some((path, rename)) = &self.documents.resource_action {
-            surface = surface.child(
-                Toolbar::new("resource-change")
-                    .small()
-                    .flex_wrap()
-                    .content(Label::new(if *rename {
-                        format!("重命名 {path}")
-                    } else if path.ends_with('/') && matches!(self.source, Workspace::Workbench(_))
-                    {
-                        format!("确认删除空目录 {path}？")
-                    } else if path.ends_with('/') {
-                        format!("确认删除目录 {path} 及其内容？")
-                    } else {
-                        format!("确认删除 {path}？")
-                    }))
-                    .when(*rename, |v| {
-                        v.content(Label::new("新名称")).content(
-                            h_flex().flex_1().child(
-                                Input::new(&self.inputs["rename"])
-                                    .small()
-                                    .aria_label("新名称"),
-                            ),
-                        )
-                    })
-                    .content(
-                        Button::new("apply-file")
-                            .small()
-                            .disabled(self.busy())
-                            .when(!*rename, |v| v.danger())
-                            .label(if *rename { "重命名" } else { "删除" })
-                            .on_click(cx.listener(|s, _, w, cx| {
-                                if let Some((path, rename)) = s.documents.resource_action.take() {
-                                    let prefix = format!("/{path}");
-                                    if s.tabs.iter().any(|t| {
-                                        t == &prefix
-                                            || path.ends_with('/') && t.starts_with(&prefix)
-                                    }) {
-                                        s.message = "请先关闭该资源的标签".into();
-                                        cx.notify();
-                                        return;
-                                    }
-                                    let source = s.source.clone();
-                                    let new_name = rename.then(|| s.get("rename", cx));
-                                    let code = matches!(source, Workspace::Cloud(..))
-                                        && (path.ends_with(".lua")
-                                            || path.ends_with('/')
-                                            || new_name
-                                                .as_ref()
-                                                .is_some_and(|v| v.ends_with(".lua")));
-                                    s.run_named(
-                                        if rename {
-                                            "正在重命名资源"
-                                        } else {
-                                            "正在删除资源"
-                                        },
-                                        w,
-                                        cx,
-                                        move || source.change(&path, new_name.as_deref()),
-                                        move |s, _, w, cx| {
-                                            if code {
-                                                s.invalidate_management("")
-                                            }
-                                            s.reload(w, cx)
-                                        },
-                                    )
-                                }
-                            })),
+        other => other.to_string(),
+    }
+}
+
+fn format_time(value: &Value, pattern: &str) -> Option<String> {
+    let seconds = value.as_f64()?;
+    let time = jiff::Timestamp::from_second(seconds as i64).ok()?;
+    Some(
+        time.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .strftime(pattern)
+            .to_string(),
+    )
+}
+
+fn format_logtime(value: &Value) -> Option<String> {
+    let millis = value.as_i64()?;
+    let time = jiff::Timestamp::from_millisecond(millis).ok()?;
+    Some(
+        time.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+            .strftime("%m-%d %H:%M:%S")
+            .to_string(),
+    )
+}
+
+pub(super) fn format_with(
+    format: &str,
+    values: Option<&Value>,
+    of: &[Value],
+    sep: &str,
+    value: &Value,
+) -> String {
+    match format {
+        "secret" => match value.as_str() {
+            Some(text) => {
+                let chars: Vec<char> = text.chars().collect();
+                if chars.len() > 4 {
+                    format!(
+                        "••••  {}",
+                        chars[chars.len() - 4..].iter().collect::<String>()
                     )
-                    .child(
-                        Button::new("cancel-file")
-                            .small()
-                            .label("取消")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.documents.resource_action = None;
-                                cx.notify()
-                            })),
-                    ),
-            );
-        }
-        if let Some(req) = &self.confirm {
-            surface = surface.child(
-                Toolbar::new("confirm-action")
-                    .small()
-                    .flex_wrap()
-                    .content(Label::new(req.label.clone()))
-                    .content(h_flex().flex_1())
-                    .content(
-                        Button::new("accept")
-                            .small()
-                            .disabled(self.busy())
-                            .primary()
-                            .label("确认执行")
-                            .on_click(cx.listener(|s, _, w, cx| s.execute(w, cx))),
-                    )
-                    .child(
-                        Button::new("cancel")
-                            .small()
-                            .label("取消")
-                            .on_click(cx.listener(|s, _, _, cx| {
-                                s.confirm = None;
-                                cx.notify()
-                            })),
-                    ),
-            );
-        }
-        if !self.output.is_empty() {
-            surface = surface.child(
-                GroupBox::new()
-                    .id("result")
-                    .fill()
-                    .title("执行结果")
-                    .child(
-                        Label::new(if self.output.chars().nth(220).is_some() {
-                            format!("{}…", self.output.chars().take(220).collect::<String>())
-                        } else {
-                            self.output.clone()
-                        })
-                        .selectable(true),
-                    )
-                    .footer(
-                        h_flex()
-                            .child(
-                                Button::new("dismiss-result")
-                                    .small()
-                                    .ghost()
-                                    .label("关闭")
-                                    .on_click(cx.listener(|s, _, _, cx| {
-                                        s.output.clear();
-                                        cx.notify()
-                                    })),
-                            )
-                            .child(Button::new("copy").small().label("复制完整结果").on_click(
-                                cx.listener(|s, _, _, cx| {
-                                    cx.write_to_clipboard(ClipboardItem::new_string(
-                                        s.output.clone(),
-                                    ))
-                                }),
-                            )),
-                    ),
-            );
-        }
-        root.on_key_down(cx.listener(|s, e: &KeyDownEvent, w, cx| {
-            let key = e.keystroke.unparse(OperatingSystem::Windows).to_lowercase();
-            if e.keystroke.key == "escape" && !s.busy() {
-                if s.confirm.take().is_some() {
-                    cx.notify();
-                    return;
-                }
-                if s.active == "servers"
-                    && s.server_panel.is_none()
-                    && s.source.connection().is_some()
-                    && s.server_form.is_some()
-                {
-                    s.cancel_server_form(w, cx);
-                    return;
-                }
-                let input = match s.active.as_str() {
-                    "sessions" if s.session_tools_open => {
-                        s.session_tools_open = false;
-                        Some("sessions_filter")
-                    }
-                    "data" if s.data_editor_open => {
-                        s.data_editor_open = false;
-                        Some("data_filter")
-                    }
-                    _ => None,
-                };
-                if let Some(input) = input {
-                    s.inputs[input].update(cx, |v, cx| v.focus(w, cx));
-                    cx.notify();
-                    return;
+                } else {
+                    "••••".into()
                 }
             }
-            if let Some(id) = s
-                .commands
-                .read(cx)
-                .items
+            None => "—".into(),
+        },
+        "time" => format_time(value, "%Y-%m-%d %H:%M").unwrap_or_else(|| raw_text(value)),
+        "date" => format_time(value, "%Y-%m-%d").unwrap_or_else(|| raw_text(value)),
+        "logtime" => format_logtime(value).unwrap_or_else(|| raw_text(value)),
+        "bool" => match value {
+            Value::Bool(flag) => {
+                if *flag {
+                    "是".into()
+                } else {
+                    "否".into()
+                }
+            }
+            _ => raw_text(value),
+        },
+        "tag" => {
+            let key = map_key(value);
+            map_label(values, &key)
+                .map(|(label, _)| label)
+                .unwrap_or_else(|| raw_text(value))
+        }
+        "list" => match value.as_array() {
+            Some(items) => items
                 .iter()
-                .find(|c| !c.keys.is_empty() && c.keys.eq_ignore_ascii_case(&key))
-                .map(|c| c.id.clone())
-            {
-                cx.stop_propagation();
-                s.command(&id, w, cx)
+                .map(|item| {
+                    if of.is_empty() {
+                        raw_text(item)
+                    } else {
+                        of.iter()
+                            .filter_map(|path| item.pointer(path.as_str()?).map(raw_text))
+                            .collect::<Vec<_>>()
+                            .join(sep)
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("\n"),
+            None => raw_text(value),
+        },
+        _ => raw_text(value),
+    }
+}
+
+pub(super) fn format_text(format: &str, column: Option<&Value>, value: &Value) -> String {
+    let values = column.and_then(|column| column.get("values"));
+    let of = column
+        .and_then(|column| column["of"].as_array())
+        .map_or(&[][..], Vec::as_slice);
+    let sep = column
+        .and_then(|column| column["sep"].as_str())
+        .unwrap_or(" ");
+    format_with(format, values, of, sep, value)
+}
+
+pub(super) fn info_text(pair: &Value, record: &Value) -> String {
+    let path = pair[0].as_str().unwrap_or("");
+    let format = pair.get(2).and_then(Value::as_str).unwrap_or("text");
+    let values = pair.get(3);
+    let value = pointer(record, path);
+    format_with(format, values, &[], " ", &value)
+}
+
+pub(super) fn info_value(pair: &Value, record: &Value) -> String {
+    info_text(pair, record)
+}
+
+pub(super) fn export_text(format: &str, value: &Value) -> String {
+    match value {
+        Value::Null => String::new(),
+        Value::String(text) if matches!(format, "text" | "code" | "secret") => text.clone(),
+        other if matches!(format, "text" | "code" | "secret") => other.to_string(),
+        other => format_text(format, None, other),
+    }
+}
+
+pub(super) fn cell_element(column: &Value, value: &Value) -> AnyElement {
+    let format = column["format"].as_str().unwrap_or("text");
+    if format == "tag" {
+        let key = map_key(value);
+        let (label, tone) = map_label(column.get("values"), &key)
+            .unwrap_or_else(|| (raw_text(value), "default".into()));
+        let tag = match tone.as_str() {
+            "success" => Tag::success(),
+            "danger" => Tag::danger(),
+            "warning" => Tag::warning(),
+            "info" => Tag::info(),
+            _ => Tag::secondary(),
+        };
+        return tag.outline().small().child(label).into_any_element();
+    }
+    Label::new(format_text(format, Some(column), value))
+        .selectable(true)
+        .whitespace_normal()
+        .overflow_hidden()
+        .into_any_element()
+}
+
+pub(super) fn icon_for(name: &str) -> Option<IconName> {
+    Some(match name {
+        "layout-dashboard" => IconName::LayoutDashboard,
+        "gallery-vertical-end" => IconName::GalleryVerticalEnd,
+        "file-text" => IconName::FileText,
+        "hard-drive" => IconName::HardDrive,
+        "folder-open" => IconName::FolderOpen,
+        "folder" => IconName::Folder,
+        "settings" => IconName::Settings,
+        "book-open" => IconName::BookOpen,
+        "network" => IconName::Network,
+        "plus" => IconName::Plus,
+        "arrow-up" => IconName::ArrowUp,
+        "arrow-right" => IconName::ArrowRight,
+        "globe" => IconName::Globe,
+        "square-terminal" => IconName::SquareTerminal,
+        "triangle-alert" => IconName::TriangleAlert,
+        "user" => IconName::User,
+        "cpu" => IconName::Cpu,
+        "refresh-cw" => IconName::RefreshCw,
+        "chevron-down" => IconName::ChevronDown,
+        "chevron-left" => IconName::ChevronLeft,
+        "chevron-right" => IconName::ChevronRight,
+        "ellipsis" => IconName::Ellipsis,
+        "sun" => IconName::Sun,
+        "moon" => IconName::Moon,
+        "copy" => IconName::Copy,
+        "eye" => IconName::Eye,
+        "search" => IconName::Search,
+        _ => return None,
+    })
+}
+
+pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) -> AnyElement {
+    let locked = studio.needs_login();
+    let brand_name = if locked {
+        studio
+            .login
+            .as_ref()
+            .and_then(|form| form.page.as_ref())
+            .map(|page| page.brand.clone())
+            .unwrap_or_else(|| "TraaAuth".into())
+    } else if studio.commands.brand.is_empty() {
+        "TraaAuth".into()
+    } else {
+        studio.commands.brand.clone()
+    };
+    let mut left = h_flex().h_full().min_w_0().gap_2();
+    left = left.child(
+        h_flex()
+            .input_h(Size::XSmall)
+            .aspect_square()
+            .child(crate::brand().w_full()),
+    );
+    left = left.child(Label::new(brand_name).truncate());
+    let connected = studio.source.connection().is_some();
+    if connected || (studio.source.connection().is_none() && studio.login.is_some()) {
+        left = left.child(server_picker(studio, cx));
+    }
+    if connected && !locked {
+        if matches!(studio.source, Workspace::Cloud(..)) {
+            let center = studio.center_label.clone();
+            left = left
+                .child(
+                    Button::new("breadcrumb-center")
+                        .ghost()
+                        .small()
+                        .label(center)
+                        .on_click(cx.listener(|s, _, w, cx| s.open_center(w, cx))),
+                )
+                .child(IconName::ChevronRight)
+                .child(software_picker(studio, cx));
+        } else if matches!(studio.source, Workspace::Maintenance(_)) {
+            let label = studio
+                .catalog
+                .page(&studio.page)
+                .map(|page| page.label.clone())
+                .unwrap_or_default();
+            left = left.child(Label::new(label));
+        }
+    }
+    let mut right = h_flex().h_full().gap_1().items_center();
+    if studio.inflight > 0 || studio.scope_busy {
+        right = right.child(Spinner::new().small());
+    }
+    right = right.child(more_menu(cx));
+    let title = TitleBar::new()
+        .border_b_0()
+        .on_close_window(cx.listener(|s, _, w, cx| {
+            if !s.documents.has_drafts(cx) {
+                w.remove_window();
             }
         }))
         .child(
             h_flex()
-                .flex_1()
-                .min_h_0()
-                .items_stretch()
-                .when(self.sidebar && !self.focused, |v| v.child(self.side(cx)))
-                .child(surface.child(v_flex().flex_1().min_h_0().child(content))),
-        )
-        .when(!self.focused, |v| v.child(status))
-        .into_any_element()
+                .w_full()
+                .h_full()
+                .justify_between()
+                .child(left)
+                .child(right),
+        );
+    let root = v_flex().size_full().child(title).id("studio");
+    if locked {
+        return root
+            .on_key_down(cx.listener(key_down))
+            .child(Studio::surface(studio, cx))
+            .into_any_element();
     }
+    let mut body = v_flex().flex_1().min_h_0().gap_0();
+    if studio.scope_busy {
+        body = body.child(
+            h_flex()
+                .p_3()
+                .gap_2()
+                .child(Spinner::new().small())
+                .child(Label::new("正在加载…").text_color(cx.theme().muted_foreground)),
+        );
+    }
+    let mut content = v_flex()
+        .id("page-scroll")
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .overflow_y_scrollbar()
+        .px_6()
+        .py_4()
+        .gap_4();
+    let active = studio.catalog.page(&studio.page).map(|page| {
+        (
+            page.id.clone(),
+            page.label.clone(),
+            page.description.clone(),
+            page.icon.clone(),
+            page.blocks.clone(),
+        )
+    });
+    let entity = cx.entity();
+    if let Some((id, label, description, icon, blocks)) = active {
+        if let Some(icon) = icon.as_deref().and_then(icon_for) {
+            content = content.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(Label::new(label).text_xl())
+                    .child(icon),
+            );
+        } else {
+            content = content.child(Label::new(label).text_xl());
+        }
+        if let Some(description) = description {
+            content =
+                content.child(Label::new(description).text_color(cx.theme().muted_foreground));
+        }
+        if !studio.message.is_empty() {
+            content = content.child(Alert::error(
+                SharedString::from("page-message"),
+                studio.message.clone(),
+            ));
+        }
+        let explorer_page = blocks.iter().any(|block| block["kind"] == "explorer");
+        if explorer_page {
+            content = content.child(explorer::explorer_view(studio, &entity, cx));
+        } else {
+            content = content.child(blocks::render_blocks(studio, &id, &blocks, "", &entity, cx));
+        }
+    } else {
+        content = content
+            .child(Alert::warning(
+                SharedString::from("page-missing"),
+                studio
+                    .message
+                    .clone()
+                    .if_empty("当前页面不存在，请刷新工作台"),
+            ))
+            .child(
+                Button::new("reload-workspace")
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .label("重新加载工作台")
+                    .on_click(cx.listener(|s, _, w, cx| s.reload_scope(w, cx))),
+            );
+    }
+    body = body.child(
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .items_stretch()
+            .child(sidebar(studio, cx))
+            .child(content),
+    );
+    root.on_key_down(cx.listener(key_down))
+        .child(body)
+        .into_any_element()
+}
+
+trait IfEmpty {
+    fn if_empty(self, fallback: &str) -> Self;
+}
+impl IfEmpty for String {
+    fn if_empty(self, fallback: &str) -> Self {
+        if self.is_empty() {
+            fallback.to_owned()
+        } else {
+            self
+        }
+    }
+}
+
+fn key_down(studio: &mut Studio, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Studio>) {
+    let key = event
+        .keystroke
+        .unparse(OperatingSystem::Windows)
+        .to_lowercase();
+    if let Some(id) = studio
+        .commands
+        .items
+        .iter()
+        .find(|command| !command.keys.is_empty() && command.keys.eq_ignore_ascii_case(&key))
+        .map(|command| command.id.clone())
+    {
+        cx.stop_propagation();
+        studio.command(&id, w, cx);
+    }
+}
+
+fn more_menu(cx: &mut Context<Studio>) -> AnyElement {
+    let weak = cx.weak_entity();
+    Button::new("more-menu")
+        .ghost()
+        .small()
+        .icon(IconName::Ellipsis)
+        .accessibility_label("更多操作")
+        .tooltip("更多操作")
+        .dropdown_menu(move |mut menu, _, cx| {
+            let Some(view) = weak.upgrade() else {
+                return menu;
+            };
+            let table = view.read_with(cx, |studio, _| studio.commands.clone());
+            for (_group, items) in &table.menus {
+                for &index in items {
+                    let command = &table.items[index];
+                    let id = command.id.clone();
+                    let weak = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(command.title.clone()).on_click(
+                        move |_, w, cx| {
+                            if let Some(view) = weak.upgrade() {
+                                let id = id.clone();
+                                view.update(cx, |s, cx| s.command(&id, w, cx));
+                            }
+                        },
+                    ));
+                }
+            }
+            menu
+        })
+        .into_any_element()
+}
+
+fn sidebar(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
+    let mut bar = Sidebar::new("navigation");
+    for (group, indices) in &studio.catalog.groups {
+        let menu = SidebarMenu::new().children(indices.iter().map(|&index| {
+            let page = &studio.catalog.pages[index];
+            let id = page.id.clone();
+            let icon = page
+                .icon
+                .as_deref()
+                .and_then(icon_for)
+                .unwrap_or(IconName::LayoutDashboard);
+            SidebarMenuItem::new(page.label.clone())
+                .id(SharedString::from(format!("nav-{id}")))
+                .icon(icon)
+                .active(studio.page == id)
+                .on_click(cx.listener(move |s, _, w, cx| s.navigate(id.clone(), None, w, cx)))
+        }));
+        bar = bar.child(SidebarGroup::new(group.clone()).child(menu));
+    }
+    bar.into_any_element()
+}
+
+fn server_picker(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
+    let weak = cx.weak_entity();
+    let label = studio
+        .source
+        .connection()
+        .map(|conn| studio.desk.borrow().history.server_label(&conn.url))
+        .unwrap_or_else(|| "选择服务器".to_owned());
+    Button::new("server-picker")
+        .ghost()
+        .small()
+        .label(label)
+        .icon(IconName::ChevronDown)
+        .accessibility_label("选择服务器")
+        .tooltip("选择服务器")
+        .dropdown_menu(move |mut menu, _, cx| {
+            let Some(view) = weak.upgrade() else {
+                return menu;
+            };
+            let servers = view.read_with(cx, |studio, _| {
+                let desk = studio.desk.borrow();
+                desk.history
+                    .servers
+                    .iter()
+                    .map(|url| (url.clone(), desk.history.server_label(url)))
+                    .collect::<Vec<_>>()
+            });
+            for (url, label) in servers {
+                let weak = weak.clone();
+                menu = menu.item(PopupMenuItem::new(label).on_click(move |_, w, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        let url = url.clone();
+                        view.update(cx, |s, cx| s.choose_server(url, w, cx));
+                    }
+                }));
+            }
+            let weak = weak.clone();
+            menu.item(
+                PopupMenuItem::new("连接其他服务器").on_click(move |_, w, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        view.update(cx, |s, cx| s.choose_server(String::new(), w, cx));
+                    }
+                }),
+            )
+        })
+        .into_any_element()
+}
+
+fn software_picker(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
+    let weak = cx.weak_entity();
+    let label = studio.app["name"].as_str().unwrap_or_default().to_owned();
+    Button::new("software-picker")
+        .ghost()
+        .small()
+        .label(label)
+        .icon(IconName::ChevronDown)
+        .accessibility_label("切换软件")
+        .tooltip("切换软件")
+        .dropdown_menu(move |mut menu, _, cx| {
+            let Some(view) = weak.upgrade() else {
+                return menu;
+            };
+            let apps = view.read_with(cx, |studio, _| studio.apps.clone());
+            for app in apps {
+                let Some(id) = app["id"].as_str().map(str::to_owned) else {
+                    continue;
+                };
+                let name = app["name"].as_str().unwrap_or_default().to_owned();
+                let weak = weak.clone();
+                menu = menu.item(PopupMenuItem::new(name).on_click(move |_, w, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        let id = id.clone();
+                        view.update(cx, |s, cx| s.open_software(id, w, cx));
+                    }
+                }));
+            }
+            menu
+        })
+        .into_any_element()
 }

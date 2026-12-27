@@ -1,0 +1,65 @@
+{
+  "id": "audit",
+  "label": "操作记录",
+  "group": "运营",
+  "icon": "file-text",
+  "description": "卡密和会话相关的操作记录",
+  "blocks": [
+    {
+      "kind": "filter",
+      "name": "license",
+      "label": "卡密 ID",
+      "type": "text",
+      "placeholder": "留空显示全部记录",
+      "help": "从卡密管理页选择「查看操作记录」时自动填入"
+    },
+    {
+      "kind": "table",
+      "id": "audit",
+      "data": {
+        "op": "invoke",
+        "action": "activity",
+        "input": {
+          "mode": "audit",
+          "license": "$filter.license",
+          "after": "$cursor"
+        }
+      },
+      "rows": "/items",
+      "columns": [
+        { "label": "时间", "path": "/time", "format": "time" },
+        { "label": "操作", "path": "/action" },
+        { "label": "关联卡密", "path": "/key", "format": "secret" },
+        { "label": "设备", "path": "/device", "format": "code" },
+        { "label": "会话 ID", "path": "/session_id", "format": "code" },
+        { "label": "来源", "path": "/ip" }
+      ],
+      "search": { "name": "q", "placeholder": "筛选本页记录", "mode": "local" },
+      "row_actions": [
+        {
+          "id": "view-license",
+          "label": "查看关联卡密",
+          "request": {
+            "op": "navigate",
+            "input": { "page": "licenses", "filters": { "search": "$row.license" } }
+          },
+          "result": "none"
+        }
+      ],
+      "row_detail": {
+        "title": "操作记录详情",
+        "fields": [
+          ["/serial", "序号"],
+          ["/action", "操作"],
+          ["/time", "时间", "time"],
+          ["/key", "关联卡密", "secret"],
+          ["/license", "卡密 ID", "code"],
+          ["/device", "设备", "code"],
+          ["/session_id", "会话 ID", "code"],
+          ["/ip", "来源"]
+        ]
+      },
+      "empty": "暂无操作记录"
+    }
+  ]
+}

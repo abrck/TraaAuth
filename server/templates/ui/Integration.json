@@ -1,0 +1,63 @@
+{
+  "id": "integration",
+  "label": "终端接入",
+  "group": "接入与配置",
+  "icon": "globe",
+  "description": "签名公钥和终端 SDK 接入参数",
+  "blocks": [
+    {
+      "kind": "section",
+      "title": "签名公钥",
+      "blocks": [
+        {
+          "kind": "description",
+          "data": { "op": "signing_key" },
+          "fields": [["/public_key", "签名公钥", "code"]]
+        }
+      ]
+    },
+    {
+      "kind": "section",
+      "title": "接入参数",
+      "description": "填写终端连接使用的授权地址，示例只使用公开字段。",
+      "blocks": [
+        {
+          "kind": "filter",
+          "name": "address",
+          "label": "授权地址",
+          "type": "text",
+          "default": "$context.url",
+          "placeholder": "https://api.example.com",
+          "help": "填写 HTTPS 授权地址，可指定端口；本机或 SSH 转发示例 http://127.0.0.1:8081"
+        },
+        {
+          "kind": "code",
+          "title": "C11 环境变量",
+          "path": "/c11",
+          "copy": "复制",
+          "data": {
+            "op": "invoke",
+            "action": "integration",
+            "input": { "address": "$filter.address", "management_port": "$context.local" }
+          }
+        },
+        {
+          "kind": "code",
+          "title": "Lua 接入代码",
+          "path": "/lua",
+          "copy": "复制",
+          "data": {
+            "op": "invoke",
+            "action": "integration",
+            "input": { "address": "$filter.address", "management_port": "$context.local" }
+          }
+        },
+        {
+          "kind": "notice",
+          "tone": "info",
+          "text": "Lua 接入请提供 on_stop 回调；公网地址需要 connect_tls 校验证书和主机名。"
+        }
+      ]
+    }
+  ]
+}

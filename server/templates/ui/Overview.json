@@ -1,64 +1,102 @@
 {
   "id": "overview",
   "label": "概览",
-  "group": "管理",
+  "group": "运营",
+  "icon": "layout-dashboard",
+  "description": "软件运行概况与卡密趋势",
   "blocks": [
     {
-      "kind": "software"
-    },
-    {
       "kind": "metrics",
+      "data": {
+        "op": "invoke",
+        "action": "dashboard",
+        "input": { "offset": "$context.offset", "days": "$filter.days" }
+      },
       "fields": [
-        [
-          "总卡密",
-          "/total"
-        ],
-        [
-          "已激活",
-          "/activated_count"
-        ],
-        [
-          "使用中",
-          "/status/active"
-        ],
-        [
-          "在线会话",
-          "/sessions"
-        ]
+        ["/total", "总卡密"],
+        ["/activated_count", "已激活"],
+        ["/status/active", "使用中"],
+        ["/sessions", "在线会话"]
       ]
     },
     {
-      "kind": "row",
+      "kind": "section",
+      "title": "卡密状态",
       "blocks": [
         {
-          "kind": "trend",
-          "title": "卡密趋势",
-          "series": "both"
+          "kind": "metrics",
+          "data": {
+            "op": "invoke",
+            "action": "dashboard",
+            "input": { "offset": "$context.offset", "days": "$filter.days" }
+          },
+          "fields": [
+            ["/status/unused", "未使用"],
+            ["/status/active", "使用中"],
+            ["/status/expired", "已过期"],
+            ["/status/frozen", "已冻结"],
+            ["/status/banned", "已封禁"]
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "section",
+      "title": "卡密趋势",
+      "description": "按天统计新增和首次激活的卡密数量",
+      "blocks": [
+        {
+          "kind": "filter",
+          "name": "days",
+          "label": "时间范围",
+          "type": "select",
+          "options": [
+            ["7", "近 7 天"],
+            ["30", "近 30 天"],
+            ["90", "近 90 天"]
+          ],
+          "default": "30"
         },
         {
-          "kind": "distribution",
-          "title": "当前卡密状态",
-          "fields": [
-            [
-              "未使用",
-              "/status/unused"
-            ],
-            [
-              "使用中",
-              "/status/active"
-            ],
-            [
-              "已过期",
-              "/status/expired"
-            ],
-            [
-              "已冻结",
-              "/status/frozen"
-            ],
-            [
-              "已封禁",
-              "/status/banned"
-            ]
+          "kind": "chart",
+          "type": "area",
+          "label": "/day",
+          "series": [
+            ["/created", "新增"],
+            ["/activated", "激活"]
+          ],
+          "data": {
+            "op": "invoke",
+            "action": "dashboard",
+            "input": { "offset": "$context.offset", "days": "$filter.days" }
+          }
+        },
+        {
+          "kind": "table",
+          "id": "daily",
+          "data": {
+            "op": "invoke",
+            "action": "dashboard",
+            "input": { "offset": "$context.offset", "days": "$filter.days" }
+          },
+          "rows": "/items",
+          "columns": [
+            { "label": "日期", "path": "/day" },
+            { "label": "新增", "path": "/created" },
+            { "label": "激活", "path": "/activated" }
+          ],
+          "empty": "暂无统计数据",
+          "exports": [
+            {
+              "label": "导出 CSV",
+              "name": "overview.csv",
+              "scope": "page",
+              "columns": [
+                { "label": "日期", "path": "/day" },
+                { "label": "新增", "path": "/created" },
+                { "label": "激活", "path": "/activated" }
+              ]
+            }
           ]
         }
       ]

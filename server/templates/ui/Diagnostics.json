@@ -1,0 +1,50 @@
+{
+  "id": "diagnostics",
+  "label": "运行诊断",
+  "group": "开发",
+  "icon": "triangle-alert",
+  "description": "业务 Lua 执行失败时记录的诊断信息",
+  "blocks": [
+    {
+      "kind": "table",
+      "id": "diagnostics",
+      "data": { "op": "diagnostics_list", "input": { "after": "$cursor" } },
+      "rows": "/items",
+      "columns": [
+        { "label": "时间", "path": "/time", "format": "time" },
+        { "label": "操作", "path": "/action" },
+        { "label": "文件", "path": "/path", "format": "code" },
+        { "label": "行", "path": "/line" },
+        { "label": "次数", "path": "/count" },
+        { "label": "诊断信息", "path": "/message" }
+      ],
+      "search": { "name": "q", "placeholder": "筛选本页诊断", "mode": "local" },
+      "row_actions": [
+        {
+          "id": "open-source",
+          "label": "打开源码",
+          "request": {
+            "op": "open_resource",
+            "input": { "path": "$row.path", "line": "$row.line" }
+          },
+          "result": "none"
+        }
+      ],
+      "row_detail": {
+        "title": "诊断详情",
+        "fields": [
+          ["/serial", "序号"],
+          ["/time", "最近时间", "time"],
+          ["/first", "首次时间", "time"],
+          ["/count", "次数"],
+          ["/action", "操作"],
+          ["/path", "文件", "code"],
+          ["/line", "行"],
+          ["/revision", "修订"],
+          ["/message", "诊断信息"]
+        ]
+      },
+      "empty": "暂无运行诊断记录"
+    }
+  ]
+}

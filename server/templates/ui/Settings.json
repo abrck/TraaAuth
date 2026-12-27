@@ -1,0 +1,165 @@
+{
+  "id": "settings",
+  "label": "软件设置",
+  "group": "接入与配置",
+  "icon": "settings",
+  "description": "名称、登录策略、解绑策略和启用状态",
+  "blocks": [
+    {
+      "kind": "description",
+      "data": { "op": "context" },
+      "fields": [
+        ["/app/name", "软件名称"],
+        ["/app/id", "软件 ID", "code"],
+        ["/app/enabled", "状态", "tag", {
+          "true": ["已启用", "success"],
+          "false": ["已停用", "default"]
+        }]
+      ]
+    },
+    {
+      "kind": "form",
+      "title": "基本设置",
+      "fields": [
+        { "name": "name", "label": "软件名称", "default": "$context.app.name", "required": true },
+        { "name": "description", "label": "描述", "keep_empty": true, "default": "$context.app.settings.description" }
+      ],
+      "submit": {
+        "label": "保存设置",
+        "tone": "primary",
+        "confirm": "保存后，修改登录或会话策略会结束当前会话。确认保存？",
+        "request": {
+          "op": "edit",
+          "input": {
+            "name": "$form.name",
+            "settings": {
+              "description": "$form.description"
+            }
+          }
+        },
+        "result": "none"
+      }
+    },
+    {
+      "kind": "form",
+      "title": "登录与会话",
+      "description": "修改免费模式、设备校验、验证间隔或会话有效期会结束当前会话。",
+      "fields": [
+        { "name": "free_mode", "label": "免费模式", "type": "toggle", "default": "$context.app.settings.free_mode", "help": "跳过卡密激活和设备绑定，仍需联网。" },
+        { "name": "verify_device", "label": "校验设备", "type": "toggle", "default": "$context.app.settings.verify_device" },
+        { "name": "verify_interval", "label": "验证间隔（秒）", "type": "number", "default": "$context.app.settings.verify_interval" },
+        { "name": "session_timeout", "label": "会话有效期（秒）", "type": "number", "default": "$context.app.settings.session_timeout" }
+      ],
+      "submit": {
+        "label": "保存设置",
+        "tone": "primary",
+        "confirm": "保存后，修改登录或会话策略会结束当前会话。确认保存？",
+        "request": {
+          "op": "edit",
+          "input": {
+            "settings": {
+              "free_mode": "$form.free_mode",
+              "verify_device": "$form.verify_device",
+              "verify_interval": "$form.verify_interval",
+              "session_timeout": "$form.session_timeout"
+            }
+          }
+        },
+        "result": "none"
+      }
+    },
+    {
+      "kind": "form",
+      "title": "解绑策略",
+      "description": "终端自助解绑设备时如何处理卡密有效期。",
+      "fields": [
+        {
+          "name": "unbind_policy",
+          "label": "解绑策略",
+          "type": "select",
+          "default": "$context.app.settings.unbind_policy",
+          "options": [
+            ["clear", "保持有效期"],
+            ["reset", "重置为未激活"],
+            ["add", "增加时长"],
+            ["subtract", "扣减时长"]
+          ]
+        },
+        { "name": "unbind_hours", "label": "调整时长（小时）", "type": "number", "default": "$context.app.settings.unbind_hours", "help": "解绑策略为增加时长或扣减时长时生效。" }
+      ],
+      "submit": {
+        "label": "保存设置",
+        "tone": "primary",
+        "confirm": "确认保存解绑策略？",
+        "request": {
+          "op": "edit",
+          "input": {
+            "settings": {
+              "unbind_policy": "$form.unbind_policy",
+              "unbind_hours": "$form.unbind_hours"
+            }
+          }
+        },
+        "result": "none"
+      }
+    },
+    {
+      "kind": "form",
+      "title": "客户端更新",
+      "fields": [
+        { "name": "auto_update", "label": "自动更新", "type": "toggle", "default": "$context.app.settings.auto_update" },
+        { "name": "version", "label": "版本号", "default": "$context.app.settings.version", "keep_empty": true },
+        { "name": "update_url", "label": "更新地址（HTTPS）", "default": "$context.app.settings.update_url", "keep_empty": true }
+      ],
+      "submit": {
+        "label": "保存设置",
+        "tone": "primary",
+        "confirm": "确认保存客户端更新设置？",
+        "request": {
+          "op": "edit",
+          "input": {
+            "settings": {
+              "auto_update": "$form.auto_update",
+              "version": "$form.version",
+              "update_url": "$form.update_url"
+            }
+          }
+        },
+        "result": "none"
+      }
+    },
+    {
+      "kind": "section",
+      "title": "软件状态",
+      "description": "停用会断开当前会话；删除会同时移除业务数据，无法撤销。",
+      "blocks": [
+        {
+          "kind": "row",
+          "blocks": [
+            {
+              "kind": "button",
+              "label": "启用软件",
+              "request": { "op": "enable", "input": { "enabled": true } },
+              "success": "软件已启用"
+            },
+            {
+              "kind": "button",
+              "label": "停用软件",
+              "confirm": "停用后将断开当前会话，确认停用？",
+              "request": { "op": "enable", "input": { "enabled": false } },
+              "success": "软件已停用"
+            },
+            {
+              "kind": "button",
+              "label": "删除软件",
+              "tone": "danger",
+              "confirm": "删除软件及其业务数据？此操作无法撤销。",
+              "request": { "op": "delete" },
+              "result": "none"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

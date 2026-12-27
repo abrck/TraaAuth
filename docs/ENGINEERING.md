@@ -16,10 +16,10 @@
 
 | 问题 | 做法 | 验证入口 |
 | --- | --- | --- |
-| 两台服务器有同名软件 | 按服务器和软件 ID 区分窗口。草稿、选择和回调跟随业务标识 | [窗口联调](../client/src/live.rs) |
+| 两台服务器有同名软件 | 每台服务器一个窗口，按服务器与软件 ID 隔离工作区。草稿、选择和回调跟随业务标识 | [窗口联调](../client/src/live.rs) |
 | 服务器响应晚于窗口切换 | 宿主在后台处理网络和文件，校验响应后只更新对应工作区 | [管理连接](../client/src/remote.rs) |
-| 表格翻页后行号改变 | 选择按卡密 ID 保留。行操作只绑定当前行标识 | [卡密操作](../client/src/operations/cards.rs) |
-| 界面频繁刷新 | 加载时分组菜单与导航，建立资源索引。渲染读取现成数据 | [目录索引](../client/src/studio/resources.rs) · [页面与命令](../client/src/catalog.rs) |
+| 表格翻页后行号改变 | 选择按行标识保留。行操作只绑定当前行标识 | [表格](../client/src/studio/table.rs) |
+| 界面频繁刷新 | 加载时整理分组菜单与导航，建立资源索引。数据请求按签名去重，渲染读取现成数据 | [资源工作区](../client/src/studio/explorer.rs) · [页面与命令](../client/src/catalog.rs) |
 | 业务异常含敏感信息 | 公开响应、软件诊断和服务器日志分别控制可见内容 | [错误记录](../server/src/core/events.lua) · [诊断测试](../server/tests/diagnostics.lua) |
 
 ## 为什么授权判断只在 Lua 业务里

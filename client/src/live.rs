@@ -1,12 +1,26 @@
-use super::{History, Recent, remote};
+use super::{History, remote};
+use crate::workspace::{Connection, Workspace};
+#[expect(unused_imports, reason = "隐藏窗口测试使用这两个 trait 方法")]
+use gpui_kit::{AppContext as _, Focusable as _};
+
+#[test]
+fn history_is_scoped() {
+    let mut list = History::default();
+    for url in ["one", "two", "one"] {
+        list.remember_server(url);
+    }
+    assert_eq!(list.servers, ["one", "two"]);
+    list.server_notes.insert("one".into(), "机房".into());
+    assert_eq!(list.server_label("one"), "机房 · one");
+    assert_eq!(list.server_label("two"), "two");
+}
+
 #[test]
 #[ignore = "临时空库的隐藏工作台核对"]
 fn workbench() {
-    use crate::{Destination, Shared, Studio, settings, size_hidden};
-    use gpui_kit::{AppContext, Focusable};
-    use serde_json::json;
+    use crate::{Shared, Studio, settings, size_hidden};
     use std::time::Duration;
-    let (api, url, app, other) = remote::verify_live();
+    let (_api, url, app, other) = remote::verify_live();
     let peer_address = format!(
         "http://127.0.0.1:{}",
         std::env::var("TRAAUTH_PEER_PORT").expect("临时服务端口")
@@ -14,7 +28,7 @@ fn workbench() {
     let peer_token = std::env::var("TRAAUTH_PEER_TOKEN").expect("第二个临时令牌");
     let peer = remote::Remote::new(&peer_address, &peer_token).expect("临时服务");
     assert!(peer.list_apps(None).expect("临时空库").is_empty());
-    let peer_ws = crate::workspace::Workspace::Workbench(crate::workspace::Connection {
+    let peer_ws = Workspace::Workbench(Connection {
         url: peer_address.clone(),
         api: peer,
     });
@@ -32,418 +46,553 @@ fn workbench() {
         remote::Remote::login(&url).expect("原页面").brand,
         "TraaAuth"
     );
-    let id = app["id"].clone();
-    let actions = api.call("actions", json!({"id":id})).expect("读取管理动作");
-    assert_eq!(actions["manage"].as_array().expect("管理动作").len(), 22);
+    let token = std::env::var("TRAAUTH_TEST_TOKEN").expect("临时令牌");
+    let id_a = app["id"].as_str().expect("软件一").to_owned();
+    let id_b = other["id"].as_str().expect("软件二").to_owned();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            let desk=Shared::default();
-            crate::track_windows(&desk,cx);
-            let peer_desk=desk.clone();
-            let local_desk=desk.clone();
-            let list_url=url.clone();
-            let connect=Destination::Connect(String::new());
-            let local_task=gpui_kit::open_window(settings(&connect,cx),cx,move|w,cx|{
-                size_hidden(w,&connect,cx);
-                cx.new(|cx|Studio::new(local_desk,connect,w,cx))
-            });
-            let target = Destination::App(url,api.clone(),app);
-            let task = gpui_kit::open_window(settings(&target,cx),cx,move |w,cx| {
-                size_hidden(w,&target,cx);
-                cx.new(|cx| Studio::new(desk,target,w,cx))
+            let desk = Shared::default();
+            crate::track_windows(&desk, cx);
+            let local_desk = desk.clone();
+            let local_task = gpui_kit::open_window(settings(cx), cx, move |w, cx| {
+                size_hidden(w, cx);
+                cx.new(|cx| Studio::new(local_desk, None, w, cx))
             });
             cx.spawn(async move |cx| {
-                let (win,view)=task.await.expect("window");
+                let (win, view) = local_task.await.expect("window");
                 macro_rules! idle {
                     () => {{
-                        for _ in 0..250 {
-                            cx.background_executor().timer(Duration::from_millis(25)).await;
-                            if cx.update(|cx| !view.read(cx).busy()) { break; }
+                        for _ in 0..400 {
+                            cx.background_executor()
+                                .timer(Duration::from_millis(25))
+                                .await;
+                            if cx.update(|cx| view.read(cx).probe_idle()) {
+                                break;
+                            }
                         }
-                        cx.update(|cx| assert!(!view.read(cx).busy(),"timeout"));
+                        cx.update(|cx| assert!(view.read(cx).probe_idle(), "等待超时"));
                     }};
                 }
                 macro_rules! act {
                     (|$s:ident,$w:ident,$c:ident| $body:expr) => {{
-                        cx.update(|cx| win.update(cx,|_,w,cx|{
-                            view.update(cx,|$s,$c| { let $w=w; $body })
-                        }).expect("hidden window"));
+                        cx.update(|cx| {
+                            win.update(cx, |_, w, cx| {
+                                view.update(cx, |$s, $c| {
+                                    let $w = w;
+                                    $body
+                                })
+                            })
+                            .expect("hidden window");
+                        });
                         idle!();
                     }};
                 }
+                macro_rules! draw {
+                    () => {{
+                        cx.update(|cx| {
+                            win.update(cx, |_, w, cx| {
+                                w.draw(cx).clear(cx);
+                            })
+                        })
+                        .expect("绘制页面");
+                    }};
+                }
                 idle!();
-                let (local_win,local)=local_task.await.expect("服务器窗口");
-                cx.update(|cx|local_win.update(cx,|_,w,cx|{
-                    local.update(cx,|s,cx|{
-                        assert!(s.get("address",cx).is_empty());
-                        let token=s.login_input().expect("首屏令牌框");
-                        assert!(token.read(cx).presentation().is_masked());
-                        token.update(cx,|v,cx|{
-                            v.set_masked(false,w,cx);
-                            v.replace_all("discarded",w,cx);
-                        });
-                        s.inputs["address"].update(cx,|v,cx|{
-                            v.focus(w,cx);
-                            v.replace_all(list_url.trim_start_matches("http://").to_owned(),w,cx);
-                            cx.emit(crate::InputEvent::PressEnter{secondary:false,shift:false});
-                        });
-                    });
-                }).expect("输入转发地址"));
-                cx.update(|cx|{
-                    let s=local.read(cx);
-                    assert!(s.ready() && s.message.is_empty());
-                    let token=s.login_input().expect("同页令牌框");
-                    assert!(token.read(cx).value().is_empty() && token.read(cx).presentation().is_masked());
-                    local_win.update(cx,|_,w,cx|w.draw(cx).clear(cx)).expect("绘制单页连接表单");
-                });
-                for tool in ["list","server_logs","database_schema","create"] {
-                    cx.update(|cx|local_win.update(cx,|_,w,cx|local.update(cx,|s,cx|{
-                        if tool=="list"{
-                            let token=s.login_input().expect("管理令牌");
-                            assert!(token.read(cx).value().is_empty());
-                            assert!(token.focus_handle(cx).is_focused(w));
-                            token.update(cx,|v,cx|{
-                                v.set_value(std::env::var("TRAAUTH_TEST_TOKEN").expect("临时令牌"),w,cx);
-                                cx.emit(crate::InputEvent::PressEnter{secondary:false,shift:false});
-                            });
-                        }else if tool=="create"{
-                            s.server_form=Some("create");
-                            s.set("apps_filter","不匹配".into(),w,cx);
-                            s.set("name","首行定位".into(),w,cx);
-                            s.prepare("创建软件","create",w,cx);
-                        }else{s.load_server_tool(tool,w,cx)}
-                    })).expect("读取服务器工具"));
-                    for _ in 0..250{
-                        cx.background_executor().timer(Duration::from_millis(25)).await;
-                        if cx.update(|cx|!local.read(cx).busy()){break}
-                    }
-                    cx.update(|cx|{
-                        let s=local.read(cx);
-                        assert!(!s.busy(),"{}",s.message);
-                        if tool=="create"{
-                            assert_eq!(s.apps.len(),3,"{}",s.message);
-                            assert_eq!(s.apps[0]["name"],"首行定位");
-                            assert!(s.server_form.is_none() && s.get("apps_filter",cx).is_empty());
-                            println!("单次创建成功，清除旧筛选并将新软件置于首行");
-                            return;
-                        }
-                        assert!(s.message.is_empty(),"{}",s.message);
-                        if tool=="list"{
-                            assert_eq!(s.apps.len(),2);
-                            assert_eq!(s.source.connection().expect("管理连接").url,list_url);
-                            assert!(s.login_input().is_none() && s.server_form.is_none());
-                            assert_eq!(s.active,"start");
-                            assert_eq!(s.desk.borrow().windows[&crate::WindowKey::Main(list_url.clone())].0.window_id(),local_win.window_id());
-                            assert_eq!(s.desk.borrow().history.servers,std::slice::from_ref(&list_url));
-                            println!("首屏双输入、改址清空并恢复掩码、回车切焦、一次提交、原窗快速开始和软件列表通过");
-                        }else{assert!(s.records.contains_key(tool))}
-                        local_win.update(cx,|_,w,cx|w.draw(cx).clear(cx)).expect("绘制服务器工具");
-                    });
-                }
-                cx.update(|cx|local_win.update(cx,|_,w,cx|{
-                    for page in ["servers","preferences","manual","start"] {
-                        local.update(cx,|s,cx|s.navigate(page.into(),w,cx));
-                        assert_eq!(local.read(cx).active,page);
-                        w.draw(cx).clear(cx);
-                    }
-                }).expect("工作台页面"));
-                println!("服务器工具可访问日志和数据库结构");
-                // 通过与标题栏相同的入口打开 B。A 保持在线，凭据与命令均不得共用。
-                cx.update(|cx|local_win.update(cx,|_,w,cx|local.update(cx,|s,cx|{
-                    s.choose_server(peer_address.clone(),w,cx)
-                })).expect("打开第二台服务器"));
-                let key=crate::WindowKey::Main(peer_address.clone());
-                for _ in 0..250 {
-                    cx.background_executor().timer(Duration::from_millis(25)).await;
-                    if cx.update(|cx|peer_desk.borrow().windows.get(&key)
-                        .and_then(|(_,v)|v.upgrade()).is_some_and(|v|!v.read(cx).busy())) {break;}
-                }
-                let (second,weak) = peer_desk.borrow().windows[&key].clone();
-                let other_main=weak.upgrade().expect("第二个主窗口");
-                assert_ne!(second.window_id(),local_win.window_id());
-                cx.update(|cx|second.update(cx,|_,w,cx|other_main.update(cx,|s,cx|{
-                    let input=s.login_input().expect("首次取得 B 的登录页");
-                    input.update(cx,|v,cx|v.set_value("discarded",w,cx));
-                    s.choose_server(String::new(),w,cx);
-                    assert!(s.login_input().expect("已切换服务器").read(cx).value().is_empty());
-                    assert!(!peer_desk.borrow().windows.contains_key(&key));
-                    s.choose_server(peer_address.clone(),w,cx);
-                })).expect("取消并重选 B"));
-                for attempt in ["reject","login","renew"] {
-                    if attempt=="renew" {
-                        cx.update(|cx|second.update(cx,|_,w,cx|other_main.update(cx,|s,cx|{
-                            s.source.connection().expect("管理连接").api.revoke();
-                            s.choose_server(peer_address.clone(),w,cx);
-                        })).expect("同窗重新验证"));
-                    }
-                    for _ in 0..250 {
-                        cx.background_executor().timer(Duration::from_millis(25)).await;
-                        if cx.update(|cx|!other_main.read(cx).busy()){break;}
-                    }
-                    let correct=attempt!="reject";
-                    cx.update(|cx|second.update(cx,|_,w,cx|other_main.update(cx,|s,cx|{
-                        let token=s.login_input().expect("B 应显示登录页");
-                        assert!(token.read(cx).value().is_empty());
-                        let input=if correct {peer_token.clone()} else {"invalid-test-value".to_string()};
-                        token.update(cx,|v,cx|v.set_value(input,w,cx));
-                        s.connect(w,cx);
-                    })).expect("登录 B"));
-                    for _ in 0..250 {
-                        cx.background_executor().timer(Duration::from_millis(25)).await;
-                        if cx.update(|cx|!other_main.read(cx).busy()){break;}
-                    }
-                    cx.update(|cx|{
-                        let b=other_main.read(cx);
-                        assert!(!b.busy());
-                        assert!(local.read(cx).source.connection().expect("已认证的管理连接").api.signed_in());
-                        if correct {
-                            assert_eq!(b.active,"start","{}",b.message);
-                            assert_eq!(b.current_brand(cx),"独立服务");
-                            assert!(b.source.connection().expect("B 的凭据").api.signed_in());
-                            assert!(b.apps.is_empty());
-                            assert!(b.login_input().is_none());
-                            assert_eq!(local.read(cx).current_brand(cx),"TraaAuth");
-                        }else{
-                            assert!(b.message.contains("401") && b.source.connection().is_none(),"{}",b.message);
-                            assert!(b.login_input().expect("重试令牌输入框").read(cx).value().is_empty());
-                        }
-                    });
-                }
-                cx.update(|cx|second.update(cx,|_,w,cx|other_main.update(cx,|s,cx|{
-                    let handle = s.source.connection().expect("已认证的管理连接").api.clone();
-                    s.disconnect(w,cx);
-                    assert!(!handle.signed_in() && s.ready());
-                    assert!(!peer_desk.borrow().windows.contains_key(&key));
-                    assert!(local.read(cx).source.connection().expect("已认证的管理连接").api.signed_in());
-                    w.remove_window();
-                })).expect("断开 B"));
-                println!("A/B 双服务器通过，品牌独立、取消后重选、错误令牌清空、同窗重试和重新验证、仅断开 B 并释放窗口绑定");
-                for save in [false,true] {
-                    cx.update(|cx|local_win.update(cx,|_,w,cx|local.update(cx,|s,cx|{
-                        if save {
-                            assert_eq!(s.active,"/commands/main.lua","{}",s.message);
-                            s.replace_command(w,cx);
-                            s.disconnect(w,cx);
-                            assert!(s.source.connection().is_some() && s.message.contains("未保存"));
-                            s.save_command(w,cx);
-                        }else{
-                            assert!(s.documents.files.contains("ui/App.json"));
-                            assert_eq!(s.shortcut("home",cx),"ctrl-shift-o");
-                            s.edit("commands/main.lua".into(),w,cx);
-                        }
-                    })).expect("主工作台命令"));
-                    for _ in 0..250{
-                        cx.background_executor().timer(Duration::from_millis(25)).await;
-                        if cx.update(|cx|!local.read(cx).busy()){break}
-                    }
-                }
-                cx.update(|cx|{
-                    assert_eq!(local.read(cx).shortcut("home",cx),"ctrl-shift-g","{}",local.read(cx).message);
-                    assert_eq!(view.read(cx).shortcut("home",cx),"ctrl-shift-g");
-                    println!("保存服务器命令后，主窗口和已打开的软件窗口同步，未保存草稿阻止断开");
-                });
-                act!(|s,w,c| s.prepare("查看签名公钥","signing_key",w,c));
                 cx.update(|cx| {
-                    let s=view.read(cx);
-                    assert!(s.message.is_empty(),"{}",s.message);
-                    win.update(cx,|_,w,cx|w.draw(cx).clear(cx)).expect("绘制终端接入");
-                    println!("已校验签名公钥并绘制终端接入面板");
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            assert!(s.probe_address_focused(w, cx));
+                            assert!(s.probe_token_empty_masked(cx));
+                            assert_eq!(s.probe_pages(), 0);
+                            s.probe_set_address("bad address", w, cx);
+                            s.probe_load_login(w, cx);
+                        })
+                    })
+                    .expect("hidden window");
+                });
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(!s.probe_message().is_empty(), "无效地址应提示");
+                    assert!(!s.probe_login_page());
                 });
                 cx.update(|cx| {
-                    let s=view.read(cx);
-                    assert!(s.message.is_empty(),"{}",s.message);
-                    println!("window: {} pages, initial unused={}",s.catalog.pages.len(),s.records["software"].result["status"]["unused"]);
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            s.probe_set_address(url.trim_start_matches("http://"), w, cx);
+                            s.probe_load_login(w, cx);
+                        })
+                    })
+                    .expect("hidden window");
                 });
-                for page in ["sessions","devices","audit","data","diagnostics","modules","licenses"] {
-                    act!(|s,w,c| s.navigate(page.into(),w,c));
-                    cx.update(|cx|{
-                        let s=view.read(cx);
-                        assert!(s.records.contains_key(page) && s.message.is_empty(),"{page} {}",s.message);
-                        win.update(cx,|_,w,cx|w.draw(cx).clear(cx)).expect("绘制管理页");
-                    });
-                }
-                act!(|s,w,c| {s.set("count","21".into(),w,c);s.probe_action("issue_many",w,c);});
-                cx.update(|cx|{
-                    let s=view.read(cx);
-                    assert!(s.message.is_empty(),"{}",s.message);
-                    let result=&s.records["licenses"].result;
-                    println!("after issue 21: first page={} has_cursor={}",result["items"].as_array().expect("rows").len(),result["after"].is_string());
-                });
-                act!(|s,w,c| {
-                    let after=s.records["licenses"].result["after"].clone();
-                    s.probe_select_page();
-                    s.query("licenses",Some(after),false,w,c);
-                });
-                act!(|s,w,c| {
-                    s.probe_select_page();
-                    assert_eq!(s.cards.selected.len(),21);
-                    s.navigate("overview".into(),w,c);
-                });
-                cx.update(|cx|{
-                    assert_eq!(view.read(cx).records["software"].result["status"]["unused"],21);
-                    println!("发卡后返回概览，未使用 21 张");
-                });
-                act!(|s,w,c| s.query("software",None,true,w,c));
-                cx.update(|cx|println!("overview after direct requery: unused={}",view.read(cx).records["software"].result["status"]["unused"]));
-                let today=cx.update(|cx|view.read(cx).records["software"].result["today"].as_i64().expect("概览日期"));
-                for (end,days,count) in [(today,30,21),(today-8,1,0),(today,366,21)] {
-                    let range=crate::operations::overview::Range::ending(end,days,0);
-                    act!(|s,w,c| s.fetch_overview(Some(range),w,c));
-                    cx.update(|cx|{
-                        let s=view.read(cx);
-                        assert!(s.message.is_empty(),"{}",s.message);
-                        let result=&s.records["software"].result;
-                        assert_eq!(result["created"].as_array().expect("每日新增").len(),days as usize);
-                        assert_eq!(result["created"][days as usize-1],count);
-                        assert_eq!(result["status"]["unused"],21);
-                        assert_eq!(s.cards.selected.len(),21);
-                        win.update(cx,|_,w,cx|w.draw(cx).clear(cx)).expect("绘制概览");
-                        println!("概览 {days} 天，末日新增 {count}，当前未使用和跨页勾选均为 21");
-                    });
-                }
-                act!(|s,w,c| s.navigate("licenses".into(),w,c));
-                act!(|s,w,c|s.probe_single(w,c));
-                cx.update(|cx|{
-                    let s=view.read(cx);
-                    assert_eq!(s.cards.selected.len(),21);
-                    assert!(s.message.is_empty() && !s.output.is_empty(),"{}",s.message);
-                });
-                act!(|s,w,c| {
-                    s.cards.panel=None;
-                    s.probe_action("ban",w,c);
-                });
-                cx.update(|cx|{
-                    let s=view.read(cx);
-                    assert!(s.cards.selected.is_empty(),"{}",s.output);
-                    println!("跨页封禁 21 张，剩余选择 0");
-                });
-                act!(|s,w,c|s.probe_link(w,c));
-                cx.update(|cx|{
-                    let s=view.read(cx);
-                    let items=s.records["audit"].result["items"].as_array().expect("关联记录");
-                    assert!(!items.is_empty());
-                    assert!(items.iter().all(|row|row["license"]==s.related["audit"].0));
-                });
-                act!(|s,w,c|s.navigate("licenses".into(),w,c));
-                act!(|s,w,c|s.query("licenses",None,true,w,c));
-                act!(|s,w,c|{
-                    s.probe_select_page();
-                    assert_eq!(s.cards.selected.len(),20);
-                    s.cards.selected.insert("z-missing".into(),"fixture".into());
-                    s.probe_action("ban",w,c);
-                });
-                cx.update(|cx|{
-                    let s=view.read(cx);
-                    assert_eq!(s.cards.selected.len(),1);
-                    assert!(s.cards.selected.contains_key("z-missing") && s.output.contains("失败"));
-                    println!("预览仅使用单张卡，审计仅返回该卡记录，第二批失败仅保留未确认项");
-                });
-                act!(|s,w,c| {
-                    s.cards.selected.clear();
-                    s.set("import_args",json!({"items":[{"key":"test-only-unsaved-preview"}]}).to_string(),w,c);
-                    s.probe_action("import_preview",w,c);
-                });
-                act!(|s,w,c| s.probe_import(w,c));
-                cx.update(|cx|assert!(view.read(cx).output.contains("已导入 1 张"),"{}",view.read(cx).output));
-                act!(|s,w,c| s.edit("backend/main.lua".into(),w,c));
-                act!(|s,w,c| s.probe_save(w,c));
+                idle!();
                 cx.update(|cx| {
-                    let s=view.read(cx);
-                    assert_eq!(s.app["revision"],2,"{}",s.message);
-                    println!("保存 main.lua 后，客户端修订号为 2");
+                    let s = view.read(cx);
+                    assert!(s.probe_login_page(), "{}", s.probe_message());
+                    assert_eq!(s.probe_login_brand(), "TraaAuth");
+                    assert!(s.probe_message().is_empty());
                 });
-                act!(|s,w,c| s.query("licenses",None,true,w,c));
-                cx.update(|cx|assert!(view.read(cx).message.is_empty(),"{}",view.read(cx).message));
-                act!(|s,w,c| s.navigate("licenses".into(),w,c));
-                act!(|s,w,c| s.probe_refresh(w,c));
-                cx.update(|cx|{
-                    let s=view.read(cx);
-                    assert_eq!(s.app["revision"],2);
-                    assert!(s.message.is_empty() && s.records.contains_key("licenses"),"{}",s.message);
-                    println!("保存后查询卡密、Ctrl+R 刷新均成功");
+                draw!();
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            s.probe_set_token("invalid-test-value", w, cx);
+                            s.probe_connect(w, cx);
+                        })
+                    })
+                    .expect("hidden window");
                 });
-                act!(|s,w,c|s.navigate("data".into(),w,c));
-                act!(|s,w,c|{
-                    s.set("data","sample:one".into(),w,c);
-                    s.set("source","false".into(),w,c);
-                    s.probe_action("data_create",w,c);
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(s.probe_message().contains("401"), "{}", s.probe_message());
+                    assert!(!s.probe_signed_in());
+                    assert!(s.probe_login_page());
                 });
-                act!(|s,w,c|{s.set("prefix","sample:".into(),w,c);s.search_data(w,c)});
-                cx.update(|cx|assert_eq!(view.read(cx).records["data"].result["rows"][0]["key"],"sample:one"));
-                act!(|s,w,c| s.navigate("settings".into(),w,c));
-                act!(|s,w,c|{
-                    s.set("title","重命名甲".into(),w,c);
-                    s.set("description","联调说明".into(),w,c);
-                    s.probe_action("edit",w,c);
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            s.probe_set_token(&token, w, cx);
+                            s.probe_connect(w, cx);
+                        })
+                    })
+                    .expect("hidden window");
                 });
-                cx.update(|cx|{
-                    let s=view.read(cx);
-                    assert_eq!(s.app["name"],"重命名甲","{}",s.message);
-                    assert_eq!(s.app["settings"]["description"],"联调说明");
-                    assert!(local.read(cx).apps.iter().any(|a|a["id"]==id && a["name"]=="重命名甲"));
-                    assert_eq!(s.desk.borrow().history.recent[0].id,id.as_str().expect("软件标识"));
-                    println!("前缀查询、软件改名、设置、主列表和最近项目同步通过");
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(s.probe_signed_in(), "{}", s.probe_message());
+                    assert_eq!(s.probe_page(), "center");
+                    assert_eq!(s.probe_pages(), 7);
+                    assert_eq!(s.probe_brand(), "TraaAuth");
+                    assert_eq!(s.probe_center_label(), "软件中心");
+                    assert!(!s.probe_login_page());
+                    assert_eq!(s.probe_software_names().len(), 2);
+                    assert!(s.probe_commands().contains(&"refresh".to_owned()));
+                    assert_eq!(s.desk.borrow().windows[&url].0.window_id(), win.window_id());
+                    assert_eq!(s.desk.borrow().history.servers, std::slice::from_ref(&url));
                 });
-                let second=api.clone();
-                let original=id.clone();
-                let mut options=cx.update(|cx|view.read(cx).app["settings"].clone());
-                options["description"]=json!("外部更新");
-                cx.background_executor().spawn(async move{
-                    second.call("edit",json!({"id":original,"name":"外部改名","revision":3,"settings":options})).expect("模拟另一管理员改名");
-                }).await;
-                act!(|s,w,c|{
-                    s.set("description","未保存的设置".into(),w,c);
-                    s.probe_refresh(w,c);
+                draw!();
+                println!("登录页、错误令牌、正确令牌进入软件中心通过");
+                for page in [
+                    "server",
+                    "logs",
+                    "schema",
+                    "resources",
+                    "preferences",
+                    "manual",
+                    "center",
+                ] {
+                    act!(|s, w, c| s.probe_nav(page, w, c));
+                    cx.update(|cx| {
+                        assert_eq!(view.read(cx).probe_page(), page);
+                    });
+                    draw!();
+                }
+                println!("主工作台页面全部可进入并绘制");
+                // 进入软件 A 的概览
+                act!(|s, w, c| s.probe_open_software(&id_a, w, c));
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert_eq!(s.probe_page(), "overview", "{}", s.probe_message());
+                    assert_eq!(s.probe_pages(), 11);
+                    assert_eq!(s.probe_app_id(), id_a);
+                    let dashboard = s.probe_dashboard().unwrap_or_else(|| {
+                        panic!("概览数据: {:?} {}", s.probe_errors(), s.probe_message())
+                    });
+                    assert_eq!(dashboard["total"], 0);
+                    assert_eq!(dashboard["items"].as_array().expect("按天数据").len(), 30);
                 });
-                cx.update(|cx|{
-                    let s=view.read(cx);
-                    assert_eq!(s.app["revision"],4);
-                    assert_eq!(s.get("description",cx),"未保存的设置");
-                    assert_eq!(s.app["settings"]["description"],"外部更新");
-                    println!("Ctrl+R 同步其他管理员的修订号，保留未保存的设置");
+                draw!();
+                println!("同一窗口进入软件 A，概览与 30 天趋势通过");
+                for page in [
+                    "sessions",
+                    "devices",
+                    "audit",
+                    "settings",
+                    "data",
+                    "modules",
+                    "diagnostics",
+                    "resources",
+                    "overview",
+                ] {
+                    act!(|s, w, c| s.probe_nav(page, w, c));
+                    cx.update(|cx| {
+                        let s = view.read(cx);
+                        assert_eq!(s.probe_page(), page);
+                        assert!(
+                            s.probe_message().is_empty(),
+                            "{page}: {}",
+                            s.probe_message()
+                        );
+                    });
+                    draw!();
+                }
+                println!("软件工作区页面全部可进入并绘制");
+                // 终端接入：默认管理地址不能作为授权地址，换成本机其他端口后生成参数
+                act!(|s, w, c| s.probe_nav("integration", w, c));
+                cx.update(|cx| {
+                    assert!(!view.read(cx).probe_code_ready());
                 });
-                let server=cx.background_executor().spawn(async move {
-                    let list=api.call("list",json!({})).expect("refresh software list");
-                    let current=list["apps"].as_array().expect("apps").iter().find(|item|item["id"]==id).expect("A");
-                    for (label,item) in [("A",current),("B",&other)] {
-                        let summary=api.call("invoke",json!({"id":item["id"],"revision":item["revision"],"action":"overview","input":{}})).expect("live overview");
-                        let expected=if label=="A"{(21,1)}else{(0,0)};
-                        assert_eq!(summary["status"]["banned"],expected.0);
-                        assert_eq!(summary["status"]["unused"],expected.1);
-                        println!("server {label}: revision={} banned={} unused={}",item["revision"],summary["status"]["banned"],summary["status"]["unused"]);
-                    }
+                draw!();
+                act!(|s, w, c| s.probe_set_filter("address", "http://127.0.0.1:18081", w, c));
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(s.probe_code_ready(), "{:?}", s.probe_errors());
+                    let value = s.probe_slot_json("TRAAUTH_URL").expect("C11 参数");
+                    assert!(
+                        value["c11"]
+                            .as_str()
+                            .expect("C11")
+                            .contains("TRAAUTH_APP_ID")
+                    );
                 });
-                server.await;
-                cx.update(|cx| win.update(cx,|_,w,_|w.remove_window()).expect("关闭软件"));
-                cx.update(|cx|local_win.update(cx,|_,w,cx|local.update(cx,|s,cx|{
-                    s.disconnect(w,cx);
-                    assert!(s.ready() && s.shortcut("save",cx).is_empty());
-                    assert!(s.login_input().expect("断开后显示空令牌框").read(cx).value().is_empty());
-                    println!("断开后清除主工作台目录、命令和连接");
-                })).expect("断开服务器"));
-                cx.update(|cx|cx.quit());
-            }).detach();
+                draw!();
+                println!("终端接入公钥与接入参数通过");
+                // 卡密：生成 21 张，分页、跨页勾选和分批封禁
+                act!(|s, w, c| s.probe_nav("licenses", w, c));
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert_eq!(s.probe_table("0").expect("卡密列表").0, 0);
+                });
+                act!(|s, w, c| s.probe_issue(21, w, c));
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            assert!(s.probe_dialog_open(), "生成对话框");
+                            s.probe_dialog_input("count", "21", w, cx);
+                        })
+                    })
+                    .expect("hidden window");
+                });
+                draw!();
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| s.probe_submit_dialog(w, cx))
+                    })
+                    .expect("hidden window");
+                });
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(
+                        !s.probe_dialog_open(),
+                        "提交后关闭对话框 {:?}",
+                        s.probe_dialog_error()
+                    );
+                    let result = s.probe_sheet_result().expect("发卡结果面板");
+                    assert_eq!(result["items"].as_array().expect("新卡密").len(), 21);
+                    let (rows, after, page) = s.probe_table("0").expect("卡密列表");
+                    assert_eq!((rows, after, page), (20, true, 1));
+                });
+                draw!();
+                let first_page: Vec<String> = cx.update(|cx| {
+                    view.read(cx).probe_table_result("0").expect("列表数据")["items"]
+                        .as_array()
+                        .expect("卡密行")
+                        .iter()
+                        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                        .collect()
+                });
+                act!(|s, w, c| {
+                    s.probe_select("0", &first_page.clone());
+                    s.probe_table_page("0", 1, w, c);
+                });
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    let (rows, after, page) = s.probe_table("0").expect("第二页");
+                    assert_eq!((rows, after, page), (1, false, 2));
+                });
+                let second_page: Vec<String> = cx.update(|cx| {
+                    view.read(cx).probe_table_result("0").expect("第二页数据")["items"]
+                        .as_array()
+                        .expect("卡密行")
+                        .iter()
+                        .filter_map(|row| row["id"].as_str().map(str::to_owned))
+                        .collect()
+                });
+                act!(|s, w, c| {
+                    s.probe_select("0", &second_page.clone());
+                    assert_eq!(s.probe_selected("0"), 21);
+                    s.probe_table_page("0", -1, w, c);
+                });
+                cx.update(|cx| assert_eq!(view.read(cx).probe_selected("0"), 21));
+                act!(|s, w, c| s.probe_bulk_ban("0", w, c));
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert_eq!(s.probe_selected("0"), 0);
+                    assert!(s.probe_table("0").expect("刷新后的卡密列表").2 == 1);
+                });
+                act!(|s, w, c| s.probe_nav("overview", w, c));
+                cx.update(|cx| {
+                    let dashboard = view.read(cx).probe_dashboard().expect("概览数据");
+                    assert_eq!(dashboard["status"]["banned"], 21);
+                    assert_eq!(dashboard["total"], 21);
+                });
+                println!("发卡 21 张、分页、跨页勾选与分批封禁通过");
+                // 导入：预览计划随确认提交
+                act!(|s, w, c| s.probe_nav("licenses", w, c));
+                act!(|s, w, c| s.probe_import_text("extra-one\nextra-two", w, c));
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| s.probe_submit_dialog(w, cx))
+                    })
+                    .expect("hidden window");
+                });
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(!s.probe_dialog_open(), "{:?}", s.probe_dialog_error());
+                    let result = s.probe_table_result("0").expect("卡密列表");
+                    assert_eq!(result["items"].as_array().expect("卡密行").len(), 20);
+                });
+                act!(|s, w, c| s.probe_nav("overview", w, c));
+                cx.update(|cx| {
+                    let dashboard = view.read(cx).probe_dashboard().expect("概览数据");
+                    assert_eq!(dashboard["total"], 23);
+                });
+                println!("导入文本预览后携带计划提交通过");
+                // 业务数据
+                act!(|s, w, c| s.probe_nav("data", w, c));
+                act!(|s, w, c| s.probe_create_data("sample:one", "false", w, c));
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| s.probe_submit_dialog(w, cx))
+                    })
+                    .expect("hidden window");
+                });
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(!s.probe_dialog_open(), "{:?}", s.probe_dialog_error());
+                    let rows = s.probe_slot_json("sample:one").expect("数据列表");
+                    assert!(rows.to_string().contains("sample:one"));
+                });
+                println!("业务数据新建通过");
+                // 业务入口运行
+                act!(|s, w, c| s.probe_nav("modules", w, c));
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            s.probe_set_inline_input("form:0:run", "ping", w, cx);
+                            s.probe_submit_inline_with(
+                                "modules",
+                                "0",
+                                &serde_json::json!({
+                                    "label": "运行",
+                                    "request": {"op": "run", "input": "$form.run"},
+                                    "result": "sheet"
+                                }),
+                                w,
+                                cx,
+                            );
+                        })
+                    })
+                    .expect("hidden window");
+                });
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    let result = s.probe_sheet_result().expect("运行结果");
+                    assert!(
+                        result["output"]
+                            .as_str()
+                            .is_some_and(|text| text.ends_with("：ping")),
+                        "{result}"
+                    );
+                });
+                println!("业务入口运行结果通过");
+                // 软件设置：只提交本组设置
+                act!(|s, w, c| s.probe_nav("settings", w, c));
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            s.probe_set_inline_input("form:1:name", "重命名甲", w, cx);
+                            s.probe_set_inline_input("form:1:description", "联调说明", w, cx);
+                            s.probe_submit_inline("settings", "1", w, cx);
+                        })
+                    })
+                    .expect("hidden window");
+                });
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert_eq!(s.probe_app_name(), "重命名甲", "{}", s.probe_message());
+                    assert_eq!(s.app["settings"]["description"], "联调说明");
+                    assert_eq!(s.probe_revision(), 2);
+                });
+                draw!();
+                println!("软件设置分组合并保存通过");
+                // 资源工作区：新建、编辑并保存
+                act!(|s, w, c| s.probe_nav("resources", w, c));
+                act!(|s, w, c| s.probe_create_file("notes.txt", w, c));
+                cx.update(|cx| {
+                    assert!(view.read(cx).probe_has_file("notes.txt"));
+                });
+                act!(|s, w, c| s.probe_edit_file("notes.txt", w, c));
+                cx.update(|cx| assert_eq!(view.read(cx).probe_active_doc(), "/notes.txt"));
+                act!(|s, w, c| s.probe_set_editor("/notes.txt", "hello", w, c));
+                act!(|s, w, c| s.probe_save_document(w, c));
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(!s.probe_has_drafts(cx), "{}", s.probe_message());
+                    assert_eq!(s.source.read("notes.txt").expect("保存后读取"), "hello");
+                });
+                draw!();
+                println!("资源工作区新建、编辑、保存通过");
+                // 401 后当前窗口重新验证，验证后回到原页面
+                act!(|s, w, c| {
+                    s.probe_nav("licenses", w, c);
+                    s.probe_revoke();
+                    s.probe_refresh(w, c);
+                });
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(!s.probe_signed_in());
+                    assert!(
+                        s.probe_login_page(),
+                        "signed={} page={} msg={} errors={:?}",
+                        s.probe_signed_in(),
+                        s.probe_page(),
+                        s.probe_message(),
+                        s.probe_errors()
+                    );
+                    assert_eq!(s.probe_page(), "licenses");
+                    assert_eq!(s.probe_login_brand(), "TraaAuth");
+                });
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            s.probe_set_token(&token, w, cx);
+                            s.probe_connect(w, cx);
+                        })
+                    })
+                    .expect("hidden window");
+                });
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(s.probe_signed_in(), "{}", s.probe_message());
+                    assert!(!s.probe_login_page());
+                    assert_eq!(s.probe_page(), "licenses");
+                    assert!(s.probe_table("0").is_some(), "重新加载卡密列表");
+                    assert_eq!(s.probe_pages(), 11);
+                });
+                println!("令牌失效后在当前窗口重新验证并保留页面通过");
+                // 切换到软件 B，再回到软件中心
+                act!(|s, w, c| s.probe_open_software(&id_b, w, c));
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert_eq!(s.probe_app_id(), id_b);
+                    assert_eq!(s.probe_page(), "overview");
+                    assert_eq!(s.probe_dashboard().expect("概览")["total"], 0);
+                });
+                act!(|s, w, c| s.probe_open_center(w, c));
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert_eq!(s.probe_page(), "center");
+                    assert_eq!(s.probe_app_id(), "");
+                    assert!(
+                        s.probe_software_names()
+                            .iter()
+                            .any(|name| name == "重命名甲")
+                    );
+                    assert!(
+                        s.probe_software_names()
+                            .iter()
+                            .any(|name| name == "临时软件二")
+                    );
+                });
+                draw!();
+                println!("软件切换与返回软件中心通过");
+                // 服务器资源维护
+                act!(|s, w, c| s.probe_open_maintenance(w, c));
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert_eq!(s.probe_page(), "resources", "{}", s.probe_message());
+                    assert_eq!(s.probe_pages(), 1);
+                    assert!(s.probe_maintenance_access());
+                    assert!(s.probe_has_file("templates/ui/App.json"));
+                });
+                draw!();
+                act!(|s, w, c| s.probe_open_center(w, c));
+                cx.update(|cx| assert_eq!(view.read(cx).probe_page(), "center"));
+                println!("服务器资源维护进入与返回通过");
+                // 切换服务器：A 的窗口被重新绑定到 B，A 不再占用该窗口
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| s.probe_choose_server(&peer_address, w, cx))
+                    })
+                    .expect("hidden window");
+                });
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(s.probe_login_page(), "{}", s.probe_message());
+                    assert_eq!(s.probe_login_brand(), "独立服务");
+                    assert!(s.probe_brand().is_empty());
+                    assert!(!s.probe_signed_in());
+                    assert!(!s.desk.borrow().windows.contains_key(&url));
+                });
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            s.probe_set_token(&peer_token, w, cx);
+                            s.probe_connect(w, cx);
+                        })
+                    })
+                    .expect("hidden window");
+                });
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(s.probe_signed_in(), "{}", s.probe_message());
+                    assert_eq!(s.probe_brand(), "独立服务");
+                    assert_eq!(s.probe_page(), "center");
+                    assert_eq!(s.probe_pages(), 7);
+                    assert!(s.probe_software_names().is_empty());
+                    assert_eq!(
+                        s.desk.borrow().windows[&peer_address].0.window_id(),
+                        win.window_id()
+                    );
+                    assert_eq!(
+                        s.desk.borrow().history.servers.first().map(String::as_str),
+                        Some(peer_address.as_str())
+                    );
+                });
+                draw!();
+                println!("切换服务器：品牌、列表和窗口绑定独立通过");
+                // 断开连接回到登录页，释放窗口绑定
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| s.probe_disconnect(w, cx))
+                    })
+                    .expect("hidden window");
+                });
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(s.ready());
+                    assert!(!s.probe_signed_in());
+                    assert!(!s.desk.borrow().windows.contains_key(&peer_address));
+                    assert!(s.desk.borrow().windows.contains_key(""));
+                });
+                draw!();
+                cx.update(|cx| {
+                    win.update(cx, |_, w, _| w.remove_window())
+                        .expect("关闭窗口");
+                    cx.quit();
+                });
+            })
+            .detach();
         });
-}
-#[test]
-fn history_is_scoped() {
-    let mut list = History::default();
-    for url in ["one", "two", "one"] {
-        list.remember(Recent {
-            url: url.into(),
-            id: "same".into(),
-        });
-    }
-    assert_eq!(list.recent.len(), 2);
-    assert_eq!(list.recent[0].url, "one");
 }
 
 #[test]
 #[ignore = "在隐藏原生窗口验证首次启动"]
 fn windows() {
-    use super::{Shared, WindowKey, start};
+    use super::{Shared, start};
     use std::time::Duration;
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
@@ -452,51 +601,38 @@ fn windows() {
             let desk = Shared::default();
             start(desk.clone(), None, cx);
             cx.spawn(async move |cx| {
-                let key = WindowKey::Main(String::new());
                 for _ in 0..100 {
-                    if desk.borrow().windows.contains_key(&key) {
+                    if desk.borrow().windows.contains_key("") {
                         break;
                     }
                     cx.background_executor()
                         .timer(Duration::from_millis(25))
                         .await;
                 }
-                let (win, weak) = desk.borrow().windows[&key].clone();
+                let (win, weak) = desk.borrow().windows[""].clone();
                 let view = weak.upgrade().expect("主窗口");
                 cx.update(|cx| {
                     assert_eq!(cx.windows().len(), 1);
-                    assert!(view.read(cx).ready());
-                    let token = view.read(cx).login_input().expect("首屏令牌框");
-                    assert!(
-                        token.read(cx).value().is_empty()
-                            && token.read(cx).presentation().is_masked()
-                    );
-                    assert!(view.read(cx).catalog.pages.is_empty());
-                    assert!(view.read(cx).shortcut("save", cx).is_empty());
-                    win.update(cx, |_, w, cx| {
-                        use gpui_kit::Focusable;
+                    {
                         let s = view.read(cx);
-                        assert!(s.inputs["address"].focus_handle(cx).is_focused(w));
-                        let initial =
-                            super::settings(&super::Destination::Connect(String::new()), cx)
-                                .window_bounds
-                                .expect("连接尺寸")
-                                .get_bounds();
+                        assert!(s.ready());
+                        assert!(s.probe_token_empty_masked(cx));
+                        assert_eq!(s.probe_pages(), 0);
+                    }
+                    win.update(cx, |_, w, cx| {
+                        assert!(view.read(cx).probe_address_focused(w, cx));
+                        let initial = super::settings(cx)
+                            .window_bounds
+                            .expect("默认尺寸")
+                            .get_bounds();
                         let space = cx.primary_display().expect("主显示器").visible_bounds();
-                        assert!(
-                            initial.size.width <= w.rem_size() * 28.
-                                && initial.size.height <= w.rem_size() * 19.
-                        );
                         assert_eq!(initial.center(), space.center());
-                        println!("连接窗口 {:?}，可用工作区 {:?}", initial, space);
                         w.draw(cx).clear(cx);
                     })
-                    .expect("绘制连接表单");
+                    .expect("绘制登录页");
                     start(desk.clone(), None, cx);
                     assert_eq!(cx.windows().len(), 1);
-                    println!(
-                        "首次启动单窗双输入，地址框聚焦，令牌默认隐藏，未加载工作台页面或命令"
-                    );
+                    println!("首次启动单窗口，地址框聚焦，令牌默认隐藏，未加载工作台页面或命令");
                     cx.quit();
                 });
             })

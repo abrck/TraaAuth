@@ -1,49 +1,90 @@
 use super::*;
-use gpui_kit::component::form::{field, v_form};
+use crate::remote::Remote;
+use gpui_kit::component::{
+    ActiveTheme, Sizable,
+    alert::Alert,
+    button::*,
+    empty::{Empty, EmptyContent},
+    form::{field, v_form},
+    input::{Input, InputEvent, InputState},
+    label::Label,
+};
+use serde_json::Value;
 
-pub(super) struct LoginForm {
+pub(crate) struct LoginForm {
     pub(super) url: String,
     pub(super) page: Option<catalog::Login>,
+    pub(super) address: Entity<InputState>,
     pub(super) token: Entity<InputState>,
-    _submit: Subscription,
 }
 
 impl LoginForm {
     pub(super) fn new(w: &mut Window, cx: &mut Context<Studio>) -> Self {
+        let address = cx.new(|cx| {
+            InputState::new(w, cx).placeholder("https://api.example.com 或 127.0.0.1:18080")
+        });
         let token = cx.new(|cx| InputState::new(w, cx).masked(true));
-        let submit = cx.subscribe_in(&token, w, |s, _, e: &InputEvent, w, cx| match e {
+        cx.subscribe_in(&address, w, |s, _, event: &InputEvent, w, cx| match event {
+            InputEvent::PressEnter { .. } => s.load_login(w, cx),
+            InputEvent::Change => s.address_changed(w, cx),
+            _ => {}
+        })
+        .detach();
+        cx.subscribe_in(&token, w, |s, _, event: &InputEvent, w, cx| match event {
             InputEvent::PressEnter { .. } => s.connect(w, cx),
             InputEvent::Change if !s.message.is_empty() => {
                 s.message.clear();
                 cx.notify();
             }
-            _ => (),
-        });
+            _ => {}
+        })
+        .detach();
         Self {
             url: String::new(),
             page: None,
+            address,
             token,
-            _submit: submit,
         }
     }
 
     fn clear_token(&self, w: &mut Window, cx: &mut Context<Studio>) {
-        // set_value 同时清空撤销历史，切换地址后不能恢复旧令牌。
-        self.token.update(cx, |v, cx| {
-            v.set_value("", w, cx);
-            if !v.presentation().is_masked() {
-                v.set_masked(true, w, cx);
+        self.token.update(cx, |input, cx| {
+            input.set_value("", w, cx);
+            if !input.presentation().is_masked() {
+                input.set_masked(true, w, cx);
             }
         });
     }
 }
 
+pub(super) fn rekey(studio: &mut Studio, key: String, w: &Window, cx: &mut Context<Studio>) {
+    let handle = w.window_handle();
+    let mut desk = studio.desk.borrow_mut();
+    desk.windows
+        .retain(|_, (other, _)| other.window_id() != handle.window_id());
+    desk.windows.insert(key, (handle, cx.weak_entity()));
+}
+
 impl Studio {
     pub(super) fn needs_login(&self) -> bool {
-        self.source.connection().is_none_or(|c| !c.api.signed_in())
+        self.source
+            .connection()
+            .is_none_or(|conn| !conn.api.signed_in())
     }
 
-    pub(super) fn address_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn focus_address(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = &self.login {
+            form.address.update(cx, |input, cx| input.focus(w, cx));
+        }
+    }
+
+    pub(super) fn focus_token(&self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = &self.login {
+            form.token.update(cx, |input, cx| input.focus(w, cx));
+        }
+    }
+
+    fn address_changed(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.source.connection().is_some() {
             return;
         }
@@ -67,36 +108,27 @@ impl Studio {
 
     fn reset_login(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.login_task.take().is_some() {
-            self.busy = None;
+            self.scope_busy = false;
         }
         self.login = None;
         if self.source.connection().is_none() {
-            let handle = w.window_handle();
-            {
-                let mut desk = self.desk.borrow_mut();
-                desk.windows
-                    .retain(|_, (h, _)| h.window_id() != handle.window_id());
-                desk.windows
-                    .entry(WindowKey::Main(String::new()))
-                    .or_insert_with(|| (handle, cx.weak_entity()));
-            }
+            rekey(self, String::new(), w, cx);
             self.login = Some(LoginForm::new(w, cx));
-            self.inputs["address"].update(cx, |v, cx| v.focus(w, cx));
+            self.focus_address(w, cx);
         }
         cx.notify();
-    }
-
-    pub(super) fn focus_token(&self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(form) = &self.login {
-            form.token.update(cx, |v, cx| v.focus(w, cx));
-        }
     }
 
     fn login_url(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Option<String> {
         if let Some(conn) = self.source.connection() {
             return Some(conn.url.clone());
         }
-        match Remote::origin(&self.get("address", cx)) {
+        let address = self
+            .login
+            .as_ref()
+            .map(|form| form.address.read(cx).value().to_string())
+            .unwrap_or_default();
+        match Remote::origin(&address) {
             Ok(url) => Some(url),
             Err(error) => {
                 self.message = error;
@@ -107,7 +139,7 @@ impl Studio {
     }
 
     pub(super) fn load_login(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() || !self.needs_login() {
+        if self.scope_busy || !self.needs_login() {
             return;
         }
         if let Some(url) = self.login_url(w, cx) {
@@ -122,68 +154,54 @@ impl Studio {
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = WindowKey::Main(url.clone());
-        let existing = self.desk.borrow().windows.get(&key).map(|item| item.0);
-        if existing.is_some_and(|other| other.window_id() != w.window_handle().window_id())
-            && activate(&self.desk, &key, cx)
-        {
+        if crate::activate(&self.desk, &url, Some(w.window_handle().window_id()), cx) {
             self.cancel_login(w, cx);
             return;
         }
-        {
-            let mut desk = self.desk.borrow_mut();
-            desk.windows
-                .retain(|_, (handle, _)| handle.window_id() != w.window_handle().window_id());
-            desk.windows
-                .insert(key, (w.window_handle(), cx.weak_entity()));
-        }
+        rekey(self, url.clone(), w, cx);
         let form = self.login.get_or_insert_with(|| LoginForm::new(w, cx));
         form.url.clone_from(&url);
-        self.set("address", url.clone(), w, cx);
+        form.address
+            .update(cx, |input, cx| input.set_value(url.clone(), w, cx));
+        self.message.clear();
+        self.scope_busy = true;
+        cx.notify();
         let target = url.clone();
-        // 登录描述请求不带凭据。只有用户提交过的同一地址才能继续认证。
-        self.run_named(
-            "正在连接服务器",
+        self.run_async(
             w,
             cx,
-            move || Remote::login(&target),
-            move |s, page, w, cx| {
-                if s.get("address", cx) != url {
-                    return;
-                }
-                let Some(form) = &mut s.login else { return };
-                form.page = Some(page);
-                if let Some(api) = api {
-                    s.load_apps(Connection { url, api }, w, cx);
-                } else {
-                    s.focus_token(w, cx);
+            move || Remote::login(&target).map(|page| (target, page)),
+            move |s, result, w, cx| {
+                s.scope_busy = false;
+                match result {
+                    Ok((url, page)) => {
+                        let Some(form) = &mut s.login else { return };
+                        form.page = Some(page);
+                        if let Some(api) = api {
+                            s.sign_in(url, api, w, cx);
+                        } else {
+                            s.focus_token(w, cx);
+                        }
+                    }
+                    Err(error) => {
+                        s.message = error;
+                        if s.login
+                            .as_ref()
+                            .and_then(|form| form.page.as_ref())
+                            .is_some()
+                        {
+                            s.focus_token(w, cx);
+                        } else {
+                            s.reset_login(w, cx);
+                        }
+                    }
                 }
             },
         );
     }
 
-    pub(super) fn connection_error(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if let Some(form) = &self.login {
-            if form.page.is_some() {
-                self.focus_token(w, cx);
-            } else {
-                self.reset_login(w, cx);
-            }
-            return;
-        }
-        if let Some(conn) = self.source.connection()
-            && !conn.api.signed_in()
-        {
-            let url = conn.url.clone();
-            self.commands.update(cx, |_, cx| cx.notify());
-            if !matches!(self.source, Workspace::Workbench(_)) {
-                activate(&self.desk, &WindowKey::Main(url), cx);
-            }
-        }
-    }
-
-    pub(crate) fn connect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy() || !self.needs_login() {
+    pub(super) fn connect(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.scope_busy || !self.needs_login() {
             return;
         }
         let Some(url) = self.login_url(w, cx) else {
@@ -194,10 +212,11 @@ impl Studio {
             self.cancel_login(w, cx);
             return;
         }
-        let api = Remote::new(&url, form.token.read(cx).value().trim());
+        let token = form.token.read(cx).value().trim().to_owned();
         form.clear_token(w, cx);
+        let api = Remote::new(&url, &token);
         match api {
-            Ok(api) if form.page.is_some() => self.load_apps(Connection { url, api }, w, cx),
+            Ok(api) if form.page.is_some() => self.sign_in(url, api, w, cx),
             Ok(api) => self.fetch_login(url, Some(api), w, cx),
             Err(error) => {
                 form.url = url;
@@ -208,213 +227,325 @@ impl Studio {
         }
     }
 
-    pub(crate) fn credentials(&self, title: String, cx: &mut Context<Self>) -> AnyElement {
-        let Some(form) = &self.login else {
-            return v_flex().into_any_element();
-        };
-        let busy = self.busy();
-        let reauth = self.source.connection().is_some();
-        let error = !self.message.is_empty();
-        let footer = if busy {
-            Button::new("cancel-login")
-                .w_full()
-                .label("取消连接")
-                .on_click(cx.listener(|s, _, w, cx| s.cancel_login(w, cx)))
-        } else {
-            Button::new("login")
-                .w_full()
-                .primary()
-                .label(title)
-                .on_click(cx.listener(|s, _, w, cx| s.connect(w, cx)))
-        };
-        v_form()
-            .small()
-            .child(
-                field()
-                    .label("管理地址")
-                    .when(error && form.url.is_empty(), |f| {
-                        f.error(self.message.clone())
-                    })
-                    .child(
-                        Input::new(&self.inputs["address"])
-                            .small()
-                            .aria_label("管理地址")
-                            .cleanable(!reauth)
-                            .disabled(busy || reauth),
-                    ),
-            )
-            .child(
-                field()
-                    .label("管理令牌")
-                    .when(error && !form.url.is_empty(), |f| {
-                        f.error(self.message.clone())
-                    })
-                    .child(
-                        Input::new(&form.token)
-                            .small()
-                            .aria_label("管理令牌")
-                            .mask_toggle()
-                            .disabled(busy),
-                    ),
-            )
-            .footer(footer.small())
-            .into_any_element()
-    }
-
-    pub(super) fn main_page(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
-        if let Workspace::Workbench(_) = &self.source {
-            self.navigate(
-                if id == "home" {
-                    self.catalog.home.clone()
-                } else {
-                    id.to_owned()
-                },
-                w,
-                cx,
-            );
-        } else if let Some(conn) = self.source.connection() {
-            let key = WindowKey::Main(conn.url.clone());
-            let target = self.desk.borrow().windows.get(&key).cloned();
-            let Some((handle, weak)) = target else { return };
-            let Some(view) = weak.upgrade() else { return };
-            if let Err(e) = handle.update(cx, |_, w, cx| {
-                w.activate_window();
-                view.update(cx, |s, cx| {
-                    if !s.needs_login() {
-                        s.main_page(id, w, cx)
-                    }
-                });
-            }) {
-                self.message = format!("打开主工作台失败，{e}");
+    fn sign_in(&mut self, url: String, api: Remote, w: &mut Window, cx: &mut Context<Self>) {
+        if self.source.connection().is_some() {
+            let Some(current) = self.source.connection() else {
+                return;
+            };
+            if let Err(error) = current.api.renew(&api) {
+                self.message = error;
+                self.focus_token(w, cx);
                 cx.notify();
+                return;
             }
-        }
-    }
-
-    pub(super) fn children_closed(&mut self, cx: &mut Context<Self>) -> bool {
-        let Workspace::Workbench(conn) = &self.source else {
-            return true;
-        };
-        if self.desk.borrow().windows.keys().any(
-            |k| matches!(k,WindowKey::Maintenance(u) | WindowKey::Software(u,_) if *u==conn.url),
-        ) {
-            self.message = "请先保存草稿并关闭此服务器的软件和维护窗口".into();
+            self.login = None;
+            self.message.clear();
+            self.reload_scope(w, cx);
             cx.notify();
-            return false;
-        }
-        true
-    }
-
-    pub(super) fn server_picker(&self, cx: &mut Context<Self>) -> AnyElement {
-        let desk = self.desk.clone();
-        let weak = cx.weak_entity();
-        let button = Button::new("server-picker").ghost().small();
-        let button = if self.needs_login() {
-            button.label("选择服务器")
-        } else {
-            button.icon(IconName::Network)
-        };
-        button
-            .accessibility_label("选择服务器")
-            .tooltip("选择服务器")
-            .disabled(self.busy())
-            .dropdown_menu(move |mut menu, _, _| {
-                let state = desk.borrow();
-                for url in &state.history.servers {
-                    let label = state.history.server_label(url);
-                    let target = url.clone();
-                    let weak = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(label).on_click(move |_, w, cx| {
-                        if let Some(view) = weak.upgrade() {
-                            view.update(cx, |s, cx| s.choose_server(target.clone(), w, cx));
-                        }
-                    }));
-                }
-                let weak = weak.clone();
-                menu.item(
-                    PopupMenuItem::new("连接其他服务器").on_click(move |_, w, cx| {
-                        if let Some(view) = weak.upgrade() {
-                            view.update(cx, |s, cx| s.choose_server(String::new(), w, cx));
-                        }
-                    }),
-                )
-            })
-            .into_any_element()
-    }
-
-    pub(crate) fn choose_server(
-        &mut self,
-        address: String,
-        w: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.busy() {
             return;
         }
-        if let Some(conn) = self.source.connection() {
-            if conn.url != address || !matches!(self.source, Workspace::Workbench(_)) {
-                open(self.desk.clone(), Destination::Connect(address), cx);
-            } else if self.needs_login() && self.login.is_none() {
-                self.load_login(w, cx);
-            }
-        } else {
-            self.cancel_login(w, cx);
-            self.set("address", address.clone(), w, cx);
-            if !address.is_empty() {
-                self.load_login(w, cx);
-            }
-        }
+        self.scope_busy = true;
+        self.message.clear();
+        cx.notify();
+        let url_for_task = url.clone();
+        let api_for_task = api;
+        self.run_async(
+            w,
+            cx,
+            move || {
+                let source = Workspace::Workbench(crate::workspace::Connection {
+                    url: url_for_task.clone(),
+                    api: api_for_task.clone(),
+                });
+                let snapshot = source.snapshot(None)?;
+                let apps = api_for_task.list_apps(None)?;
+                Ok((snapshot, apps, api_for_task))
+            },
+            move |s, result, w, cx| {
+                s.scope_busy = false;
+                match result {
+                    Ok((snapshot, apps, api)) => {
+                        let conn = crate::workspace::Connection {
+                            url: url.clone(),
+                            api,
+                        };
+                        s.bind(Workspace::Workbench(conn), cx);
+                        s.apps = apps;
+                        s.login = None;
+                        s.message.clear();
+                        {
+                            let mut desk = s.desk.borrow_mut();
+                            desk.history.remember_server(&url);
+                        }
+                        crate::persist(&s.desk, cx);
+                        rekey(s, url, w, cx);
+                        if let Err(error) = s.apply_snapshot(snapshot, w, cx) {
+                            s.report_error(error, w, cx);
+                        }
+                        cx.notify();
+                    }
+                    Err(error) => {
+                        s.message = error;
+                        s.focus_token(w, cx);
+                    }
+                }
+            },
+        );
     }
 
-    pub(super) fn sign_in_surface(&self, compact: bool, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn surface(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
+        let entity = cx.entity();
+        let busy = studio.scope_busy;
+        let connected = studio.source.connection().is_some();
+        let error = studio.message.clone();
         let mut content = EmptyContent::new().items_stretch().text_left();
-        if matches!(self.source, Workspace::Disconnected) {
-            content =
-                content.child(EmptyHeader::new().title(EmptyTitle::new().child("连接服务器")));
-        }
-        if let Some(page) = self.login.as_ref().and_then(|form| form.page.as_ref()) {
-            for block in &page.blocks {
-                content = content.child(self.block("login", block, compact, cx));
-            }
-        } else if self.login.is_some() {
-            content = content.child(self.credentials("连接".into(), cx));
-        } else {
-            content = content.child(Label::new("需要重新验证"));
-            if matches!(self.source, Workspace::Workbench(_)) {
-                content = content
-                    .child(
-                        Button::new("reauth")
-                            .primary()
-                            .loading(self.busy())
-                            .disabled(self.busy())
-                            .label("重新验证")
-                            .on_click(cx.listener(|s, _, w, cx| s.load_login(w, cx))),
-                    )
-                    .when(!self.busy(), |v| {
-                        v.child(
-                            Button::new("disconnect-expired")
-                                .ghost()
-                                .label("断开连接")
-                                .on_click(cx.listener(|s, _, w, cx| s.disconnect(w, cx))),
-                        )
-                    });
-            } else {
-                content = content.child(
-                    Button::new("return-login")
-                        .label("返回工作台重新验证")
-                        .on_click(cx.listener(|s, _, w, cx| s.main_page("home", w, cx))),
+        let servers = studio.desk.borrow().history.servers.clone();
+        let notes = studio.desk.borrow().history.clone();
+        if !connected && !servers.is_empty() {
+            let mut list = h_flex().flex_wrap().gap_2();
+            for url in servers {
+                let label = notes.server_label(&url);
+                let weak = entity.downgrade();
+                list = list.child(
+                    Button::new(SharedString::from(format!("saved-server-{url}")))
+                        .small()
+                        .label(label)
+                        .disabled(busy)
+                        .on_click(move |_, w, cx| {
+                            if let Some(view) = weak.upgrade() {
+                                let url = url.clone();
+                                view.update(cx, |s, cx| choose_server(s, url, w, cx));
+                            }
+                        }),
                 );
             }
+            content = content.child(list);
         }
-        if !self.message.is_empty() && self.login.is_none() && self.source.connection().is_some() {
-            content = content.child(Label::new(self.message.clone()).selectable(true));
+        let form = studio.login.as_ref();
+        let page = form.and_then(|form| form.page.as_ref());
+        let context = LoginContext {
+            address: form.map(|form| form.address.clone()),
+            token: form.map(|form| form.token.clone()),
+            form_url_empty: form.is_none_or(|form| form.url.is_empty()),
+            busy,
+            error,
+            connected,
+        };
+        if let Some(page) = page {
+            content = content.child(render_login_blocks(&page.blocks, &entity, &context, cx));
+        } else if form.is_some() {
+            content = content.child(credentials(&entity, "连接", &context));
+            if context.error.is_empty() && busy {
+                content = content
+                    .child(Label::new("正在连接服务器…").text_color(cx.theme().muted_foreground));
+            }
+        } else {
+            content = content.child(Label::new("需要重新验证").text_xl());
+        }
+        if connected && !context.error.is_empty() {
+            content = content.child(Alert::error("login-error", context.error.clone()));
         }
         v_flex()
             .id("login-content")
             .flex_1()
             .min_h_0()
             .overflow_y_scrollbar()
+            .p_8()
             .child(Empty::new().flex_none().min_h_full().content(content))
             .into_any_element()
     }
+}
+
+struct LoginContext {
+    address: Option<Entity<InputState>>,
+    token: Option<Entity<InputState>>,
+    form_url_empty: bool,
+    busy: bool,
+    error: String,
+    connected: bool,
+}
+
+fn render_login_blocks(
+    blocks: &[Value],
+    entity: &Entity<Studio>,
+    context: &LoginContext,
+    cx: &mut Context<Studio>,
+) -> AnyElement {
+    let mut list = v_flex().gap_4().min_w_0();
+    for block in blocks {
+        list = list.child(render_login_block(block, entity, context, cx));
+    }
+    list.into_any_element()
+}
+
+fn render_login_block(
+    block: &Value,
+    entity: &Entity<Studio>,
+    context: &LoginContext,
+    cx: &mut Context<Studio>,
+) -> AnyElement {
+    match block["kind"].as_str().unwrap_or_default() {
+        "section" => {
+            let mut group = gpui_kit::component::group_box::GroupBox::new();
+            if let Some(title) = block["title"].as_str() {
+                group = group.title(title.to_owned());
+            }
+            if let Some(description) = block["description"].as_str() {
+                group = group.child(
+                    Label::new(description.to_owned()).text_color(cx.theme().muted_foreground),
+                );
+            }
+            if let Some(children) = block["blocks"].as_array() {
+                group = group.child(render_login_blocks(children, entity, context, cx));
+            }
+            group.into_any_element()
+        }
+        "row" => {
+            let mut row = h_flex().gap_3().items_start().flex_wrap();
+            for child in block["blocks"].as_array().into_iter().flatten() {
+                row = row.child(render_login_block(child, entity, context, cx));
+            }
+            row.into_any_element()
+        }
+        "text" => Label::new(block["text"].as_str().unwrap_or_default().to_owned())
+            .when(block["muted"].as_bool() == Some(true), |label| {
+                label.text_color(cx.theme().muted_foreground)
+            })
+            .whitespace_normal()
+            .into_any_element(),
+        "notice" => {
+            let text = block["text"].as_str().unwrap_or_default().to_owned();
+            let id = SharedString::from("login-notice");
+            match block["tone"].as_str() {
+                Some("success") => Alert::success(id, text),
+                Some("warning") => Alert::warning(id, text),
+                Some("danger") => Alert::error(id, text),
+                _ => Alert::info(id, text),
+            }
+            .into_any_element()
+        }
+        "credentials" => {
+            let label = block["label"].as_str().unwrap_or("连接");
+            credentials(entity, label, context)
+        }
+        _ => v_flex().into_any_element(),
+    }
+}
+
+fn credentials(entity: &Entity<Studio>, label: &str, context: &LoginContext) -> AnyElement {
+    let (Some(address), Some(token)) = (context.address.as_ref(), context.token.as_ref()) else {
+        return v_flex().into_any_element();
+    };
+    let busy = context.busy;
+    let connected = context.connected;
+    let error = context.error.as_str();
+    let address_error = !error.is_empty() && context.form_url_empty;
+    let token_error = !error.is_empty() && !context.form_url_empty;
+    let footer = if busy {
+        let weak = entity.downgrade();
+        Button::new("cancel-login")
+            .w_full()
+            .label("取消")
+            .on_click(move |_, w, cx| {
+                if let Some(view) = weak.upgrade() {
+                    view.update(cx, |s, cx| s.cancel_login(w, cx));
+                }
+            })
+    } else {
+        let weak = entity.downgrade();
+        Button::new("login")
+            .w_full()
+            .primary()
+            .label(label.to_owned())
+            .on_click(move |_, w, cx| {
+                if let Some(view) = weak.upgrade() {
+                    view.update(cx, |s, cx| s.connect(w, cx));
+                }
+            })
+    };
+    v_form()
+        .small()
+        .child(
+            field()
+                .label("管理地址")
+                .when(address_error, |f| f.error(error.to_owned()))
+                .child(
+                    Input::new(address)
+                        .small()
+                        .aria_label("管理地址")
+                        .cleanable(!connected)
+                        .disabled(busy),
+                ),
+        )
+        .child(
+            field()
+                .label("管理令牌")
+                .when(token_error, |f| f.error(error.to_owned()))
+                .child(
+                    Input::new(token)
+                        .small()
+                        .aria_label("管理令牌")
+                        .mask_toggle()
+                        .disabled(busy),
+                ),
+        )
+        .footer(footer.small())
+        .into_any_element()
+}
+
+pub(super) fn choose_server(
+    studio: &mut Studio,
+    url: String,
+    w: &mut Window,
+    cx: &mut Context<Studio>,
+) {
+    if studio.scope_busy || studio.source.connection().is_some() {
+        return;
+    }
+    studio.cancel_login(w, cx);
+    studio.set_login_address(url.clone(), w, cx);
+    if !url.is_empty() {
+        studio.load_login(w, cx);
+    } else {
+        studio.focus_address(w, cx);
+    }
+}
+
+pub(super) fn start_other_server(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    studio.confirm_leave(
+        move |s, w, cx| {
+            reset_to_login(s, w, cx);
+        },
+        w,
+        cx,
+    );
+}
+
+pub(super) fn reset_to_login(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    if let Some(conn) = studio.source.connection() {
+        conn.api.revoke();
+    }
+    studio.bind(Workspace::Disconnected, cx);
+    studio.login = None;
+    studio.commands = Rc::default();
+    studio.center_label = "软件中心".into();
+    rekey(studio, String::new(), w, cx);
+    studio.login = Some(LoginForm::new(w, cx));
+    studio.focus_address(w, cx);
+    w.set_window_title("TraaAuth");
+    cx.notify();
+}
+
+pub(super) fn unauthorized(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+    let Some(url) = studio.source.connection().map(|conn| conn.url.clone()) else {
+        return;
+    };
+    if studio.login.is_none() {
+        studio.login = Some(LoginForm::new(w, cx));
+    }
+    if let Some(form) = &mut studio.login {
+        form.url.clone_from(&url);
+        form.page = None;
+    }
+    studio.fetch_login(url, None, w, cx);
 }

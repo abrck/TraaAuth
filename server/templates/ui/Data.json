@@ -1,0 +1,99 @@
+{
+  "id": "data",
+  "label": "业务数据",
+  "group": "开发",
+  "icon": "hard-drive",
+  "description": "查看和维护软件保存的持久数据",
+  "blocks": [
+    {
+      "kind": "filter",
+      "name": "prefix",
+      "label": "数据键前缀",
+      "type": "text",
+      "placeholder": "留空显示全部数据"
+    },
+    {
+      "kind": "table",
+      "id": "data",
+      "data": {
+        "op": "data_list",
+        "input": { "prefix": "$filter.prefix", "after": "$cursor" }
+      },
+      "rows": "/rows",
+      "id_path": "/key",
+      "columns": [
+        { "label": "数据键", "path": "/key", "format": "code" },
+        { "label": "类型", "path": "/type" },
+        { "label": "预览", "path": "/preview", "format": "code" }
+      ],
+      "search": { "name": "q", "placeholder": "筛选本页数据", "mode": "local" },
+      "actions": [
+        {
+          "id": "create-data",
+          "label": "新建数据",
+          "tone": "primary",
+          "icon": "plus",
+          "form": {
+            "title": "新建数据",
+            "fields": [
+              { "name": "key", "label": "数据键", "required": true, "placeholder": "1–256 字节的文本" },
+              { "name": "source", "label": "数据 JSON", "type": "textarea", "default": "{}", "required": true, "wide": true }
+            ]
+          },
+          "request": {
+            "op": "data_create",
+            "input": { "key": "$form.key", "source": "$form.source" }
+          },
+          "success": "数据已创建"
+        }
+      ],
+      "row_actions": [
+        {
+          "id": "read-data",
+          "label": "查看",
+          "request": { "op": "data_read", "input": { "key": "$row.key" } },
+          "result": "sheet"
+        },
+        {
+          "id": "edit-data",
+          "label": "编辑",
+          "load": { "op": "data_read", "input": { "key": "$row.key" } },
+          "form": {
+            "title": "编辑数据",
+            "fields": [
+              { "name": "key", "label": "数据键", "readonly": true, "default": "$result.key" },
+              { "name": "source", "label": "数据 JSON", "type": "textarea", "wide": true, "default": "$result.source" }
+            ]
+          },
+          "confirm": "保存对数据「{key}」的修改？",
+          "request": {
+            "op": "data_save",
+            "input": { "key": "$result.key", "source": "$form.source", "expected": "$result.source" }
+          },
+          "success": "数据已保存"
+        },
+        {
+          "id": "delete-data",
+          "label": "删除",
+          "tone": "danger",
+          "load": { "op": "data_read", "input": { "key": "$row.key" } },
+          "confirm": "确认删除数据「{key}」？",
+          "request": {
+            "op": "data_delete",
+            "input": { "key": "$row.key", "expected": "$result.source" }
+          },
+          "success": "数据已删除"
+        }
+      ],
+      "row_detail": {
+        "title": "数据详情",
+        "fields": [
+          ["/key", "数据键", "code"],
+          ["/type", "类型"],
+          ["/preview", "预览", "code"]
+        ]
+      },
+      "empty": "暂无业务数据"
+    }
+  ]
+}

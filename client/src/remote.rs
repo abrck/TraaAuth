@@ -517,8 +517,8 @@ pub fn verify_live() -> (Remote, String, Value, Value) {
     let snapshot = desktop.snapshot(None).expect("读取主工作台");
     let main_files = snapshot.files.expect("主工作台资源");
     let main_catalog = main_files.catalog.expect("主工作台运行配置");
-    assert_eq!(main_catalog.home, "start");
-    assert_eq!(main_catalog.pages.len(), 5);
+    assert_eq!(main_catalog.home, "center");
+    assert_eq!(main_catalog.pages.len(), 7);
     assert!(
         snapshot
             .commands
@@ -526,7 +526,7 @@ pub fn verify_live() -> (Remote, String, Value, Value) {
             .expect("解析命令")
             .items
             .iter()
-            .any(|c| c.id == "save")
+            .any(|c| c.id == "refresh")
     );
     crate::workspace::verify_transfers(&desktop).expect("主工作台传输");
     let workspace = files
@@ -543,11 +543,31 @@ pub fn verify_live() -> (Remote, String, Value, Value) {
     );
     let (entries, catalog) = (workspace.entries, workspace.catalog.expect("软件运行配置"));
     assert!(entries.iter().any(|p| p == "backend/main.lua"));
-    let entry = "ui/App.json";
-    let text = files.read(entry).expect("读取界面入口");
-    assert_eq!(catalog.pages.len(), 10);
-    assert!(catalog.pages.iter().any(|page| page.path == entry));
+    let text = files.read("ui/App.json").expect("读取界面入口");
+    assert_eq!(catalog.pages.len(), 11);
+    assert!(
+        catalog
+            .pages
+            .iter()
+            .any(|page| page.path == "ui/Overview.json")
+    );
     assert!(text.contains("Overview.json"));
+    let actions = api
+        .call("actions", json!({"id": first, "revision": a["revision"]}))
+        .expect("读取管理动作");
+    for name in [
+        "dashboard",
+        "integration",
+        "import_text",
+        "import_text_preview",
+    ] {
+        assert!(
+            actions["manage"]
+                .as_array()
+                .is_some_and(|list| list.iter().any(|item| item == name)),
+            "缺少管理动作 {name}"
+        );
+    }
     println!("主工作台和软件窗口仅加载原生配置，显式编辑时按文件取得原文");
     let path = files.create("", "notes", true).expect("创建目录");
     let note = files.create(&path, "note.txt", false).expect("创建文本");
