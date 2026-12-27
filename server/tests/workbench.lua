@@ -36,7 +36,7 @@ assert(not first.page_error, tostring(first.page_error))
 local same = invoke({ op = "runtime_config", version = first.version })
 assert(same.workbench and same.version == first.version and not same.contents and not same.entries)
 local manifest = json.decode(read(entry))
-assert(manifest.home == "center" and #manifest.pages == 7)
+assert(manifest.home == "start" and #manifest.pages == 6)
 for _, key in ipairs(first.entries) do
     assert(key:match("^/workbench/"))
 end
@@ -113,8 +113,8 @@ local function put(path, text)
 end
 local function runtime_config()
     local main = first
-    assert(main.config.home == "center" and #main.config.navigation == 7)
-    assert(main.config.bindings.center[1].kind == "table" and #main.commands == 4)
+    assert(main.config.home == "start" and #main.config.navigation == 6)
+    assert(main.config.bindings.start[1].kind == "section" and #main.commands == 4)
     assert(not same.config)
     local editor = config("workbench", { index_only = true, version = first.version })
     assert(editor.stamps[entry] and not editor.config and not editor.commands)
@@ -249,20 +249,20 @@ save(command, updated, original)
 local first_text = read(entry)
 local new_text = first_text:gsub("Resources.json", "Resources.json")
 assert(new_text == first_text)
-local center = read("/workbench/ui/Center.json")
-local center_text = center:gsub("软件中心", "主工作台文件")
-save("/workbench/ui/Center.json", center, center_text)
+local start = read("/workbench/ui/Start.json")
+local start_text = start:gsub("快速开始", "主工作台文件")
+save("/workbench/ui/Start.json", start, start_text)
 assert(snapshot().version ~= first.version)
 assert(config("workbench").config.navigation[1].label == "主工作台文件")
-save("/workbench/ui/Center.json", center_text, "{", 422)
-save(entry, first_text, '{"home":"center","pages":["Missing.json"]}', 422)
+save("/workbench/ui/Start.json", start_text, "{", 422)
+save(entry, first_text, '{"home":"start","pages":["Missing.json"]}', 422)
 save(
     entry,
     first_text,
     (
         first_text:gsub(
-            '"Center.json"',
-            '{"id":"center","label":"中心","group":"工作台","blocks":[{"kind":"connection"}]}'
+            '"Start.json"',
+            '{"id":"start","label":"中心","group":"工作台","blocks":[{"kind":"connection"}]}'
         )
     ),
     422
@@ -278,7 +278,7 @@ save(
     ),
     422
 )
-save(entry, first_text, (first_text:gsub('"Center.json",', "")), 422)
+save(entry, first_text, (first_text:gsub('"Start.json",', "")), 422)
 assert(read(entry) == first_text)
 assert(not apps.handle({ op = "runtime_config" }))
 assert(not apps.handle({ op = "workspace" }, a.id))

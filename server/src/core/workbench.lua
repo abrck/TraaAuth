@@ -726,10 +726,11 @@ local function check_blocks(blocks, ids, state, depth)
         elseif kind == "preferences" then
             only_keys(
                 block,
-                { kind = true, title = true, light = true, dark = true },
+                { kind = true, title = true, system = true, light = true, dark = true },
                 "偏好设置"
             )
             check_text(block.title, "偏好设置标题", 120)
+            optional_text(block.system, "跟随系统主题名称", 60)
             check_text(block.light, "浅色主题名称", 60)
             check_text(block.dark, "深色主题名称", 60)
         elseif kind == "server_note" then

@@ -315,9 +315,14 @@ fn render_block(
         "explorer" => explorer::explorer_view(s, entity, cx),
         "preferences" => {
             let title = block["title"].as_str().unwrap_or_default().to_owned();
+            let system = block["system"].as_str().unwrap_or("跟随系统").to_owned();
             let light = block["light"].as_str().unwrap_or_default().to_owned();
             let dark = block["dark"].as_str().unwrap_or_default().to_owned();
-            let current = cx.theme().is_dark();
+            let selected = match s.desk.borrow().history.dark {
+                None => 0,
+                Some(false) => 1,
+                Some(true) => 2,
+            };
             let entity2 = entity.clone();
             GroupBox::new()
                 .id("preferences")
@@ -326,23 +331,24 @@ fn render_block(
                     TabBar::new("theme")
                         .small()
                         .segmented()
+                        .child(Tab::new().prefix(IconName::Palette).label(system))
                         .child(Tab::new().prefix(IconName::Sun).label(light))
                         .child(Tab::new().prefix(IconName::Moon).label(dark))
-                        .selected_index(usize::from(current))
+                        .selected_index(selected)
                         .on_click(move |index: &usize, w, cx| {
-                            let dark = *index == 1;
-                            Theme::change(
-                                if dark {
-                                    ThemeMode::Dark
-                                } else {
-                                    ThemeMode::Light
-                                },
-                                Some(w),
-                                cx,
-                            );
+                            let choice = match *index {
+                                1 => Some(false),
+                                2 => Some(true),
+                                _ => None,
+                            };
+                            match choice {
+                                None => Theme::sync_system_appearance(Some(w), cx),
+                                Some(true) => Theme::change(ThemeMode::Dark, Some(w), cx),
+                                Some(false) => Theme::change(ThemeMode::Light, Some(w), cx),
+                            }
                             let entity = entity2.clone();
                             entity.update(cx, |s, cx| {
-                                s.desk.borrow_mut().history.dark = Some(dark);
+                                s.desk.borrow_mut().history.dark = choice;
                                 crate::persist(&s.desk, cx);
                             });
                         }),

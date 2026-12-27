@@ -299,28 +299,7 @@ impl Studio {
         let connected = studio.source.connection().is_some();
         let error = studio.message.clone();
         let mut content = EmptyContent::new().items_stretch().text_left();
-        let servers = studio.desk.borrow().history.servers.clone();
-        let notes = studio.desk.borrow().history.clone();
-        if !connected && !servers.is_empty() {
-            let mut list = h_flex().flex_wrap().gap_2();
-            for url in servers {
-                let label = notes.server_label(&url);
-                let weak = entity.downgrade();
-                list = list.child(
-                    Button::new(SharedString::from(format!("saved-server-{url}")))
-                        .small()
-                        .label(label)
-                        .disabled(busy)
-                        .on_click(move |_, w, cx| {
-                            if let Some(view) = weak.upgrade() {
-                                let url = url.clone();
-                                view.update(cx, |s, cx| choose_server(s, url, w, cx));
-                            }
-                        }),
-                );
-            }
-            content = content.child(list);
-        }
+        let servers_empty = studio.desk.borrow().history.servers.is_empty();
         let form = studio.login.as_ref();
         let page = form.and_then(|form| form.page.as_ref());
         let context = LoginContext {
@@ -331,6 +310,12 @@ impl Studio {
             error,
             connected,
         };
+        if !connected && servers_empty {
+            content = content.child(
+                Label::new("还没有服务器，填写管理地址和管理令牌添加一个。")
+                    .text_color(cx.theme().muted_foreground),
+            );
+        }
         if let Some(page) = page {
             content = content.child(render_login_blocks(&page.blocks, &entity, &context, cx));
         } else if form.is_some() {
@@ -528,7 +513,7 @@ pub(super) fn reset_to_login(studio: &mut Studio, w: &mut Window, cx: &mut Conte
     studio.bind(Workspace::Disconnected, cx);
     studio.login = None;
     studio.commands = Rc::default();
-    studio.center_label = "软件中心".into();
+    studio.center_label = "快速开始".into();
     rekey(studio, String::new(), w, cx);
     studio.login = Some(LoginForm::new(w, cx));
     studio.focus_address(w, cx);

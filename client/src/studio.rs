@@ -2,6 +2,7 @@ use super::*;
 mod blocks;
 mod explorer;
 mod forms;
+mod launcher;
 mod login;
 #[cfg(test)]
 mod probe;
@@ -103,7 +104,7 @@ impl Studio {
             login_task: None,
             commands: Rc::default(),
             catalog: Arc::default(),
-            center_label: "软件中心".into(),
+            center_label: "快速开始".into(),
             apps: vec![],
             page: String::new(),
             filters: HashMap::new(),
@@ -150,6 +151,13 @@ impl Studio {
             });
             false
         });
+        let appearance_desk = desk;
+        w.observe_window_appearance(move |window, cx| {
+            if appearance_desk.borrow().history.dark.is_none() {
+                gpui_kit::component::Theme::sync_system_appearance(Some(window), cx);
+            }
+        })
+        .detach();
         studio.login = Some(login::LoginForm::new(w, cx));
         if let Some(address) = address.filter(|value| !value.trim().is_empty()) {
             studio.set_login_address(address, w, cx);

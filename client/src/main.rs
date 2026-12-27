@@ -98,7 +98,9 @@ fn persist(desk: &Shared, cx: &mut App) {
 fn settings(cx: &App) -> WindowOptions {
     let window_bounds = cx.primary_display().map(|screen| {
         let available = screen.visible_bounds();
-        let initial = size(available.size.width * 0.86, available.size.height * 0.91);
+        let width = (available.size.width.as_f32() * 0.72).clamp(900.0, 1180.0);
+        let height = (available.size.height.as_f32() * 0.78).clamp(560.0, 760.0);
+        let initial = size(px(width), px(height));
         WindowBounds::Windowed(Bounds::centered_at(available.center(), initial))
     });
     WindowOptions {
@@ -159,17 +161,20 @@ fn boot(cx: &mut App) -> Shared {
         Err(e) if e.kind() != std::io::ErrorKind::NotFound => eprintln!("读取偏好失败，{e}"),
         _ => {}
     }
-    if let Some(dark) = desk.borrow().history.dark {
+    {
         use gpui_kit::component::{Theme, ThemeMode};
-        Theme::change(
-            if dark {
-                ThemeMode::Dark
-            } else {
-                ThemeMode::Light
-            },
-            None,
-            cx,
-        );
+        match desk.borrow().history.dark {
+            Some(dark) => Theme::change(
+                if dark {
+                    ThemeMode::Dark
+                } else {
+                    ThemeMode::Light
+                },
+                None,
+                cx,
+            ),
+            None => Theme::sync_system_appearance(None, cx),
+        }
     }
     track_windows(&desk, cx);
     desk

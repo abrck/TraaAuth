@@ -269,15 +269,24 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
                 .map(|page| page.label.clone())
                 .unwrap_or_default();
             left = left.child(Label::new(label));
+        } else if studio.page != studio.catalog.home {
+            let label = studio
+                .catalog
+                .page(&studio.page)
+                .map(|page| page.label.clone())
+                .unwrap_or_default();
+            if !label.is_empty() {
+                left = left.child(IconName::ChevronRight).child(Label::new(label));
+            }
         }
     }
     let mut right = h_flex().h_full().gap_1().items_center();
     if studio.inflight > 0 || studio.scope_busy {
         right = right.child(Spinner::new().small());
     }
-    right = right.child(more_menu(cx));
     let title = TitleBar::new()
         .border_b_0()
+        .bg(cx.theme().background)
         .on_close_window(cx.listener(|s, _, w, cx| {
             if !s.documents.has_drafts(cx) {
                 w.remove_window();
@@ -291,11 +300,23 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
                 .child(left)
                 .child(right),
         );
-    let root = v_flex().size_full().child(title).id("studio");
+    let root = v_flex()
+        .size_full()
+        .bg(cx.theme().background)
+        .text_color(cx.theme().foreground)
+        .child(title)
+        .id("studio");
     if locked {
         return root
             .on_key_down(cx.listener(key_down))
-            .child(Studio::surface(studio, cx))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_stretch()
+                    .child(launcher::quick_panel(studio, cx))
+                    .child(Studio::surface(studio, cx)),
+            )
             .into_any_element();
     }
     let mut body = v_flex().flex_1().min_h_0().gap_0();
@@ -308,6 +329,29 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
                 .child(Label::new("正在加载…").text_color(cx.theme().muted_foreground)),
         );
     }
+    let entity = cx.entity();
+    let content = page_content(studio, &entity, cx);
+    let inner = if matches!(studio.source, Workspace::Workbench(_)) {
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .items_stretch()
+            .child(launcher::quick_panel(studio, cx))
+            .child(content)
+    } else {
+        h_flex()
+            .flex_1()
+            .min_h_0()
+            .items_stretch()
+            .child(sidebar(studio, cx))
+            .child(content)
+    };
+    root.on_key_down(cx.listener(key_down))
+        .child(body.child(inner))
+        .into_any_element()
+}
+
+fn page_content(studio: &Studio, entity: &Entity<Studio>, cx: &mut Context<Studio>) -> AnyElement {
     let mut content = v_flex()
         .id("page-scroll")
         .flex_1()
@@ -317,6 +361,30 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
         .px_6()
         .py_4()
         .gap_4();
+    let workbench = matches!(studio.source, Workspace::Workbench(_));
+    if workbench
+        && studio.page != studio.catalog.home
+        && studio.catalog.page(&studio.page).is_some()
+    {
+        let home = studio.catalog.home.clone();
+        let label = studio
+            .catalog
+            .page(&home)
+            .map(|page| page.label.clone())
+            .unwrap_or_else(|| "快速开始".into());
+        content = content.child(
+            h_flex().child(
+                Button::new("back-home")
+                    .ghost()
+                    .small()
+                    .icon(IconName::ChevronLeft)
+                    .label(label)
+                    .on_click(
+                        cx.listener(move |s, _, w, cx| s.navigate(home.clone(), None, w, cx)),
+                    ),
+            ),
+        );
+    }
     let active = studio.catalog.page(&studio.page).map(|page| {
         (
             page.id.clone(),
@@ -326,7 +394,6 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
             page.blocks.clone(),
         )
     });
-    let entity = cx.entity();
     if let Some((id, label, description, icon, blocks)) = active {
         if let Some(icon) = icon.as_deref().and_then(icon_for) {
             content = content.child(
@@ -351,9 +418,9 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
         }
         let explorer_page = blocks.iter().any(|block| block["kind"] == "explorer");
         if explorer_page {
-            content = content.child(explorer::explorer_view(studio, &entity, cx));
+            content = content.child(explorer::explorer_view(studio, entity, cx));
         } else {
-            content = content.child(blocks::render_blocks(studio, &id, &blocks, "", &entity, cx));
+            content = content.child(blocks::render_blocks(studio, &id, &blocks, "", entity, cx));
         }
     } else {
         content = content
@@ -372,17 +439,7 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
                     .on_click(cx.listener(|s, _, w, cx| s.reload_scope(w, cx))),
             );
     }
-    body = body.child(
-        h_flex()
-            .flex_1()
-            .min_h_0()
-            .items_stretch()
-            .child(sidebar(studio, cx))
-            .child(content),
-    );
-    root.on_key_down(cx.listener(key_down))
-        .child(body)
-        .into_any_element()
+    content.into_any_element()
 }
 
 trait IfEmpty {
@@ -413,39 +470,6 @@ fn key_down(studio: &mut Studio, event: &KeyDownEvent, w: &mut Window, cx: &mut 
         cx.stop_propagation();
         studio.command(&id, w, cx);
     }
-}
-
-fn more_menu(cx: &mut Context<Studio>) -> AnyElement {
-    let weak = cx.weak_entity();
-    Button::new("more-menu")
-        .ghost()
-        .small()
-        .icon(IconName::Ellipsis)
-        .accessibility_label("更多操作")
-        .tooltip("更多操作")
-        .dropdown_menu(move |mut menu, _, cx| {
-            let Some(view) = weak.upgrade() else {
-                return menu;
-            };
-            let table = view.read_with(cx, |studio, _| studio.commands.clone());
-            for (_group, items) in &table.menus {
-                for &index in items {
-                    let command = &table.items[index];
-                    let id = command.id.clone();
-                    let weak = weak.clone();
-                    menu = menu.item(PopupMenuItem::new(command.title.clone()).on_click(
-                        move |_, w, cx| {
-                            if let Some(view) = weak.upgrade() {
-                                let id = id.clone();
-                                view.update(cx, |s, cx| s.command(&id, w, cx));
-                            }
-                        },
-                    ));
-                }
-            }
-            menu
-        })
-        .into_any_element()
 }
 
 fn sidebar(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {

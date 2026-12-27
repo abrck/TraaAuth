@@ -17,7 +17,7 @@
 | 终端 | [C11 SDK](../sdk/c/README.md)、[Lua SDK](LUA-SDK.md) | 更新接入程序，测试登录到退出 |
 | 安装与发布 | [安装器](../server/install.sh)、[启动脚本](../server/start.sh)、[运维工具](../server/deploy/)、[服务端打包](../scripts/package_server.sh)、[桌面打包](../scripts/package_desktop.py) | 从干净目录检查实际分发包 |
 
-原生端的入口按职责划分。`studio.rs` 持有当前服务器、页面、数据槽和操作上下文；`studio/login.rs` 处理登录页与重新验证，`studio/session.rs` 处理快照、软件切换、维护和命令；`catalog.rs` 校验页面规范并整理导航；`studio/blocks.rs` 与 `studio/table.rs` 渲染通用组件、列表、筛选和导出；`studio/forms.rs` 解析绑定、准备请求并执行表单、确认、批量与结果；`studio/explorer.rs` 管理资源工作区、草稿和传输；`studio/render.rs` 渲染标题栏、面包屑、侧栏和格式化。
+原生端的入口按职责划分。`studio.rs` 持有当前服务器、页面、数据槽和操作上下文；`studio/login.rs` 处理登录页与重新验证，`studio/session.rs` 处理快照、软件切换、维护和命令；`catalog.rs` 校验页面规范并整理导航；`studio/blocks.rs` 与 `studio/table.rs` 渲染通用组件、列表、筛选和导出；`studio/forms.rs` 解析绑定、准备请求并执行表单、确认、批量与结果；`studio/explorer.rs` 管理资源工作区、草稿和传输；`studio/render.rs` 渲染标题栏、面包屑、侧栏和格式化，`studio/launcher.rs` 渲染快速开始的左侧软件与服务器跳转列表。
 
 授权判断写在软件业务 Lua 中，通过 `backend/main.lua` 注册。添加文件后要由对应入口引用。接口、事务和生效范围见[软件项目与接口](../server/API.md)。
 
@@ -44,7 +44,7 @@ cargo run --release --locked
 
 | 改动 | 套件或入口 | 关键结果 |
 | --- | --- | --- |
-| 原生界面、菜单、快捷键 | 桌面测试和构建，再运行无参数 `live.sh` | 首次启动与登录、软件中心、软件全部页面渲染、发卡与批量、导入预览、表单与内联设置、资源草稿、401 原地重新验证、切换服务器与断开。保存命令后同一操作只触发一次 |
+| 原生界面、菜单、快捷键 | 桌面测试和构建，再运行无参数 `live.sh` | 首次启动与登录、快速开始、软件全部页面渲染、发卡与批量、导入预览、表单与内联设置、资源草稿、401 原地重新验证、切换服务器与断开。保存命令后同一操作只触发一次 |
 | 软件项目、资源、诊断 | `workbench projects maintenance diagnostics` | 修改只影响目标项目，试加载失败保留可用实例 |
 | 业务 Lua 沙箱 | `sandbox` | 指令和内存超限被拒绝，正常分配不受影响 |
 | 数据、授权策略、管理操作 | `data activity manage management` | 原文冲突、分页、有效期、设备和并发上限 |

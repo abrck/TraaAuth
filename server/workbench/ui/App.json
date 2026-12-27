@@ -1,8 +1,7 @@
 {
-  "home": "center",
+  "home": "start",
   "pages": [
-    "Center.json",
-    "Server.json",
+    "Start.json",
     "Logs.json",
     "Schema.json",
     "Resources.json",
