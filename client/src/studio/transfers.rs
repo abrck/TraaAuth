@@ -231,23 +231,14 @@ impl Studio {
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| e.to_string()));
-            if let Some(view) = weak.upgrade()
-                && let Err(e) = cx.update(|w, cx| {
-                    view.update(cx, |s, cx| match picked {
-                        Ok(Some(paths)) if s.source == origin => {
-                            s.start_import(parent, paths, w, cx)
-                        }
-                        Ok(Some(_)) => {}
-                        Ok(None) => {}
-                        Err(e) => {
-                            s.message = e;
-                            cx.notify()
-                        }
-                    })
-                })
-            {
-                eprintln!("导入窗口已关闭，{e}");
-            }
+            Studio::settle(weak, cx, &origin, |s, w, cx| match picked {
+                Ok(Some(paths)) => s.start_import(parent, paths, w, cx),
+                Ok(None) => {}
+                Err(e) => {
+                    s.message = e;
+                    cx.notify()
+                }
+            });
         })
         .detach();
     }
@@ -302,17 +293,9 @@ impl Studio {
                         }
                         accepted.push(item);
                     }
-                    if let Some(view) = weak.upgrade()
-                        && let Err(e) = cx.update(|w, cx| {
-                            view.update(cx, |s, cx| {
-                                if s.source == origin {
-                                    s.import_files(accepted, skipped, w, cx)
-                                }
-                            })
-                        })
-                    {
-                        eprintln!("导入窗口已关闭，{e}");
-                    }
+                    Studio::settle(weak, cx, &origin, |s, w, cx| {
+                        s.import_files(accepted, skipped, w, cx)
+                    });
                 })
                 .detach()
             },
@@ -390,32 +373,26 @@ impl Studio {
         };
         let picker = cx.prompt_for_new_path(&dir, path.rsplit('/').next());
         let source = self.source.clone();
+        let origin = source.clone();
         cx.spawn_in(w, async move |weak, cx| {
             let choice = picker
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| e.to_string()));
-            if let Some(view) = weak.upgrade()
-                && let Err(e) = cx.update(|w, cx| {
-                    view.update(cx, |s, cx| match choice {
-                        Ok(Some(_)) if s.source != source => {}
-                        Ok(Some(dest)) => s.run_named(
-                            "正在导出文件",
-                            w,
-                            cx,
-                            move || source.export_file(&path, &dest),
-                            |s, (), _, _| s.message = "已导出保存的文件".into(),
-                        ),
-                        Ok(None) => {}
-                        Err(e) => {
-                            s.message = e;
-                            cx.notify()
-                        }
-                    })
-                })
-            {
-                eprintln!("导出窗口已关闭，{e}");
-            }
+            Studio::settle(weak, cx, &origin, |s, w, cx| match choice {
+                Ok(Some(dest)) => s.run_named(
+                    "正在导出文件",
+                    w,
+                    cx,
+                    move || source.export_file(&path, &dest),
+                    |s, (), _, _| s.message = "已导出保存的文件".into(),
+                ),
+                Ok(None) => {}
+                Err(e) => {
+                    s.message = e;
+                    cx.notify()
+                }
+            });
         })
         .detach();
     }

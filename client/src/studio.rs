@@ -259,6 +259,25 @@ impl Studio {
     pub(super) fn busy(&self) -> bool {
         self.busy.is_some()
     }
+    /// 后台结果只提交给仍存活且仍绑定同一工作区的窗口；切换服务器或关闭窗口后丢弃。
+    pub(super) fn settle(
+        weak: WeakEntity<Self>,
+        cx: &mut AsyncWindowContext,
+        origin: &Workspace,
+        done: impl FnOnce(&mut Self, &mut Window, &mut Context<Self>),
+    ) {
+        if let Some(view) = weak.upgrade()
+            && let Err(e) = cx.update(|w, cx| {
+                view.update(cx, |s, cx| {
+                    if s.source == *origin {
+                        done(s, w, cx);
+                    }
+                });
+            })
+        {
+            eprintln!("窗口已关闭，{e}");
+        }
+    }
     pub(super) fn run_named<T: Send + 'static>(
         &mut self,
         label: &'static str,
@@ -280,27 +299,18 @@ impl Studio {
         let signing_in = self.needs_login();
         let completion = cx.spawn_in(w, async move |this, cx| {
             let response = task.await;
-            if let Some(view) = this.upgrade()
-                && let Err(e) = cx.update(|w, cx| {
-                    view.update(cx, |s, cx| {
-                        if s.source != origin {
-                            return;
-                        }
-                        s.busy = None;
-                        s.login_task = None;
-                        match response {
-                            Ok(value) => done(s, value, w, cx),
-                            Err(error) => {
-                                s.message = error;
-                                s.connection_error(w, cx);
-                            }
-                        }
-                        cx.notify();
-                    })
-                })
-            {
-                eprintln!("窗口已关闭，{e}");
-            }
+            Self::settle(this, cx, &origin, |s, w, cx| {
+                s.busy = None;
+                s.login_task = None;
+                match response {
+                    Ok(value) => done(s, value, w, cx),
+                    Err(error) => {
+                        s.message = error;
+                        s.connection_error(w, cx);
+                    }
+                }
+                cx.notify();
+            });
         });
         if signing_in {
             self.login_task = Some(completion)

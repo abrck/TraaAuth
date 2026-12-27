@@ -9,18 +9,41 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
     time::Duration,
 };
-use tokio::{
-    io::{AsyncRead, AsyncWrite},
-    net::TcpStream,
-    runtime::Builder,
-    time::timeout,
-};
+use tokio::{net::TcpStream, runtime::Builder, time::timeout};
 use tokio_rustls::TlsConnector;
+
+// 同一登录会话共用一个 HTTP/1.1 连接。连接任务挂在共享运行时上，随 Remote 克隆共享。
+struct Pool {
+    conn: Mutex<Option<http1::SendRequest<Full<Bytes>>>>,
+}
+
+impl Pool {
+    fn take(&self) -> Option<http1::SendRequest<Full<Bytes>>> {
+        let mut slot = self.conn.lock().ok()?;
+        let conn = slot.take()?;
+        if conn.is_closed() {
+            return None;
+        }
+        Some(conn)
+    }
+
+    fn put(&self, conn: http1::SendRequest<Full<Bytes>>) {
+        if conn.is_closed() {
+            return;
+        }
+        if let Ok(mut slot) = self.conn.lock()
+            && slot.is_none()
+        {
+            *slot = Some(conn);
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Remote {
     endpoint: Uri,
     auth: Arc<Mutex<Option<HeaderValue>>>,
+    pool: Arc<Pool>,
 }
 
 impl PartialEq for Remote {
@@ -29,6 +52,22 @@ impl PartialEq for Remote {
     }
 }
 impl Eq for Remote {}
+
+// 全进程共用一个网络运行时；每次管理请求不再新建线程池和 IO 驱动。
+fn runtime() -> Result<&'static tokio::runtime::Runtime, String> {
+    static RUNTIME: OnceLock<Result<tokio::runtime::Runtime, String>> = OnceLock::new();
+    RUNTIME
+        .get_or_init(|| {
+            Builder::new_multi_thread()
+                .worker_threads(1)
+                .enable_all()
+                .thread_name("traaauth-net")
+                .build()
+                .map_err(|e| e.to_string())
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
 
 fn tls_config() -> Result<Arc<ClientConfig>, String> {
     static CONFIG: OnceLock<Result<Arc<ClientConfig>, String>> = OnceLock::new();
@@ -137,6 +176,9 @@ impl Remote {
         Ok(Self {
             endpoint,
             auth: Arc::new(Mutex::new(Some(auth))),
+            pool: Arc::new(Pool {
+                conn: Mutex::new(None),
+            }),
         })
     }
 
@@ -244,16 +286,12 @@ impl Remote {
         action: &str,
         auth: Option<(&Self, &HeaderValue)>,
     ) -> Result<Value, String> {
-        let rt = Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|e| e.to_string())?;
         let action = match action {
             "list" => "读取软件列表",
             "runtime_config" => "加载工作台",
             _ => action,
         };
-        rt.block_on(async {
+        runtime()?.block_on(async {
             timeout(Duration::from_secs(20), Self::transmit(endpoint, req, auth))
                 .await
                 .map_err(|_| format!("{action} 请求超时，请刷新确认操作结果"))?
@@ -266,6 +304,24 @@ impl Remote {
         req: Request<Full<Bytes>>,
         auth: Option<(&Self, &HeaderValue)>,
     ) -> Result<Value, String> {
+        let pool = auth.map(|(remote, _)| &*remote.pool);
+        // 先取空闲的同源连接；连接被服务器关闭或正被其他窗口使用时另开一条。
+        let mut sender = match pool.and_then(Pool::take) {
+            Some(mut sender) => match sender.ready().await {
+                // 空闲连接已被服务器关闭时还没发出请求，直接换新连接，不构成重放。
+                Ok(()) => sender,
+                Err(_) => Self::connect(endpoint).await?,
+            },
+            None => Self::connect(endpoint).await?,
+        };
+        let (result, keep) = exchange(&mut sender, req, auth).await;
+        if keep && let Some(pool) = pool {
+            pool.put(sender);
+        }
+        result
+    }
+
+    async fn connect(endpoint: &Uri) -> Result<http1::SendRequest<Full<Bytes>>, String> {
         let secure = endpoint.scheme_str() == Some("https");
         let host = endpoint
             .host()
@@ -294,24 +350,49 @@ impl Remote {
                 .connect(name, stream)
                 .await
                 .map_err(|e| format!("HTTPS 握手失败，请检查管理域名和证书。{e}"))?;
-            exchange(stream, req, auth).await
+            let (sender, conn) = http1::handshake(TokioIo::new(stream))
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::spawn(async move {
+                drop(conn.await);
+            });
+            Ok(sender)
         } else {
-            exchange(stream, req, auth).await
+            let (sender, conn) = http1::handshake(TokioIo::new(stream))
+                .await
+                .map_err(|e| e.to_string())?;
+            tokio::spawn(async move {
+                drop(conn.await);
+            });
+            Ok(sender)
         }
     }
 }
 
-async fn exchange<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
-    stream: T,
+// 返回结果和连接是否可复用；未读完响应体或连接被要求关闭时不能放回连接池。
+async fn exchange(
+    sender: &mut http1::SendRequest<Full<Bytes>>,
     req: Request<Full<Bytes>>,
     auth: Option<(&Remote, &HeaderValue)>,
-) -> Result<Value, String> {
-    let (mut sender, conn) = http1::handshake(TokioIo::new(stream))
-        .await
-        .map_err(|e| e.to_string())?;
-    tokio::spawn(conn);
-    let response = sender.send_request(req).await.map_err(|e| e.to_string())?;
+) -> (Result<Value, String>, bool) {
+    if let Err(e) = sender.ready().await {
+        return (Err(e.to_string()), false);
+    }
+    let response = match sender.send_request(req).await {
+        Ok(response) => response,
+        Err(e) => return (Err(e.to_string()), false),
+    };
     let status = response.status();
+    let reusable = response.version() == http::Version::HTTP_11
+        && !response
+            .headers()
+            .get(header::CONNECTION)
+            .and_then(|value| value.to_str().ok())
+            .is_some_and(|value| {
+                value
+                    .split(',')
+                    .any(|token| token.trim().eq_ignore_ascii_case("close"))
+            });
     if status == http::StatusCode::UNAUTHORIZED
         && let Some((remote, sent)) = auth
     {
@@ -321,32 +402,39 @@ async fn exchange<T: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         {
             current.take();
         }
-        return Err("管理令牌被拒绝（HTTP 401）".into());
+        return (Err("管理令牌被拒绝（HTTP 401）".into()), false);
     }
     if auth.is_none() && !status.is_success() {
-        return Err(format!(
-            "HTTP {status}，无法加载登录界面，请检查服务端部署和管理地址"
-        ));
+        return (
+            Err(format!(
+                "HTTP {status}，无法加载登录界面，请检查服务端部署和管理地址"
+            )),
+            false,
+        );
     }
     let limit = if auth.is_some() {
         32 * 1024 * 1024
     } else {
         32 * 1024
     };
-    let body = Limited::new(response.into_body(), limit)
-        .collect()
-        .await
-        .map_err(|e| format!("无法读取管理响应，{e}"))?
-        .to_bytes();
-    let doc: Value =
-        serde_json::from_slice(&body).map_err(|_| format!("HTTP {status}，管理响应不是 JSON"))?;
+    let body = match Limited::new(response.into_body(), limit).collect().await {
+        Ok(body) => body.to_bytes(),
+        Err(e) => return (Err(format!("无法读取管理响应，{e}")), false),
+    };
+    let doc: Value = match serde_json::from_slice(&body) {
+        Ok(doc) => doc,
+        Err(_) => return (Err(format!("HTTP {status}，管理响应不是 JSON")), reusable),
+    };
     if !status.is_success() {
-        return Err(format!(
-            "HTTP {status}，{}",
-            doc["error"].as_str().unwrap_or("服务器拒绝了操作")
-        ));
+        return (
+            Err(format!(
+                "HTTP {status}，{}",
+                doc["error"].as_str().unwrap_or("服务器拒绝了操作")
+            )),
+            reusable,
+        );
     }
-    decode(doc)
+    (decode(doc), reusable)
 }
 
 pub(crate) fn check_summary(app: &Value, id: &Value) -> Result<(), String> {
@@ -570,5 +658,105 @@ mod tests {
             decode(json!({"protocol":"traaauth/2","data":false})),
             Ok(Value::Bool(false))
         );
+    }
+
+    fn reply(body: &str, keep_alive: bool) -> String {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: {}\r\nContent-Length: {}\r\n\r\n{body}",
+            if keep_alive { "keep-alive" } else { "close" },
+            body.len()
+        )
+    }
+
+    // 最小 HTTP/1.1 服务器：按请求数统计接受的连接，用于验证连接复用和断开重连。
+    fn serve(
+        response: String,
+        keep_alive: bool,
+        accepted: Arc<std::sync::atomic::AtomicUsize>,
+    ) -> u16 {
+        use std::{
+            io::{Read, Write},
+            sync::atomic::Ordering,
+        };
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("监听测试端口");
+        let port = listener.local_addr().expect("测试端口").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                accepted.fetch_add(1, Ordering::SeqCst);
+                let response = response.clone();
+                std::thread::spawn(move || {
+                    let mut pending = Vec::new();
+                    let mut buffer = [0u8; 2048];
+                    loop {
+                        let header_end = loop {
+                            if let Some(pos) = pending.windows(4).position(|w| w == b"\r\n\r\n") {
+                                break pos + 4;
+                            }
+                            let Ok(n) = stream.read(&mut buffer) else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            pending.extend_from_slice(&buffer[..n]);
+                        };
+                        let headers =
+                            String::from_utf8_lossy(&pending[..header_end]).to_ascii_lowercase();
+                        let length: usize = headers
+                            .lines()
+                            .find_map(|line| line.strip_prefix("content-length:"))
+                            .and_then(|value| value.trim().parse().ok())
+                            .unwrap_or(0);
+                        while pending.len() < header_end + length {
+                            let Ok(n) = stream.read(&mut buffer) else {
+                                return;
+                            };
+                            if n == 0 {
+                                return;
+                            }
+                            pending.extend_from_slice(&buffer[..n]);
+                        }
+                        pending.drain(..header_end + length);
+                        if stream.write_all(response.as_bytes()).is_err() || !keep_alive {
+                            return;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn management_reuses_the_pooled_connection() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let body = r#"{"protocol":"traaauth/2","data":{"apps":[]}}"#;
+        let port = serve(reply(body, true), true, accepted.clone());
+        let remote = Remote::new(&format!("127.0.0.1:{port}"), "test-token").expect("构建管理连接");
+        for _ in 0..3 {
+            assert_eq!(
+                remote.list_apps(None).expect("读取软件列表"),
+                Vec::<Value>::new()
+            );
+        }
+        assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn management_reconnects_when_server_closes_connection() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let body = r#"{"protocol":"traaauth/2","data":{"apps":[]}}"#;
+        let port = serve(reply(body, false), false, accepted.clone());
+        let remote = Remote::new(&format!("127.0.0.1:{port}"), "test-token").expect("构建管理连接");
+        for _ in 0..2 {
+            assert_eq!(
+                remote.list_apps(None).expect("读取软件列表"),
+                Vec::<Value>::new()
+            );
+        }
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
     }
 }

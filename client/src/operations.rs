@@ -106,27 +106,20 @@ impl Studio {
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|r| r.map_err(|e| e.to_string()));
-            if let Some(view) = weak.upgrade()
-                && let Err(e) = cx.update(|w, cx| {
-                    view.update(cx, |s, cx| match choice {
-                        _ if s.source != origin => {}
-                        Ok(Some(path)) => s.run_named(
-                            "正在导出 CSV",
-                            w,
-                            cx,
-                            move || write_csv(&path, header, &rows),
-                            move |s, n, _, _| s.message = format!("已导出 {n} {unit}"),
-                        ),
-                        Ok(None) => {}
-                        Err(e) => {
-                            s.message = e;
-                            cx.notify()
-                        }
-                    })
-                })
-            {
-                eprintln!("导出窗口已关闭，{e}")
-            }
+            Studio::settle(weak, cx, &origin, |s, w, cx| match choice {
+                Ok(Some(path)) => s.run_named(
+                    "正在导出 CSV",
+                    w,
+                    cx,
+                    move || write_csv(&path, header, &rows),
+                    move |s, n, _, _| s.message = format!("已导出 {n} {unit}"),
+                ),
+                Ok(None) => {}
+                Err(e) => {
+                    s.message = e;
+                    cx.notify()
+                }
+            });
         })
         .detach();
     }

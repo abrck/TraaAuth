@@ -46,6 +46,7 @@ cargo run --release --locked
 | --- | --- | --- |
 | 原生界面、菜单、快捷键 | 桌面测试和构建，再运行无参数 `live.sh` | 独立窗口、分栏草稿、刷新、关闭释放。保存命令后同一操作只触发一次 |
 | 软件项目、资源、诊断 | `workbench projects maintenance diagnostics` | 修改只影响目标项目，试加载失败保留可用实例 |
+| 业务 Lua 沙箱 | `sandbox` | 指令和内存超限被拒绝，正常分配不受影响 |
 | 数据、授权策略、管理操作 | `data activity manage management` | 原文冲突、分页、有效期、设备和并发上限 |
 | 公开协议、Lua SDK | `hpke encrypted online duplex sdk-call sdk-timing` | 登录、自动确认、错误、回调、断线与重登 |
 | C11、协议互通 | [构建示例、CTest 和 sdk-c](../sdk/c/README.md#开发验证) | 生命周期、跨文件注册、线程并发和回调替换 |

@@ -1,5 +1,82 @@
 local utf8 = require("utf8")
 
+-- 单次受限调用最多新增 16 MiB Lua 堆。指令计数拦不住单条指令内的大分配
+-- （string.rep、table.concat 和字符串倍增），所以同时做预留估算和逐指令检查。
+local memory_limit = 16 * 1024 -- KiB
+local ceiling
+
+local function abort(message)
+    -- 先撤掉当前钩子再抛错，否则展开错误时钩子会再次触发，LuaJIT 会当作不可恢复错误。
+    debug.sethook()
+    error(message, 0)
+end
+
+local function reserve(bytes)
+    if ceiling and collectgarbage("count") + bytes / 1024 > ceiling then
+        abort("main.lua 超出内存上限")
+    end
+end
+
+local function text_size(value)
+    local kind = type(value)
+    if kind == "string" then
+        return #value
+    end
+    if kind == "number" then
+        return 24
+    end
+end
+
+local stdlib = { string = string, table = table }
+local raw_rep, raw_concat = stdlib.string.rep, stdlib.table.concat
+
+-- 这两个函数在单条指令里分配整段结果，先按输出长度预留。直接替换标准库函数，
+-- 字符串方法（"x":rep）也会经过检查；受限调用之外 ceiling 为空，行为不变。
+stdlib.string.rep = function(value, count, sep)
+    local unit = text_size(value)
+    if unit and type(count) == "number" and count > 0 then
+        local total = unit * count
+        if sep ~= nil then
+            local part = text_size(sep)
+            if not part then
+                return raw_rep(value, count, sep)
+            end
+            total = total + part * (count - 1)
+        end
+        reserve(total)
+    end
+    return raw_rep(value, count, sep)
+end
+
+stdlib.table.concat = function(list, sep, first, last)
+    if type(list) == "table" then
+        local count = #list
+        local from = first == nil and 1 or first
+        local to = last == nil and count or last
+        if type(from) == "number" and type(to) == "number" and from % 1 == 0 and to % 1 == 0 then
+            local gap = 0
+            local valid = sep == nil
+            if not valid then
+                gap = text_size(sep)
+                valid = gap ~= nil
+            end
+            local total = 0
+            for index = from, to do
+                local part = text_size(rawget(list, index))
+                if not part then
+                    valid = false
+                    break
+                end
+                total = total + part
+            end
+            if valid then
+                reserve(total + gap * math.max(to - from, 0))
+            end
+        end
+    end
+    return raw_concat(list, sep, first, last)
+end
+
 local function compile(source, filename)
     if type(source) ~= "string" or #source > 65536 or not utf8.len(source) then
         return nil, (filename or "main.lua") .. " 必须是 64 KiB 以内的 UTF-8 文本"
@@ -20,11 +97,27 @@ local function limited(fn, ...)
         jit.off()
     end
     local previous, mask, count = debug.gethook()
+    local outer = ceiling
+    local limit = collectgarbage("count") + memory_limit
+    ceiling = outer and math.min(outer, limit) or limit
+    -- 字符串倍增每条指令都可能翻倍，计数钩子需要逐条指令检查。指令上限沿用同一钩子。
+    local instructions = 0
     debug.sethook(function()
-        error("main.lua 超出执行指令上限", 0)
-    end, "", 200000)
+        if collectgarbage("count") > ceiling then
+            -- 待回收的垃圾也计入已用内存；回收一次仍超限才拒绝本次调用。
+            collectgarbage("collect")
+            if collectgarbage("count") > ceiling then
+                abort("main.lua 超出内存上限")
+            end
+        end
+        instructions = instructions + 1
+        if instructions > 200000 then
+            abort("main.lua 超出执行指令上限")
+        end
+    end, "", 1)
     local ok, result = pcall(fn, ...)
     debug.sethook(previous, mask, count)
+    ceiling = outer
     if running then
         jit.on()
     end

@@ -26,7 +26,7 @@
 
 `backend/main.lua` 必须返回操作表，`run(ctx)` 是必需的文本预览函数。保存时用空输入试运行。按需注册 `manage`、`public` 和 `internal`，提供 `public.login` 时必须同时提供 `internal.push` 和 `internal.close`。只有可信管理员可以提交脚本，Lua 与数据库共享进程。
 
-业务操作返回可编码为 JSON 的表，结果最多 64 KiB。每次调用独立执行事务。抛出异常或调用 `ctx.reject(4xx, message)` 会回滚本次持久和临时数据变更。
+业务操作返回可编码为 JSON 的表，结果最多 64 KiB。每次调用独立执行事务。抛出异常或调用 `ctx.reject(4xx, message)` 会回滚本次持久和临时数据变更。单次调用最多新增 16 MiB Lua 堆和执行 20 万条指令，超出上限时按异常处理并回滚。
 
 | 能力 | 用法 |
 | --- | --- |

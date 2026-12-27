@@ -439,29 +439,22 @@ impl Studio {
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|v| v.map_err(|e| e.to_string()));
-            if let Some(view) = weak.upgrade()
-                && let Err(e) = cx.update(|_, cx| {
-                    view.update(cx, |s, cx| {
-                        match choice {
-                            _ if s.source != origin => return,
-                            Ok(Some(paths)) => {
-                                if let Some(path) = paths.into_iter().next() {
-                                    s.cards.file = Some(path);
-                                    s.cards.preview = None;
-                                    s.confirm = None;
-                                    s.output.clear();
-                                    s.message.clear();
-                                }
-                            }
-                            Ok(None) => return,
-                            Err(e) => s.message = e,
+            Studio::settle(weak, cx, &origin, |s, _, cx| {
+                match choice {
+                    Ok(Some(paths)) => {
+                        if let Some(path) = paths.into_iter().next() {
+                            s.cards.file = Some(path);
+                            s.cards.preview = None;
+                            s.confirm = None;
+                            s.output.clear();
+                            s.message.clear();
                         }
-                        cx.notify();
-                    })
-                })
-            {
-                eprintln!("导入窗口已关闭，{e}");
-            }
+                    }
+                    Ok(None) => return,
+                    Err(e) => s.message = e,
+                }
+                cx.notify();
+            });
         })
         .detach();
     }
@@ -487,27 +480,20 @@ impl Studio {
                 .await
                 .map_err(|e| e.to_string())
                 .and_then(|v| v.map_err(|e| e.to_string()));
-            if let Some(view) = weak.upgrade()
-                && let Err(e) = cx.update(|w, cx| {
-                    view.update(cx, |s, cx| match choice {
-                        _ if s.source != origin => {}
-                        Ok(Some(path)) => s.run_named(
-                            "正在导出卡密详情",
-                            w,
-                            cx,
-                            move || api.export(scope, path),
-                            |s, n, _, _| s.message = format!("已导出 {n} 张卡密及授权参数"),
-                        ),
-                        Ok(None) => {}
-                        Err(e) => {
-                            s.message = e;
-                            cx.notify();
-                        }
-                    })
-                })
-            {
-                eprintln!("导出窗口已关闭，{e}");
-            }
+            Studio::settle(weak, cx, &origin, |s, w, cx| match choice {
+                Ok(Some(path)) => s.run_named(
+                    "正在导出卡密详情",
+                    w,
+                    cx,
+                    move || api.export(scope, path),
+                    |s, n, _, _| s.message = format!("已导出 {n} 张卡密及授权参数"),
+                ),
+                Ok(None) => {}
+                Err(e) => {
+                    s.message = e;
+                    cx.notify();
+                }
+            });
         })
         .detach();
     }

@@ -32,7 +32,7 @@ if (( $# )); then
         extra=()
         modes=("")
         case "$suite" in
-            data|activity|diagnostics|hpke|sdk-call) ;;
+            data|activity|diagnostics|hpke|sdk-call|sandbox) ;;
             # restart 与 rebuild 两种启动效果各跑一遍，两个分支都由同一套件验证。
             maintenance)
                 extra+=(-e TRAAUTH_PROJECT=project)
