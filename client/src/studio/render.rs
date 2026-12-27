@@ -246,7 +246,8 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
     );
     left = left.child(Label::new(brand_name).truncate());
     let connected = studio.source.connection().is_some();
-    if connected || (studio.source.connection().is_none() && studio.login.is_some()) {
+    let has_servers = !studio.desk.borrow().history.servers.is_empty();
+    if connected || (studio.login.is_some() && has_servers) {
         left = left.child(server_picker(studio, cx));
     }
     if connected && !locked {
@@ -309,14 +310,7 @@ pub fn render(studio: &mut Studio, _w: &mut Window, cx: &mut Context<Studio>) ->
     if locked {
         return root
             .on_key_down(cx.listener(key_down))
-            .child(
-                h_flex()
-                    .flex_1()
-                    .min_h_0()
-                    .items_stretch()
-                    .child(launcher::quick_panel(studio, cx))
-                    .child(Studio::surface(studio, cx)),
-            )
+            .child(Studio::surface(studio, cx))
             .into_any_element();
     }
     let mut body = v_flex().flex_1().min_h_0().gap_0();
@@ -499,7 +493,15 @@ fn server_picker(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
     let label = studio
         .source
         .connection()
-        .map(|conn| studio.desk.borrow().history.server_label(&conn.url))
+        .map(|conn| conn.url.clone())
+        .or_else(|| {
+            studio
+                .login
+                .as_ref()
+                .map(|form| form.url.clone())
+                .filter(|url| !url.is_empty())
+        })
+        .map(|url| studio.desk.borrow().history.server_label(&url))
         .unwrap_or_else(|| "选择服务器".to_owned());
     Button::new("server-picker")
         .ghost()

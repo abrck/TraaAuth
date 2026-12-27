@@ -6,8 +6,10 @@ use gpui_kit::component::{
     button::*,
     empty::{Empty, EmptyContent},
     form::{field, v_form},
+    group_box::{GroupBox, GroupBoxVariants as _},
     input::{Input, InputEvent, InputState},
     label::Label,
+    spinner::Spinner,
 };
 use serde_json::Value;
 
@@ -298,7 +300,6 @@ impl Studio {
         let busy = studio.scope_busy;
         let connected = studio.source.connection().is_some();
         let error = studio.message.clone();
-        let mut content = EmptyContent::new().items_stretch().text_left();
         let servers_empty = studio.desk.borrow().history.servers.is_empty();
         let form = studio.login.as_ref();
         let page = form.and_then(|form| form.page.as_ref());
@@ -310,29 +311,55 @@ impl Studio {
             error,
             connected,
         };
+        let mut content = EmptyContent::new().items_stretch().text_left();
+        content = content.child(Label::new("快速开始").text_xl());
+        content = content.child(
+            Label::new("连接管理服务器，管理软件、卡密与在线会话。")
+                .text_color(cx.theme().muted_foreground),
+        );
         if !connected && servers_empty {
             content = content.child(
                 Label::new("还没有服务器，填写管理地址和管理令牌添加一个。")
                     .text_color(cx.theme().muted_foreground),
             );
         }
+        let mut card = v_flex().gap_4().min_w_0();
         if let Some(page) = page {
-            content = content.child(render_login_blocks(&page.blocks, &entity, &context, cx));
+            card = card.child(render_login_blocks(&page.blocks, &entity, &context, cx));
         } else if form.is_some() {
-            content = content.child(credentials(&entity, "连接", &context));
-            if context.error.is_empty() && busy {
-                content = content
-                    .child(Label::new("正在连接服务器…").text_color(cx.theme().muted_foreground));
-            }
+            card = card.child(Label::new("连接管理服务器").text_lg());
+            card = card.child(
+                Label::new("管理令牌只保留在本次运行内存中，不会写入磁盘。")
+                    .text_color(cx.theme().muted_foreground),
+            );
+            card = card.child(credentials(&entity, "连接", &context));
         } else {
-            content = content.child(Label::new("需要重新验证").text_xl());
+            card = card.child(Label::new("需要重新验证").text_xl());
+        }
+        if context.error.is_empty() && busy {
+            card = card.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(Spinner::new().small())
+                    .child(
+                        Label::new(if connected {
+                            "正在验证管理令牌…"
+                        } else {
+                            "正在连接服务器…"
+                        })
+                        .text_color(cx.theme().muted_foreground),
+                    ),
+            );
         }
         if connected && !context.error.is_empty() {
-            content = content.child(Alert::error("login-error", context.error.clone()));
+            card = card.child(Alert::error("login-error", context.error.clone()));
         }
+        content = content.child(GroupBox::new().id("login-card").fill().child(card));
         v_flex()
             .id("login-content")
             .flex_1()
+            .min_w_0()
             .min_h_0()
             .overflow_y_scrollbar()
             .p_8()
@@ -449,14 +476,12 @@ fn credentials(entity: &Entity<Studio>, label: &str, context: &LoginContext) -> 
             })
     };
     v_form()
-        .small()
         .child(
             field()
                 .label("管理地址")
                 .when(address_error, |f| f.error(error.to_owned()))
                 .child(
                     Input::new(address)
-                        .small()
                         .aria_label("管理地址")
                         .cleanable(!connected)
                         .disabled(busy),
@@ -468,13 +493,12 @@ fn credentials(entity: &Entity<Studio>, label: &str, context: &LoginContext) -> 
                 .when(token_error, |f| f.error(error.to_owned()))
                 .child(
                     Input::new(token)
-                        .small()
                         .aria_label("管理令牌")
                         .mask_toggle()
                         .disabled(busy),
                 ),
         )
-        .footer(footer.small())
+        .footer(footer)
         .into_any_element()
 }
 
