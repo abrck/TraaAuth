@@ -118,7 +118,7 @@
 
 ### 运行配置
 
-主工作台使用 `workbench` 范围，软件工作区使用软件 ID。`runtime_config` 返回范围、`version`、目录 `entries`、命令 `commands` 和 `config`。`config` 包含首页 `home`、页面清单 `pages`（`id, label, group, icon, description, blocks, path`）和差量标志 `delta`。页面格式与[页面规范](../docs/NATIVE.md#页面规范)一致：`ui/App.json` 的 `pages` 中每项是页面文件路径，或者完整的页面对象。页面只接受通用组件；旧版专用组件在校验、保存、导入和加载时返回错误，桌面端提示按最新模板升级。运行配置不包含文件原文。
+主工作台使用 `workbench` 范围，软件工作区使用软件 ID。`runtime_config` 返回范围、`version`、目录 `entries`、命令 `commands` 和 `config`。`config` 包含首页 `home`、有序导航 `navigation`（每项含 `id`、`label`、`group`、`path`）、按页面 ID 分组的组件绑定 `bindings` 和差量标志 `delta`。页面格式与[页面规范](../docs/NATIVE.md#页面规范)一致：`ui/App.json` 的 `pages` 中每项是页面文件路径，或者完整的页面对象。页面只接受通用组件；旧版专用组件在校验、保存、导入和加载时返回错误，桌面端提示按最新模板升级。运行配置不包含文件原文。
 
 常规刷新时，版本相同可省略目录和配置。软件请求指定 `incremental: true` 和上一版本号时，可以在 `config.delta: true` 下只返回新版本中改变的页面，未变化的页面按页面 ID 沿用；入口变化或缺少差量基线时返回完整配置。`index_only: true` 用于导入预检，即使版本相同也立即返回目录和文件标记，不附带运行配置和命令。需要编辑或导出某一文件时单独调用 `read_resource`。
 
