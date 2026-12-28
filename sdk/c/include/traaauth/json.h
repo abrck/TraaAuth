@@ -74,7 +74,19 @@ static inline json_object* traa_detail_parse_object(const char* s, size_t len) {
     json_tokener* t= json_tokener_new();
     if (!t)
         return NULL;
-    json_tokener_set_flags(t, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
+    /* json-c 0.18 的 STRICT 会误拒合法多字节 UTF-8（如中文错误原因），只在纯
+     * ASCII 输入上启用 STRICT；非有限数字、尾随内容和非法 UTF-8
+     * 仍由下方校验拒绝。 */
+    int flags= JSON_TOKENER_VALIDATE_UTF8;
+    int ascii= 1;
+    for (size_t i= 0; i < len; i++)
+        if ((unsigned char)s[i] >= 0x80) {
+            ascii= 0;
+            break;
+        }
+    if (ascii)
+        flags|= JSON_TOKENER_STRICT;
+    json_tokener_set_flags(t, flags);
     json_object* obj= json_tokener_parse_ex(t, s, (int)len);
     int ok= obj && json_object_is_type(obj, json_type_object) &&
             json_tokener_get_error(t) == json_tokener_success;
