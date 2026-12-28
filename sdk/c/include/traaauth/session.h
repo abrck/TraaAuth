@@ -294,8 +294,7 @@ static inline int traa_detail_complete(traa_client* c, json_object* msg,
             }
         } else if (rc == 409)
             rc= TRAA_OK;
-        else if (!rc &&
-                 !json_object_get_boolean(traa_detail_field(data, "accepted")))
+        else if (!rc && !traa_detail_true_field(data, "accepted"))
             rc= TRAA_VERIFY;
         json_object_put(data);
         free(job);
@@ -341,6 +340,10 @@ static inline void* traa_detail_listen_loop(void* arg) {
                     : traa_detail_handle_message(c, msg);
         json_object_put(msg);
     }
+    /* 读取截止时间即租约到期，报告会话结束而不是网络错误；其他读失败保持原码。
+     */
+    if (!done && rc == TRAA_NETWORK && !traa_authorized(c))
+        rc= TRAA_SESSION;
     traa_detail_stop(c, done ? TRAA_OK : (rc ? rc : TRAA_SESSION));
     while (c->controls) {
         traa_detail_control* p= c->controls;

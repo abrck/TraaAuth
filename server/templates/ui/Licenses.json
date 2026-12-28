@@ -117,7 +117,7 @@
             "title": "导入卡密",
             "description": "重复项保留首条，不覆盖已有卡密；导入不恢复设备、历史和冻结封禁状态。",
             "fields": [
-              { "name": "file", "label": "卡密文件", "type": "file", "help": "TXT、CSV 或 JSON，最多 2 MiB" },
+              { "name": "file", "label": "卡密文件", "type": "file", "help": "TXT、CSV 或 JSON，单次最多 1000 条、内容不超过 24 KiB，超出请分批导入" },
               { "name": "text", "label": "或粘贴卡密内容", "type": "textarea", "wide": true, "placeholder": "每行一张卡密，或 CSV / JSON" },
               { "name": "hours", "label": "默认时长（小时）", "type": "number", "help": "留空为永久卡；卡片自带时长时以卡片为准" },
               { "name": "max_devices", "label": "设备上限", "type": "number" },
@@ -228,12 +228,6 @@
           "success": "所选卡密已删除"
         }
       ],
-      "row_open": {
-        "label": "详情",
-        "request": { "op": "copy", "input": { "text": "$row.key" } },
-        "result": "toast",
-        "success": "已复制卡密"
-      },
       "row_actions": [
         {
           "id": "copy-key",

@@ -345,3 +345,302 @@ assert(fio.stat("workbench/resources"):is_dir())
 print(
     "Server workbench: 7 pages, 4 commands, hot reload, conflict, last good version and A/B isolation OK"
 )
+
+-- 默认模板业务：导入格式/计划/上限、停用拦截、公开输入限制、概览规模和设备游标。
+do
+    local function create(name)
+        return assert(apps.handle({ op = "create", name = name }))
+    end
+    local function call(app, action, input)
+        return apps.handle({
+            op = "invoke",
+            id = app.id,
+            revision = app.revision,
+            action = action,
+            input = input or {},
+        }, app.id)
+    end
+    local function checked(app, action, input)
+        local result, status, reason = call(app, action, input)
+        assert(result, action .. " " .. tostring(status) .. " " .. tostring(reason))
+        return result
+    end
+    local function rejected(app, action, input, expected, message)
+        local result, status, reason = call(app, action, input)
+        assert(
+            not result and status == expected,
+            action .. " " .. tostring(status) .. " " .. tostring(reason)
+        )
+        if message then
+            assert(reason == message, tostring(reason))
+        end
+    end
+
+    local imports = create("Template Import")
+    local csv = "key,note,hours,max_devices,unbinds\nCsv-A,备注A,24,2,3\nCsv-B,,48,1,0"
+    local preview = checked(imports, "import_text_preview", { text = csv })
+    assert(preview.count == 2 and preview.skipped == 0 and preview.plan == "11")
+    local imported = checked(imports, "import_text", { text = csv, plan = preview.plan })
+    assert(imported.count == 2 and imported.skipped == 0)
+    local row = checked(imports, "licenses", { search = "Csv-A" }).items[1]
+    assert(
+        row
+            and row.key == "Csv-A"
+            and row.note == "备注A"
+            and row.hours == 24
+            and row.max_devices == 2
+            and row.unbinds == 3
+    )
+    local empty = checked(imports, "licenses", { search = "Csv-B" }).items[1]
+    assert(empty and empty.key == "Csv-B" and not empty.note and empty.hours == 48)
+    checked(imports, "import_text", { text = "卡密\t备注\nTsv-A\t说明", plan = "1" })
+    assert(checked(imports, "licenses", { search = "Tsv-A" }).items[1].note == "说明")
+    rejected(
+        imports,
+        "import_text_preview",
+        { text = "abc,def\nghi,jkl" },
+        400,
+        "详细 TXT 或 CSV 第一行须包含 key 或卡密列名"
+    )
+    -- 首个非空行是表头，前面只有空白行时也不能把表头当卡密。
+    local spaced_text = "   \nkey,note\nCsv-W,备注W"
+    local spaced = checked(imports, "import_text_preview", { text = spaced_text })
+    assert(spaced.count == 1 and spaced.plan == "1")
+    checked(imports, "import_text", { text = spaced_text, plan = spaced.plan })
+    local spaced_row = checked(imports, "licenses", { search = "Csv-W" }).items[1]
+    assert(spaced_row and spaced_row.key == "Csv-W" and spaced_row.note == "备注W")
+    local plain = checked(imports, "import_text_preview", { text = "Plain-A\nPlain-B" })
+    assert(plain.count == 2 and plain.plan == "11")
+
+    local plan_app = create("Template Plan")
+    local plan_text = "Plan-A\nPlan-B"
+    assert(checked(plan_app, "import_text_preview", { text = plan_text }).plan == "11")
+    checked(plan_app, "issue", { key = "Plan-A" })
+    rejected(
+        plan_app,
+        "import_text",
+        { text = plan_text, plan = "11" },
+        409,
+        "可导入的卡密已变化，请重新预估"
+    )
+    assert(#checked(plan_app, "licenses", { search = "Plan-B" }).items == 0)
+    local tampered = "Tamper-A\nTamper-B"
+    rejected(
+        plan_app,
+        "import_text",
+        { text = tampered, plan = "10" },
+        409,
+        "可导入的卡密已变化，请重新预估"
+    )
+    assert(#checked(plan_app, "licenses", { search = "Tamper-A" }).items == 0)
+    -- 第二批计划不符时，第一批写入的 100 张也要随整次导入回滚。
+    local batch_keys = {}
+    for i = 1, 101 do
+        batch_keys[i] = string.format("Batch-%03d", i)
+    end
+    local batch_text = table.concat(batch_keys, "\n")
+    local batch_plan = checked(plan_app, "import_text_preview", { text = batch_text })
+    assert(batch_plan.count == 101 and batch_plan.plan == string.rep("1", 101))
+    rejected(
+        plan_app,
+        "import_text",
+        { text = batch_text, plan = batch_plan.plan:sub(1, 100) .. "0" },
+        409,
+        "可导入的卡密已变化，请重新预估"
+    )
+    assert(#checked(plan_app, "licenses", { search = "Batch-001" }).items == 0)
+    local done = checked(plan_app, "import_text", { text = batch_text, plan = batch_plan.plan })
+    assert(done.count == 101 and done.skipped == 0)
+    local found, after
+    repeat
+        local page = checked(plan_app, "licenses", { search = "Batch-101", after = after })
+        found, after = page.items[1], page.after
+    until found or not after
+    assert(found and found.key == "Batch-101")
+    -- 单次导入边界：1000 条可预览并导入，超过 1000 条或 24 KiB 时提示分批。
+    local limit_keys = {}
+    for i = 1, 1000 do
+        limit_keys[i] = string.format("Limit-%04d", i)
+    end
+    local limit_text = table.concat(limit_keys, "\n")
+    local limit_plan = checked(plan_app, "import_text_preview", { text = limit_text })
+    assert(limit_plan.count == 1000 and limit_plan.plan == string.rep("1", 1000))
+    local limit_done = checked(plan_app, "import_text", {
+        text = limit_text,
+        plan = limit_plan.plan,
+    })
+    assert(limit_done.count == 1000 and limit_done.skipped == 0)
+    local over_keys = {}
+    for i = 1, 1001 do
+        over_keys[i] = string.format("Over-%04d", i)
+    end
+    local over_text = table.concat(over_keys, "\n")
+    rejected(
+        plan_app,
+        "import_text_preview",
+        { text = over_text },
+        413,
+        "单次最多导入 1000 条，请分批"
+    )
+    rejected(
+        plan_app,
+        "import_text",
+        { text = over_text, plan = string.rep("1", 1001) },
+        413,
+        "单次最多导入 1000 条，请分批"
+    )
+    rejected(
+        plan_app,
+        "import_text_preview",
+        { text = string.rep("a", 24 * 1024 + 1) },
+        413,
+        "单次导入内容不能超过 24 KiB，请分批导入"
+    )
+
+    local paused = create("Template Paused")
+    local disabled = apps.handle({
+        op = "enable",
+        id = paused.id,
+        revision = paused.revision,
+        enabled = false,
+    }, paused.id)
+    assert(disabled and not disabled.enabled)
+    paused = disabled
+    rejected(paused, "import_text_preview", { text = "Paused-A" }, 409, "软件已停用")
+    rejected(paused, "import_text", { text = "Paused-A", plan = "1" }, 409, "软件已停用")
+
+    local reply_app = create("Template Reply")
+    local card = checked(reply_app, "issue", {})
+    local client = { ip = "192.0.2.10" }
+    local session = assert(
+        apps.public(reply_app.id, "login", { key = card.key, device = "device" }, client)
+    ).session
+    local sid = checked(reply_app, "activity", { mode = "sessions" }).items[1].id
+    local job = checked(reply_app, "client_call", {
+        session_id = sid,
+        method = "echo",
+        params = {},
+    })
+    local delivered = assert(apps.push(reply_app.id, session, client))
+    assert(delivered.type == "batch" and delivered.items[1].id == job.id)
+    local refused, status, reason = apps.public(reply_app.id, "reply", {
+        items = { { id = job.id, result = { blob = string.rep("x", 17000) } } },
+    }, client, session)
+    assert(
+        not refused and status == 400 and tostring(reason):find("16 KiB", 1, true),
+        tostring(status) .. " " .. tostring(reason)
+    )
+    assert(checked(reply_app, "client_result", { id = job.id }).status == "pending")
+    assert(apps.public(reply_app.id, "reply", {
+        items = { { id = job.id, result = { ok = true } } },
+    }, client, session).accepted)
+    assert(checked(reply_app, "client_result", { id = job.id }).result.ok == true)
+
+    -- 管理侧 200 万指令预算下，概览单次扫描可覆盖数千张卡密。
+    local scale = create("Template Dashboard")
+    for _ = 1, 30 do
+        assert(#checked(scale, "issue_many", { count = 100 }).items == 100)
+    end
+    local board = checked(scale, "dashboard", { days = 30 })
+    local created = 0
+    for _, day in ipairs(board.items) do
+        created = created + day.created
+    end
+    assert(board.total == 3000 and created == 3000)
+
+    -- 设备列表在卡内和跨卡共用一种游标，单页不超过 64 KiB。
+    local device_app = assert(apps.handle({
+        op = "create",
+        name = "Template Devices",
+        settings = {
+            description = "",
+            free_mode = false,
+            verify_interval = 30,
+            session_timeout = 120,
+            unbind_policy = "reset",
+        },
+    }))
+    local long_key = string.rep('"', 128)
+    local big = checked(device_app, "issue", {
+        key = long_key,
+        max_devices = 500,
+        max_sessions = 500,
+    })
+    local small = checked(device_app, "issue", { days = 1 })
+    local device_client = { ip = string.rep("i", 64) }
+    for i = 1, 130 do
+        assert(
+            apps.public(
+                device_app.id,
+                "login",
+                { key = big.key, device = "dev-" .. i },
+                device_client
+            )
+        )
+    end
+    assert(
+        apps.public(device_app.id, "login", { key = small.key, device = "small" }, device_client)
+    )
+    local function collect_devices(fields)
+        local items, cursor, pages, seen = {}, nil, 0, {}
+        repeat
+            fields.after = cursor
+            local page = checked(device_app, "devices", fields)
+            assert(#json.encode(page) <= 65536, "devices page exceeds 64 KiB")
+            pages = pages + 1
+            for _, item in ipairs(page.items) do
+                assert(item.device and not seen[item.device], "duplicate device item")
+                seen[item.device] = true
+                items[#items + 1] = item
+            end
+            cursor = page.after
+            if cursor then
+                assert(
+                    cursor:match("^license:[0-9a-f]+:%d+$"),
+                    "设备游标格式不符: " .. cursor
+                )
+            end
+        until not cursor
+        return items, pages
+    end
+    local all, all_pages = collect_devices({})
+    assert(#all == 131 and all_pages > 1, #all .. " devices in " .. all_pages .. " pages")
+    local card_items, card_pages = collect_devices({ license = big.id })
+    assert(#card_items == 130 and card_pages > 1)
+    assert(
+        card_items[1].key == long_key
+            and card_items[1].license == big.id
+            and card_items[1].online
+            and card_items[1].unbind_effect:find("重置", 1, true)
+    )
+    local small_items = collect_devices({ license = small.id })
+    assert(#small_items == 1 and small_items[1].key == small.key)
+    local first_page = checked(device_app, "devices", {})
+    assert(first_page.after)
+    rejected(device_app, "devices", { after = "license:" .. big.id }, 400, "分页位置无效")
+    rejected(device_app, "devices", { after = "garbage" }, 400, "分页位置无效")
+    rejected(
+        device_app,
+        "devices",
+        { after = "license:" .. big.id .. ":00" },
+        400,
+        "分页位置无效"
+    )
+    rejected(
+        device_app,
+        "devices",
+        { after = "license:" .. big.id .. ":1234567" },
+        400,
+        "分页位置无效"
+    )
+    rejected(
+        device_app,
+        "devices",
+        { license = small.id, after = first_page.after },
+        400,
+        "分页位置无效"
+    )
+    print(
+        "Template import formats/limits, disabled guard, public input limit and devices cursor OK"
+    )
+end

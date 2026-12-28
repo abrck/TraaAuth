@@ -62,6 +62,22 @@ pub(super) struct TableState {
     pub(super) cursor: Option<Value>,
     pub(super) previous: Vec<Option<Value>>,
     pub(super) selected: BTreeSet<String>,
+    /// 已勾选行的原值，翻页后仍能导出所选；与 selected 同步维护。
+    pub(super) selected_rows: Vec<(String, Value)>,
+}
+
+impl TableState {
+    /// 按行标识记录或取消勾选，行值随勾选保留。
+    pub(super) fn mark(&mut self, id: String, row: Value, checked: bool) {
+        if checked {
+            if self.selected.insert(id.clone()) {
+                self.selected_rows.push((id, row));
+            }
+        } else {
+            self.selected.remove(&id);
+            self.selected_rows.retain(|(other, _)| other != &id);
+        }
+    }
 }
 
 /// 一次命令执行所处的页面、组件和行。表格命令才带 table，行命令才带 row。
@@ -99,7 +115,8 @@ pub(super) struct Studio {
     pub source: Workspace,
     pub app: Value,
     pub(super) login: Option<login::LoginForm>,
-    pub(super) login_task: Option<Task<()>>,
+    /// 每次登录尝试和重置都递增，只接受最新一次尝试的结果。
+    pub(super) login_seq: u64,
     pub(super) commands: Rc<Commands>,
     pub(super) catalog: Arc<Catalog>,
     pub(super) center_label: String,
@@ -144,7 +161,7 @@ impl Studio {
             source: Workspace::Disconnected,
             app: Value::Null,
             login: None,
-            login_task: None,
+            login_seq: 0,
             commands: Rc::default(),
             catalog: Arc::default(),
             center_label: "管理软件".into(),
@@ -178,23 +195,14 @@ impl Studio {
             let Some(view) = weak.upgrade() else {
                 return true;
             };
-            if !view.read(cx).documents.has_drafts(cx) {
-                return true;
-            }
-            w.open_alert_dialog(cx, move |alert, _, _| {
-                alert
-                    .title("草稿尚未保存")
-                    .description("丢弃未保存的修改并关闭窗口？")
-                    .show_cancel(true)
-                    .ok_text("丢弃并关闭")
-                    .cancel_text("继续编辑")
-                    .ok_variant(ButtonVariant::Danger)
-                    .on_ok(|_, w, _| {
-                        w.remove_window();
-                        true
-                    })
+            let mut drafts = false;
+            view.update(cx, |s, cx| {
+                drafts = s.documents.has_drafts(cx);
+                if drafts {
+                    s.close_window(w, cx);
+                }
             });
-            false
+            !drafts
         });
         let appearance_desk = desk;
         w.observe_window_appearance(move |window, cx| {
@@ -211,6 +219,27 @@ impl Studio {
             studio.focus_address(w, cx);
         }
         studio
+    }
+
+    /// 关闭窗口前确认未保存的草稿；平台关闭请求与标题栏关闭按钮共用。
+    pub(super) fn close_window(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.documents.has_drafts(cx) {
+            w.remove_window();
+            return;
+        }
+        w.open_alert_dialog(cx, move |alert, _, _| {
+            alert
+                .title("草稿尚未保存")
+                .description("丢弃未保存的修改并关闭窗口？")
+                .show_cancel(true)
+                .ok_text("丢弃并关闭")
+                .cancel_text("继续编辑")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(|_, w, _| {
+                    w.remove_window();
+                    true
+                })
+        });
     }
 
     /// 后台结果只提交给仍存活且仍绑定同一工作区的窗口；切换范围或关闭窗口后丢弃。
@@ -281,7 +310,8 @@ impl Studio {
             .source
             .connection()
             .and_then(|conn| conn.api.local_management_port());
-        let offset = 0;
+        // 服务端按本地日历日分组趋势，需要当前的 UTC 偏移分钟数。
+        let offset = jiff::ZonedDateTime::now().offset().seconds() / 60;
         json!({
             "url": url,
             "local": local,
@@ -370,6 +400,7 @@ impl Studio {
             table.cursor = None;
             table.previous.clear();
             table.selected.clear();
+            table.selected_rows.clear();
         }
         self.refresh_inline_defaults(w, cx);
         self.load_page_data(w, cx);
@@ -424,25 +455,23 @@ impl Studio {
                 "filter" => {
                     let name = block["name"].as_str().unwrap_or_default().to_owned();
                     let kind = block["type"].as_str().unwrap_or("text");
-                    let default = self.filter_default(&name, block.get("default"), refresh);
                     if kind == "text" {
-                        let key = format!("filter:{name}");
-                        let placeholder = block["placeholder"].as_str().unwrap_or("").to_owned();
-                        if refresh {
-                            if let Some(entity) = self.inputs.get(&key) {
-                                entity.update(cx, |input, cx| {
-                                    input.set_value(default.clone(), w, cx)
-                                });
-                            }
-                        } else {
+                        // 刷新保留已应用的筛选值和输入框内容。
+                        if !refresh {
+                            let key = format!("filter:{name}");
+                            let default = self.filter_default(&name, block.get("default"), false);
+                            let placeholder =
+                                block["placeholder"].as_str().unwrap_or("").to_owned();
                             let entity = cx.new(|cx| {
                                 InputState::new(w, cx)
                                     .placeholder(placeholder)
-                                    .default_value(default.clone())
+                                    .default_value(default)
                             });
                             Self::watch_filter_input(cx, w, &entity, name.clone(), key.clone());
                             self.inputs.insert(key, entity);
                         }
+                    } else {
+                        self.filter_default(&name, block.get("default"), false);
                     }
                 }
                 "table" | "list" => {
@@ -481,22 +510,21 @@ impl Studio {
         let name = search["name"].as_str().unwrap_or_default().to_owned();
         let placeholder = search["placeholder"].as_str().unwrap_or("").to_owned();
         if search["mode"].as_str() == Some("remote") {
-            let key = format!("filter:{name}");
-            let default = self.filter_default(&name, None, refresh);
-            if refresh {
-                if let Some(entity) = self.inputs.get(&key) {
-                    entity.update(cx, |input, cx| input.set_value(default.clone(), w, cx));
+            // 刷新保留已应用的搜索词和输入框内容。
+            if !refresh {
+                let key = format!("filter:{name}");
+                let default = self.filter_default(&name, None, false);
+                if let std::collections::hash_map::Entry::Vacant(slot) =
+                    self.inputs.entry(key.clone())
+                {
+                    let entity = cx.new(|cx| {
+                        InputState::new(w, cx)
+                            .placeholder(placeholder)
+                            .default_value(default)
+                    });
+                    Self::watch_filter_input(cx, w, &entity, name.clone(), key);
+                    slot.insert(entity);
                 }
-            } else if let std::collections::hash_map::Entry::Vacant(slot) =
-                self.inputs.entry(key.clone())
-            {
-                let entity = cx.new(|cx| {
-                    InputState::new(w, cx)
-                        .placeholder(placeholder)
-                        .default_value(default.clone())
-                });
-                Self::watch_filter_input(cx, w, &entity, name.clone(), key);
-                slot.insert(entity);
             }
         } else {
             let key = format!("search:{at}");
@@ -881,7 +909,7 @@ impl Render for Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{DataSlot, Prepared};
+    use super::{DataSlot, Prepared, TableState};
     use serde_json::json;
 
     #[test]
@@ -938,5 +966,20 @@ mod tests {
         ] {
             assert_ne!(base.key(), other.key());
         }
+    }
+
+    #[test]
+    fn selected_rows_stay_available_after_cancelling_a_selection() {
+        let mut table = TableState::default();
+        let a = json!({"id": "a", "key": "A"});
+        let b = json!({"id": "b", "key": "B"});
+        table.mark("a".into(), a.clone(), true);
+        table.mark("b".into(), b.clone(), true);
+        // 翻页后当前页的行不在数据里，此前勾选的行值仍然保留。
+        table.mark("a".into(), a, false);
+        assert_eq!(table.selected.iter().cloned().collect::<Vec<_>>(), ["b"]);
+        assert_eq!(table.selected_rows, [("b".to_owned(), b.clone())]);
+        table.mark("b".into(), b, false);
+        assert!(table.selected.is_empty() && table.selected_rows.is_empty());
     }
 }

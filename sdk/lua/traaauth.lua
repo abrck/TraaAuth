@@ -100,7 +100,7 @@ function sdk.new(app_id, options)
         end
         local deadline = math.min(link.deadline, clock.monotonic() + 5)
         -- 序号分配、加密和整帧写入共用一把锁。等待应答时释放，供其他 fiber 发包。
-        if not link.writer:get(deadline - clock.monotonic()) then
+        if not link.writer:get(math.max(0, deadline - clock.monotonic())) then
             stop(link, "发送超时")
             return nil, "发送超时"
         end
@@ -121,7 +121,10 @@ function sdk.new(app_id, options)
             return nil, "无法连接验证服务器"
         end
         local data, reason, status = response(message)
-        if not data and (not status or status == 401) then
+        if
+            not data
+            and (not status or status == 401 or status % 1 ~= 0 or status < 400 or status > 599)
+        then
             stop(link, reason)
         end
         return data, reason, status
@@ -129,7 +132,7 @@ function sdk.new(app_id, options)
 
     local function send_replies(link, replies)
         local ack, err, status = request(link, "reply", { items = replies })
-        if status ~= 409 and (not ack or not ack.accepted) then
+        if status ~= 409 and (not ack or ack.accepted ~= true) then
             stop(link, err or "回执无效")
         end
         return current == link
@@ -324,10 +327,16 @@ function sdk.new(app_id, options)
         if not result then
             return nil, reason
         end
-        stop(link, "设备已解绑")
-        if type(result.remaining) ~= "number" then
+        if
+            result.unbound ~= true
+            or type(result.remaining) ~= "number"
+            or result.remaining < 0
+            or result.remaining % 1 ~= 0
+        then
+            stop(link, "验证响应无效")
             return nil, "验证响应无效"
         end
+        stop(link, "设备已解绑")
         return result.remaining
     end
 

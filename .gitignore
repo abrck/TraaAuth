@@ -45,3 +45,8 @@ keystore.properties
 key.properties
 *.mobileprovision
 *.provisionprofile
+
+# Python 测试缓存与个人本地配置
+__pycache__/
+*.pyc
+/.claude/settings.local.json

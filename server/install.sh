@@ -70,7 +70,7 @@ prepare_server() {
     local source=$stage/source root image
     local files=(.dockerignore LICENSE rust-toolchain.toml
         scripts/package_desktop.py scripts/TraaAuth.sh docs/NATIVE.md
-        client/{src,assets,licenses,app.rc,build.rs,Cargo.toml,Cargo.lock,clippy.toml,deny.toml}
+        client/{src,assets,licenses,examples,app.rc,build.rs,Cargo.toml,Cargo.lock,clippy.toml,deny.toml}
         server/Dockerfile server/src sdk/lua sdk/c server/workbench server/templates server/start.sh server/run-container.sh
         server/deploy/{traaauth,traaauth.service,nginx.conf,https.sh,backup.sh})
     if [[ -n $revision ]]; then

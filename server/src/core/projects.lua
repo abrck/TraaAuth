@@ -160,7 +160,7 @@ local function seed(id)
         for _, name in ipairs(assert(fio.listdir(from))) do
             local path, dest = from .. "/" .. name, to .. "/" .. name
             local stat = assert(fio.lstat(path))
-            if not tree.hidden(name) then
+            if tree.visible(name) then
                 if stat:is_dir() then
                     copy_tree(path, dest)
                 elseif stat:is_reg() and not fio.lstat(dest) then

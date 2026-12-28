@@ -48,7 +48,7 @@ Windows 只需下载并运行 `TraaAuth.exe`。Linux 将便携包解压到可写
 - 同机或 SSH 转发时，填写本机授权端口，例如 `http://127.0.0.1:8081`。不能使用管理端口。
 - Lua 接入需要提供 `on_stop` 回调；公网地址会加入 `connect_tls` 证书和主机名校验。
 
-上面的 SSH 命令只转发管理端口。试用云端服务时，在运行程序的电脑上另开终端转发授权端口。
+管理连接和授权连接使用各自的端口。试用云端服务时，在运行程序的电脑上另开终端转发授权端口。
 
 ```bash
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.example.com
@@ -120,7 +120,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.
 
 1. 提交后先由服务端预估可导入和跳过的数量，确认框显示这两个数字。
 2. 确认后提交同一份内容与预估计划；内容或库内状态变化时服务端拒绝整批并提示重新预估。
-3. 重复项保留首条，不覆盖已有卡密。单次最多 2 MiB，每批最多 100 条。
+3. 重复项保留首条，不覆盖已有卡密。单次最多 1000 条、内容不超过 24 KiB；超出时服务端返回 413。更大的文件当前需手工拆分后分批提交，桌面端不会自动拆分（2 MiB 单文件自动分批为后续改进）。
 
 | 导出方式 | 内容 |
 | --- | --- |
@@ -148,7 +148,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.
 在「资源」页，窗口属于当前软件；主工作台和服务器维护各有自己的资源树，分别保存资源。
 
 - 把文件或文件夹拖到目标目录或资源树，或点资源树上方的更多菜单选择「导入文件」「导入文件夹」。拖到文件上时，目标是该文件所在目录。
-- 导入保留顶层目录和空子目录，合并同名目录，覆盖文件前询问。跳过隐藏项、符号链接和部分凭据文件。上传前仍需检查目录。
+- 导入保留顶层目录和空子目录，合并同名目录，覆盖文件前询问。跳过隐藏项、符号链接、不合规的资源名称和部分凭据文件，规则见[资源操作](../server/API.md#资源操作)。上传前仍需检查目录。
 - 右键菜单可「重命名」「删除」「移动到」或「导出文件」取得已保存的版本。移动、改名或删除前先关闭相关标签。主工作台只能删除空目录。**删除软件项目中的目录会连同子项一起删除。**
 - 文本预览、图片和普通导入文件上限为 8 MiB。可预览 PNG、JPEG、GIF、WebP、BMP 和 ICO。服务端另有[源码和请求限制](../server/API.md#软件项目)。
 - 关闭有未保存修改的文件标签会询问是否丢弃草稿。关闭有草稿的窗口时也会先确认。
@@ -255,7 +255,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.
 
 绑定值缺失时省略对应字段；命令名 `action` 也可以绑定表单字段。请求操作名、动作名和响应结构由服务端定义，客户端不解释业务含义。
 
-命令（`button`、`form.submit`、`menu.items`，以及列表的 `actions`、`row_actions`、`row_open`）包含 `label`，可选 `tone`、`icon`、`confirm`、`form`、`load`、`preflight`、`chunk`、`requires_selection`、`result`、`success`。执行顺序为：有 `load` 时先请求并作为 `$result`；有 `form` 时在对话框填写；有 `preflight` 时提交后先校验；有 `confirm` 时显示确认框（文字中的 `{字段}` 会替换为结果、行或表单值）；最后执行 `request`。`result` 为 `sheet` 时在右侧面板显示结果，`none` 时不提示，默认显示成功通知。`chunk` 会把 `input.ids` 按批拆分逐个提交。同一写操作或运行请求在完成前再次触发会被忽略，不重复发送；数据加载和分页只接受最新一次请求的响应。
+命令（`button`、`form.submit`、`menu.items`，以及列表的 `actions`、`row_actions`、`row_open`）包含 `label`，可选 `id`、`tone`、`icon`、`confirm`、`form`、`load`、`preflight`、`chunk`、`requires_selection`、`result`、`success`。执行顺序为：有 `load` 时先请求并作为 `$result`；有 `form` 时在对话框填写；有 `preflight` 时提交后先校验；有 `confirm` 时显示确认框（文字中的 `{字段}` 会替换为结果、行或表单值）；最后执行 `request`。`result` 为 `sheet` 时在右侧面板显示结果，`none` 时不提示，默认显示成功通知。`chunk` 会把 `input.ids` 按批拆分逐个提交。同一写操作或运行请求在完成前再次触发会被忽略，不重复发送；数据加载和分页只接受最新一次请求的响应。
 
 宿主内置的操作：`copy`（复制 `input.text`）、`navigate`（跳转 `input.page` 并设置 `input.filters`）、`open_software`（进入 `input.id` 软件）、`open_center`、`open_maintenance`、`open_resource`（在资源页打开 `input.path` 和 `input.line`）和 `disconnect`。其余操作交给管理接口：软件范围内 `invoke` 自动附带当前软件 ID、修订号和 `action`，`edit`、`enable`、`delete`、`data_*`、`run`、`actions`、`diagnostics_list` 同样附带软件范围和修订号；主工作台范围直接调用管理接口，软件 ID 和修订号写在 `input` 中。
 

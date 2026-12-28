@@ -122,6 +122,8 @@ pub(crate) struct Documents {
     pub(super) images: HashMap<String, Arc<Image>>,
     pub(super) dir: String,
     pub(super) drafts: HashMap<String, Draft>,
+    /// 正在保存的文档路径，完成前不重复提交同一文件的保存。
+    pub(super) saving: Option<String>,
     pub(super) creating: Option<Creating>,
 }
 
@@ -737,8 +739,7 @@ impl Studio {
             Creating::File | Creating::Folder => {
                 let folder = matches!(creating, Creating::Folder);
                 let dir = self.documents.dir.clone();
-                self.run_async_as(
-                    "正在创建资源",
+                self.run_async(
                     w,
                     cx,
                     move || source.create(&dir, &name, folder),
@@ -757,8 +758,7 @@ impl Studio {
                     self.report_error("请填写新名称".into(), w, cx);
                     return;
                 }
-                self.run_async_as(
-                    "正在重命名资源",
+                self.run_async(
                     w,
                     cx,
                     move || source.change(&path, Some(&name)),
@@ -813,8 +813,7 @@ impl Studio {
 
     fn delete_resource(&mut self, path: String, w: &mut Window, cx: &mut Context<Self>) {
         let source = self.source.clone();
-        self.run_async_as(
-            "正在删除资源",
+        self.run_async(
             w,
             cx,
             move || source.change(&path, None),
@@ -838,8 +837,7 @@ impl Studio {
         }
         let source = self.source.clone();
         let target = parent;
-        self.run_async_as(
-            "正在移动资源",
+        self.run_async(
             w,
             cx,
             move || {
@@ -899,8 +897,7 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let source = self.source.clone();
-        self.run_async_as(
-            "正在检查导入文件",
+        self.run_async(
             w,
             cx,
             move || source.plan_import(&parent, &paths),
@@ -969,8 +966,7 @@ impl Studio {
             return;
         }
         let source = self.source.clone();
-        self.run_async_as(
-            "正在导入资源",
+        self.run_async(
             w,
             cx,
             move || {
@@ -1018,8 +1014,7 @@ impl Studio {
                 Ok(Some(dest)) => {
                     let source = source.clone();
                     let path = path.clone();
-                    s.run_async_as(
-                        "正在导出文件",
+                    s.run_async(
                         w,
                         cx,
                         move || source.export_file(&path, &dest),
@@ -1070,8 +1065,7 @@ impl Studio {
         let source = self.source.clone();
         let file = path.clone();
         if let Some(format) = image_format(&path) {
-            self.run_async_as(
-                "正在打开图片",
+            self.run_async(
                 w,
                 cx,
                 move || source.read_binary(&file),
@@ -1088,8 +1082,7 @@ impl Studio {
             );
             return;
         }
-        self.run_async_as(
-            "正在打开文件",
+        self.run_async(
             w,
             cx,
             move || source.read(&file),
@@ -1188,6 +1181,9 @@ impl Studio {
         let Some(draft) = self.documents.drafts.get(&key) else {
             return;
         };
+        if self.documents.saving.as_deref() == Some(key.as_str()) {
+            return;
+        }
         let file = key.trim_start_matches('/').to_owned();
         if !self.documents.writable(&file) {
             self.report_error("此文件只读".into(), w, cx);
@@ -1198,29 +1194,34 @@ impl Studio {
         let source = self.source.clone();
         let path = key.clone();
         let maintenance = matches!(self.source, Workspace::Maintenance(_));
-        self.run_async_as(
-            "正在保存文件",
+        self.documents.saving = Some(key);
+        self.run_async(
             w,
             cx,
             move || source.save(&file, &original, &text),
-            move |s, result, w, cx| match result {
-                Ok(saved) => {
-                    if let Some(draft) = s.documents.drafts.get_mut(&path) {
-                        draft.saved = SavedText::new(saved.text);
-                    }
-                    if let Some(app) = saved.app {
-                        s.apply_summary(app, cx);
-                    }
-                    if let Some(effect) = saved.effect {
-                        s.toast(effect, w, cx);
-                    } else {
-                        s.toast("已保存", w, cx);
-                    }
-                    if !maintenance || saved.effect.is_none() {
-                        s.reload_scope(w, cx);
-                    }
+            move |s, result, w, cx| {
+                if s.documents.saving.as_deref() == Some(path.as_str()) {
+                    s.documents.saving = None;
                 }
-                Err(error) => s.report_error(error, w, cx),
+                match result {
+                    Ok(saved) => {
+                        if let Some(draft) = s.documents.drafts.get_mut(&path) {
+                            draft.saved = SavedText::new(saved.text);
+                        }
+                        if let Some(app) = saved.app {
+                            s.apply_summary(app, cx);
+                        }
+                        if let Some(effect) = saved.effect {
+                            s.toast(effect, w, cx);
+                        } else {
+                            s.toast("已保存", w, cx);
+                        }
+                        if !maintenance || saved.effect.is_none() {
+                            s.reload_scope(w, cx);
+                        }
+                    }
+                    Err(error) => s.report_error(error, w, cx),
+                }
             },
         );
     }
@@ -1236,17 +1237,5 @@ impl Studio {
             *existing = app;
         }
         cx.notify();
-    }
-
-    /// 编辑器内的资源操作与当前工作区绑定，完成后仍提交到同一工作区。
-    pub(super) fn run_async_as<T: Send + 'static>(
-        &mut self,
-        _label: &'static str,
-        w: &Window,
-        cx: &mut Context<Self>,
-        work: impl FnOnce() -> Result<T, String> + Send + 'static,
-        done: impl FnOnce(&mut Self, Result<T, String>, &mut Window, &mut Context<Self>) + 'static,
-    ) {
-        self.run_async(w, cx, work, done);
     }
 }

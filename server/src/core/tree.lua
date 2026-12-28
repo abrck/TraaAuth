@@ -1,5 +1,6 @@
 local fio = require("fio")
 local digest = require("digest")
+local utf8 = require("utf8")
 local data_dir = fio.abspath(os.getenv("TRAAUTH_DATA") or "data")
 local project_path = os.getenv("TRAAUTH_PROJECT")
 local project_dir = project_path and project_path ~= "" and fio.abspath(project_path)
@@ -34,6 +35,50 @@ local function hidden(name)
         or lower:match("%.pfx$")
 end
 
+-- 桌面端 workspace::visible 接受的名称。扫描、读取、创建和上传共用这份规则，
+-- 外部写入的非法名称不发布，避免整个工作区因为一个文件不可用。
+local unicode_spaces = {
+    [" "] = true,
+    ["\194\133"] = true,
+    ["\194\160"] = true,
+    ["\225\154\128"] = true,
+    ["\226\128\128"] = true,
+    ["\226\128\129"] = true,
+    ["\226\128\130"] = true,
+    ["\226\128\131"] = true,
+    ["\226\128\132"] = true,
+    ["\226\128\133"] = true,
+    ["\226\128\134"] = true,
+    ["\226\128\135"] = true,
+    ["\226\128\136"] = true,
+    ["\226\128\137"] = true,
+    ["\226\128\138"] = true,
+    ["\226\128\168"] = true,
+    ["\226\128\169"] = true,
+    ["\226\128\175"] = true,
+    ["\226\129\159"] = true,
+    ["\227\128\128"] = true,
+}
+
+local function visible(name)
+    if type(name) ~= "string" or not utf8.len(name) or hidden(name) then
+        return false
+    end
+    if name:sub(-1) == " " or name:sub(-1) == "." then
+        return false
+    end
+    -- ASCII 控制字符、路径和通配符，以及 UTF-8 的 C1 控制字符。
+    if name:find('[%c/\\:*?"<>|]') or name:find("\194[\128-\159]") then
+        return false
+    end
+    for ch in name:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
+        if not unicode_spaces[ch] then
+            return true
+        end
+    end
+    return false
+end
+
 local function file_stamp(stat)
     return ("%s:%s:%.9f"):format(stat.ino, stat.size, stat.mtime)
 end
@@ -54,7 +99,7 @@ local function scan(directory, maintenance)
         if stat:is_dir() then
             name = name .. "/"
             for _, child in ipairs(assert(fio.listdir(file))) do
-                if not hidden(child) then
+                if visible(child) then
                     visit(file .. "/" .. child, name .. child)
                 end
             end
@@ -131,7 +176,7 @@ end
 local function indexed_file(path)
     local file = path:sub(2)
     for name in file:gmatch("[^/]+") do
-        if name == "." or name == ".." or hidden(name) then
+        if not visible(name) then
             return {}
         end
     end
@@ -159,7 +204,7 @@ end
 return {
     core_sources = core_sources,
     template_roots = { "/templates/ui/", "/templates/backend/", "/templates/config/" },
-    hidden = hidden,
+    visible = visible,
     template_script = function(path)
         return path:match("^/templates/backend/.+%.lua$")
             or path:match("^/templates/config/.+%.lua$")

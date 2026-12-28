@@ -30,18 +30,28 @@ end
 local stdlib = { string = string, table = table }
 local raw_rep, raw_concat = stdlib.string.rep, stdlib.table.concat
 
+-- 标准库会把数字字符串按数字处理并截断取整。预留必须按实际生效的整数计算，
+-- 否则传入 "67108864" 之类的计数会跳过预留，在单条指令里分配整段结果。
+local function to_integer(value)
+    local number = tonumber(value)
+    if number then
+        return math.floor(number)
+    end
+end
+
 -- 这两个函数在单条指令里分配整段结果，先按输出长度预留。直接替换标准库函数，
 -- 字符串方法（"x":rep）也会经过检查；受限调用之外 ceiling 为空，行为不变。
 stdlib.string.rep = function(value, count, sep)
     local unit = text_size(value)
-    if unit and type(count) == "number" and count > 0 then
-        local total = unit * count
+    local n = to_integer(count)
+    if unit and n and n > 0 then
+        local total = unit * n
         if sep ~= nil then
             local part = text_size(sep)
             if not part then
                 return raw_rep(value, count, sep)
             end
-            total = total + part * (count - 1)
+            total = total + part * (n - 1)
         end
         reserve(total)
     end
@@ -51,9 +61,9 @@ end
 stdlib.table.concat = function(list, sep, first, last)
     if type(list) == "table" then
         local count = #list
-        local from = first == nil and 1 or first
-        local to = last == nil and count or last
-        if type(from) == "number" and type(to) == "number" and from % 1 == 0 and to % 1 == 0 then
+        local from = first == nil and 1 or to_integer(first)
+        local to = last == nil and count or to_integer(last)
+        if from and to then
             local gap = 0
             local valid = sep == nil
             if not valid then
@@ -90,7 +100,9 @@ local function compile(source, filename)
     return chunk
 end
 
-local function limited(fn, ...)
+-- 单次受限调用默认最多执行 20 万条指令。按范围的批量操作可显式传入更大的有界预算。
+local default_instructions = 200000
+local function limited_with(max_instructions, fn, ...)
     -- 指令钩子开启期间反复录制短 trace。仅在这段不让出执行权的业务调用内暂停编译。
     local running = jit.status()
     if running then
@@ -111,7 +123,7 @@ local function limited(fn, ...)
             end
         end
         instructions = instructions + 1
-        if instructions > 200000 then
+        if instructions > max_instructions then
             abort("main.lua 超出执行指令上限")
         end
     end, "", 1)
@@ -125,6 +137,10 @@ local function limited(fn, ...)
         error(result, 0)
     end
     return result
+end
+
+local function limited(fn, ...)
+    return limited_with(default_instructions, fn, ...)
 end
 
 local function reader(files)
@@ -241,6 +257,8 @@ end
 return {
     compile = compile,
     limited = limited,
+    limited_with = limited_with,
+    default_instructions = default_instructions,
     reader = reader,
     environment = environment,
     reject = reject,

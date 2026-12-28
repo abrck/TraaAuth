@@ -535,6 +535,18 @@ impl Studio {
     }
 
     pub(super) fn dialog_failed(&mut self, error: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self
+            .source
+            .connection()
+            .is_some_and(|conn| !conn.api.signed_in())
+        {
+            // 凭据失效时关闭对话框并进入重新验证，错误不能只留在弹窗里。
+            if self.dialog.is_some() {
+                self.dialog_finished(w, cx);
+            }
+            login::unauthorized(self, w, cx);
+            return;
+        }
         if let Some(dialog) = &mut self.dialog {
             dialog.busy = false;
             dialog.error = Some(error);
@@ -697,6 +709,7 @@ impl Studio {
             let ok_text = cmd["label"].as_str().unwrap_or("确认").to_owned();
             w.open_alert_dialog(cx, move |alert, _, _| {
                 let studio = studio.clone();
+                let cancel_studio = studio.clone();
                 let cmd = cmd.clone();
                 let ctx = ctx.clone();
                 let form = form.clone();
@@ -715,6 +728,18 @@ impl Studio {
                         studio.update(cx, |s, cx| {
                             s.execute(cmd, ctx, form, result_ctx, from_dialog, w, cx);
                         });
+                        true
+                    })
+                    .on_cancel(move |_, _, cx| {
+                        // 取消确认后回到对话框继续编辑，提交按钮要恢复可用。
+                        if from_dialog == Some(true) {
+                            cancel_studio.update(cx, |s, cx| {
+                                if let Some(dialog) = &mut s.dialog {
+                                    dialog.busy = false;
+                                    cx.notify();
+                                }
+                            });
+                        }
                         true
                     })
             });
@@ -796,6 +821,12 @@ impl Studio {
         };
         let key = prepared.key();
         if !self.pending.insert(key.clone()) {
+            if from_dialog == Some(true)
+                && let Some(dialog) = &mut self.dialog
+            {
+                dialog.busy = false;
+                cx.notify();
+            }
             return;
         }
         match chunked {

@@ -249,7 +249,7 @@ jobs:
         run: >
           TRAAUTH_TEST_IMAGE=traaauth:ci
           bash server/tests/live.sh
-          data activity diagnostics hpke sandbox sdk-call
+          data activity diagnostics hpke sandbox limits sdk-call
           workbench maintenance manage management projects online duplex encrypted sdk-timing
 
   typos:

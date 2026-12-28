@@ -18,8 +18,7 @@ static inline int traa_logout(traa_client* c) {
     if (traa_authorized(c)) {
         json_object *input= json_object_new_object(), *out= NULL;
         rc= traa_detail_exchange(c, "logout", input, &out);
-        if (!rc &&
-            !json_object_get_boolean(traa_detail_field(out, "logged_out")))
+        if (!rc && !traa_detail_true_field(out, "logged_out"))
             rc= TRAA_VERIFY;
         json_object_put(out);
         json_object_put(input);
@@ -192,9 +191,15 @@ static inline int traa_unbind(traa_client* c, unsigned* remaining) {
         return TRAA_INVALID;
     json_object *in= json_object_new_object(), *out= NULL;
     int rc= traa_detail_exchange(c, "unbind", in, &out);
-    if (!rc && remaining)
-        *remaining=
-            (unsigned)json_object_get_int(traa_detail_field(out, "remaining"));
+    if (!rc) {
+        json_object* left= traa_detail_field(out, "remaining");
+        if (!traa_detail_true_field(out, "unbound") ||
+            !json_object_is_type(left, json_type_int) ||
+            json_object_get_int(left) < 0)
+            rc= TRAA_VERIFY;
+        else if (remaining)
+            *remaining= (unsigned)json_object_get_int(left);
+    }
     if (rc <= 0 || rc == 401) {
         traa_detail_stop(c, rc);
         traa_detail_join_worker(c);

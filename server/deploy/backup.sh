@@ -25,7 +25,7 @@ case "${1:-}" in
         trap 'rm -f -- "$tmp"' EXIT
         tar -C "$server/.." -czf "$tmp" server sdk .dockerignore LICENSE rust-toolchain.toml \
             scripts/package_desktop.py scripts/TraaAuth.sh docs/NATIVE.md \
-            client/src client/assets client/licenses client/app.rc client/build.rs client/Cargo.toml \
+            client/src client/assets client/licenses client/examples client/app.rc client/build.rs client/Cargo.toml \
             client/Cargo.lock client/clippy.toml client/deny.toml
         tar -tzf "$tmp" >/dev/null
         ln -T -- "$tmp" "$dest"
@@ -46,6 +46,7 @@ case "${1:-}" in
             server/workbench/ui/Maintenance.json server/templates/backend/main.lua \
             server/workbench/commands/main.lua server/templates/ui/App.json server/templates/config/policy.lua \
             sdk/lua/traaauth.lua client/Cargo.toml client/Cargo.lock client/src/main.rs client/build.rs \
+            client/examples/ai_recipes/Cargo.toml \
             scripts/package_desktop.py scripts/TraaAuth.sh docs/NATIVE.md LICENSE rust-toolchain.toml >/dev/null
         mkdir -m 700 -- "$3"
         tar -C "$3" -xzf "$2" --keep-old-files

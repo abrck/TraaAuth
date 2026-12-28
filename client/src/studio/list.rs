@@ -230,7 +230,7 @@ fn row_element(spec: &RowSpec, row: &Value, entity: &Entity<Studio>, cx: &App) -
             .text_color(cx.theme().muted_foreground),
     );
     let mut texts = v_flex().flex_1().min_w_0().gap_0p5();
-    texts = texts.child(Label::new(title).truncate());
+    texts = texts.child(Label::new(title.clone()).truncate());
     if let Some(subtitle) = subtitle {
         texts = texts.child(
             Label::new(subtitle)
@@ -247,6 +247,15 @@ fn row_element(spec: &RowSpec, row: &Value, entity: &Entity<Studio>, cx: &App) -
     }
     if let Some(open) = spec.open {
         let button_label = open["label"].as_str().unwrap_or_default().to_owned();
+        let mut accessible = button_label;
+        if !title.is_empty() {
+            if accessible.is_empty() {
+                accessible = format!("打开 {title}");
+            } else {
+                accessible.push(' ');
+                accessible.push_str(&title);
+            }
+        }
         let tone = open["tone"].as_str().unwrap_or("default").to_owned();
         let icon = open["icon"]
             .as_str()
@@ -258,10 +267,11 @@ fn row_element(spec: &RowSpec, row: &Value, entity: &Entity<Studio>, cx: &App) -
                 .small()
                 .ghost()
                 .icon(icon)
-                .accessibility_label(button_label.clone())
-                .tooltip(button_label)
+                .accessibility_label(accessible.clone())
+                .tooltip(accessible)
                 .when(tone == "primary", |button| button.primary())
                 .on_click(move |_, w, cx| {
+                    cx.stop_propagation();
                     let (entity, command, mut ctx, row) =
                         (entity.clone(), command.clone(), ctx.clone(), row.clone());
                     ctx.row = Some(row);
@@ -272,12 +282,17 @@ fn row_element(spec: &RowSpec, row: &Value, entity: &Entity<Studio>, cx: &App) -
     if !spec.actions.is_empty() {
         let commands = spec.actions.to_vec();
         let (entity, ctx, row) = (entity.clone(), ctx.clone(), row.clone());
+        let menu_label = if title.is_empty() {
+            "更多操作".to_owned()
+        } else {
+            format!("{title} 的更多操作")
+        };
         trailing = trailing.child(
             Button::new(SharedString::from(format!("list-menu-{}-{id}", spec.at)))
                 .small()
                 .ghost()
                 .icon(IconName::Ellipsis)
-                .accessibility_label("更多操作")
+                .accessibility_label(menu_label)
                 .tooltip("更多操作")
                 .dropdown_menu(move |mut menu, _, _| {
                     for command in &commands {

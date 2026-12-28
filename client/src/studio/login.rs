@@ -89,11 +89,10 @@ impl Studio {
         if self.source.connection().is_some() {
             return;
         }
-        if let Some(form) = &self.login {
-            if !form.url.is_empty() {
-                self.cancel_login(w, cx);
-                return;
-            }
+        let loaded = self.login.as_ref().is_some_and(|form| !form.url.is_empty());
+        if loaded {
+            self.drop_login_description(w, cx);
+        } else if let Some(form) = &self.login {
             form.clear_token(w, cx);
         }
         if !self.message.is_empty() {
@@ -108,14 +107,34 @@ impl Studio {
     }
 
     fn reset_login(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.login_task.take().is_some() {
-            self.scope_busy = false;
-        }
+        self.login_seq += 1;
+        self.scope_busy = false;
         self.login = None;
-        if self.source.connection().is_none() {
+        if let Some(url) = self.source.connection().map(|conn| conn.url.clone()) {
+            // 重新验证时仍保留服务器地址，失败或取消后可以再次提交令牌。
+            let mut form = LoginForm::new(w, cx);
+            form.url.clone_from(&url);
+            form.address
+                .update(cx, |input, cx| input.set_value(url, w, cx));
+            self.login = Some(form);
+            self.focus_token(w, cx);
+        } else {
             rekey(self, String::new(), w, cx);
             self.login = Some(LoginForm::new(w, cx));
             self.focus_address(w, cx);
+        }
+        cx.notify();
+    }
+
+    /// 丢弃已加载的登录描述和令牌，保留正在编辑的地址。
+    fn drop_login_description(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.login {
+            form.url.clear();
+            form.page = None;
+            form.clear_token(w, cx);
+        }
+        if self.source.connection().is_none() {
+            rekey(self, String::new(), w, cx);
         }
         cx.notify();
     }
@@ -133,7 +152,10 @@ impl Studio {
             Ok(url) => Some(url),
             Err(error) => {
                 self.message = error;
-                self.reset_login(w, cx);
+                if self.source.connection().is_none() {
+                    self.drop_login_description(w, cx);
+                }
+                cx.notify();
                 None
             }
         }
@@ -165,6 +187,8 @@ impl Studio {
         form.address
             .update(cx, |input, cx| input.set_value(url.clone(), w, cx));
         self.message.clear();
+        self.login_seq += 1;
+        let generation = self.login_seq;
         self.scope_busy = true;
         cx.notify();
         let target = url.clone();
@@ -173,6 +197,9 @@ impl Studio {
             cx,
             move || Remote::login(&target).map(|page| (target, page)),
             move |s, result, w, cx| {
+                if s.login_seq != generation {
+                    return;
+                }
                 s.scope_busy = false;
                 match result {
                     Ok((url, page)) => {
@@ -186,14 +213,13 @@ impl Studio {
                     }
                     Err(error) => {
                         s.message = error;
-                        if s.login
-                            .as_ref()
-                            .and_then(|form| form.page.as_ref())
-                            .is_some()
-                        {
-                            s.focus_token(w, cx);
-                        } else {
+                        if s.source.connection().is_some() {
+                            // 重新验证失败：保留服务器地址，可以再次提交令牌。
                             s.reset_login(w, cx);
+                        } else {
+                            // 加载登录描述失败：保留正在编辑的地址，重试或修改后再次加载。
+                            s.drop_login_description(w, cx);
+                            s.focus_address(w, cx);
                         }
                     }
                 }
@@ -208,19 +234,27 @@ impl Studio {
         let Some(url) = self.login_url(w, cx) else {
             return;
         };
-        let Some(form) = &mut self.login else { return };
-        if !form.url.is_empty() && form.url != url {
-            self.cancel_login(w, cx);
-            return;
-        }
+        let Some(form) = &self.login else { return };
+        let stale = !form.url.is_empty() && form.url != url;
         let token = form.token.read(cx).value().trim().to_owned();
         form.clear_token(w, cx);
+        if stale {
+            // 地址已经改变：丢弃旧地址的登录描述，按新地址重新校验后再提交凭据。
+            if let Some(form) = &mut self.login {
+                form.url.clear();
+                form.page = None;
+            }
+            rekey(self, String::new(), w, cx);
+        }
+        let loaded = self.login.as_ref().is_some_and(|form| form.page.is_some());
         let api = Remote::new(&url, &token);
         match api {
-            Ok(api) if form.page.is_some() => self.sign_in(url, api, w, cx),
+            Ok(api) if loaded => self.sign_in(url, api, w, cx),
             Ok(api) => self.fetch_login(url, Some(api), w, cx),
             Err(error) => {
-                form.url = url;
+                if let Some(form) = &mut self.login {
+                    form.url = url;
+                }
                 self.message = error;
                 self.focus_token(w, cx);
                 cx.notify();
@@ -242,9 +276,13 @@ impl Studio {
             self.login = None;
             self.message.clear();
             self.reload_scope(w, cx);
+            // 401 失败的数据槽保留错误，目录未变时快照不会重载页面，这里重新请求当前页数据。
+            self.load_page_data(w, cx);
             cx.notify();
             return;
         }
+        self.login_seq += 1;
+        let generation = self.login_seq;
         self.scope_busy = true;
         self.message.clear();
         cx.notify();
@@ -263,6 +301,9 @@ impl Studio {
                 Ok((snapshot, apps, api_for_task))
             },
             move |s, result, w, cx| {
+                if s.login_seq != generation {
+                    return;
+                }
                 s.scope_busy = false;
                 match result {
                     Ok((snapshot, apps, api)) => {
@@ -270,7 +311,7 @@ impl Studio {
                             url: url.clone(),
                             api,
                         };
-                        s.bind(Workspace::Workbench(conn), cx);
+                        s.bind(Workspace::Workbench(conn), w, cx);
                         s.apps = apps;
                         s.login = None;
                         s.message.clear();
@@ -609,10 +650,19 @@ pub(super) fn choose_server(
     }
 }
 
-pub(super) fn start_other_server(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) {
+pub(super) fn start_other_server(
+    studio: &mut Studio,
+    address: String,
+    w: &mut Window,
+    cx: &mut Context<Studio>,
+) {
     studio.confirm_leave(
         move |s, w, cx| {
             reset_to_login(s, w, cx);
+            if !address.is_empty() {
+                s.set_login_address(address, w, cx);
+                s.load_login(w, cx);
+            }
         },
         w,
         cx,
@@ -623,7 +673,7 @@ pub(super) fn reset_to_login(studio: &mut Studio, w: &mut Window, cx: &mut Conte
     if let Some(conn) = studio.source.connection() {
         conn.api.revoke();
     }
-    studio.bind(Workspace::Disconnected, cx);
+    studio.bind(Workspace::Disconnected, w, cx);
     studio.login = None;
     studio.commands = Rc::default();
     studio.center_label = "管理软件".into();

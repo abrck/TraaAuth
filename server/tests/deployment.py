@@ -143,12 +143,12 @@ def main():
                 config = manage(endpoint, "runtime_config", workspace="workbench")
                 login = login_page(endpoint)
                 assert login["brand"] == config["brand"] and login["blocks"]
-                assert config["brand"] == "TraaAuth" and config["config"]["home"] == "start"
+                assert config["brand"] == "TraaAuth" and config["config"]["home"] == "software"
                 for page in ("Login.json", "Maintenance.json", "Manual.json"):
                     assert f"/workbench/ui/{page}" in config["entries"]
                 path = "/workbench/ui/App.json"
                 original = manage(endpoint, "read_resource", workspace="workbench", path=path)["text"]
-                custom = original.replace("工作台资源", "恢复测试")
+                custom = original.replace('"home": "software"', '"home": "manual"')
                 assert original != custom and config["commands"] and "contents" not in config
                 manage(endpoint, "save_source", workspace="workbench", path=path,
                        expected=original, source=custom)

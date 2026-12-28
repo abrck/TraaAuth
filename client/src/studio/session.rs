@@ -4,8 +4,8 @@ use gpui_kit::component::{WindowExt, button::ButtonVariant};
 use std::sync::Arc;
 
 impl Studio {
-    pub(super) fn bind(&mut self, source: Workspace, _cx: &mut Context<Self>) {
-        self.login_task = None;
+    pub(super) fn bind(&mut self, source: Workspace, w: &mut Window, cx: &mut Context<Self>) {
+        self.login_seq += 1;
         self.scope_busy = false;
         self.inflight = 0;
         self.page.clear();
@@ -28,6 +28,14 @@ impl Studio {
         self.doc_active.clear();
         self.source = source;
         self.app = Value::Null;
+        // 备注属于服务器，切换范围时换成当前服务器的记录，避免把上一台的备注写过去。
+        let note = self
+            .source
+            .connection()
+            .and_then(|conn| self.desk.borrow().history.server_notes.get(&conn.url).cloned())
+            .unwrap_or_default();
+        self.server_note_input
+            .update(cx, |input, cx| input.set_value(note, w, cx));
     }
 
     /// 切换范围前处理未保存的草稿：有草稿时确认，确认后执行 action。
@@ -92,10 +100,8 @@ impl Studio {
             }
         }
         if let Some(files) = snapshot.files {
-            let previous_home = self.catalog.home.clone();
             self.documents.access = files.access;
             self.documents.files = files.entries.into();
-            self.documents.images.retain(|key, _| key.starts_with('/'));
             match files.catalog {
                 Ok(model) => {
                     let home = model.home.clone();
@@ -108,7 +114,7 @@ impl Studio {
                     let valid = self.catalog.page(&self.page).is_some();
                     if !valid {
                         self.navigate(home, None, w, cx);
-                    } else if self.page == previous_home || true {
+                    } else {
                         let page = self.page.clone();
                         self.navigate(page, None, w, cx);
                     }
@@ -211,6 +217,7 @@ impl Studio {
                                             },
                                             id,
                                         ),
+                                        w,
                                         cx,
                                     );
                                 }
@@ -273,6 +280,7 @@ impl Studio {
                                             url: conn.url,
                                             api: conn.api,
                                         }),
+                                        w,
                                         cx,
                                     );
                                 }
@@ -324,6 +332,7 @@ impl Studio {
                                             url: conn.url,
                                             api: conn.api,
                                         }),
+                                        w,
                                         cx,
                                     );
                                 }
@@ -366,7 +375,8 @@ impl Studio {
         self.edit_file(path, line, w, cx);
     }
 
-    pub(super) fn reload_apps(&mut self, w: &Window, cx: &mut Context<Self>) {
+    /// 刷新软件列表并同步当前软件摘要，再按最新摘要刷新当前页面和页内表单默认值。
+    pub(super) fn reload_apps(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(conn) = self.source.connection().cloned() else {
             return;
         };
@@ -374,11 +384,18 @@ impl Studio {
             w,
             cx,
             move || conn.api.list_apps(None),
-            |s, result, _, cx| {
+            |s, result, w, cx| {
                 if let Ok(apps) = result {
+                    if let Workspace::Cloud(_, id) = &s.source
+                        && let Some(app) = apps
+                            .iter()
+                            .find(|app| app["id"].as_str() == Some(id.as_str()))
+                    {
+                        s.app = app.clone();
+                    }
                     s.apps = apps;
-                    cx.notify();
                 }
+                s.refresh_page(w, cx);
             },
         );
     }
@@ -421,7 +438,7 @@ impl Studio {
             return;
         }
         if url.is_empty() {
-            login::start_other_server(self, w, cx);
+            login::start_other_server(self, String::new(), w, cx);
             return;
         }
         if self.source.connection().is_some_and(|conn| conn.url == url) {
@@ -430,9 +447,7 @@ impl Studio {
         if crate::activate(&self.desk, &url, Some(w.window_handle().window_id()), cx) {
             return;
         }
-        login::start_other_server(self, w, cx);
-        self.set_login_address(url, w, cx);
-        self.load_login(w, cx);
+        login::start_other_server(self, url, w, cx);
     }
 
     pub(super) fn command(&mut self, id: &str, w: &mut Window, cx: &mut Context<Self>) {
@@ -442,9 +457,11 @@ impl Studio {
                     self.load_login(w, cx);
                 } else if self.page_has_explorer() {
                     self.reload_scope(w, cx);
+                } else if matches!(self.source, Workspace::Cloud(..)) {
+                    // 先取最新软件摘要，再刷新当前页面。
+                    self.reload_apps(w, cx);
                 } else {
                     self.refresh_page(w, cx);
-                    self.reload_apps(w, cx);
                 }
             }
             "preferences" | "manual" => {

@@ -152,7 +152,8 @@ static inline int traa_detail_cipher(traa_detail_wire* wire, int direction,
                           encrypt) == 1 &&
         (encrypt ||
          EVP_CIPHER_CTX_ctrl(ctx, EVP_CTRL_AEAD_SET_TAG, 16, buf + len) == 1) &&
-        EVP_CipherUpdate(ctx, NULL, &n, aad, strlen((const char*)aad)) == 1 &&
+        EVP_CipherUpdate(ctx, NULL, &n, aad, (int)strlen((const char*)aad)) ==
+            1 &&
         EVP_CipherUpdate(ctx, buf, &n, buf, len) == 1 &&
         EVP_CipherFinal_ex(ctx, buf + n, &tail) == 1 && n + tail == len &&
         (!encrypt ||

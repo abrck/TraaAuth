@@ -454,7 +454,11 @@ fn parse_apps(mut result: Value, id: Option<&Value>) -> Result<Vec<Value>, Strin
     if result.get("software") != id {
         return Err("软件列表与请求范围不一致，请刷新".into());
     }
-    let Value::Array(apps) = result["apps"].take() else {
+    // get_mut 对非对象返回 None；响应根为非对象 JSON 时 IndexMut 会 panic。
+    let Some(apps) = result.get_mut("apps").map(Value::take) else {
+        return Err("软件列表格式不正确".into());
+    };
+    let Value::Array(apps) = apps else {
         return Err("软件列表格式不正确".into());
     };
     if id.is_some() && apps.len() != 1 {
@@ -668,6 +672,10 @@ mod tests {
         assert!(parse_apps(json!({"software":"a","apps":[app,app]}), id).is_err());
         assert!(parse_apps(json!({"apps":[app,app]}), None).is_err());
         assert_eq!(parse_apps(json!({"apps":[]}), None), Ok(vec![]));
+        assert!(parse_apps(json!([]), None).is_err());
+        assert!(parse_apps(json!("x"), None).is_err());
+        assert!(parse_apps(json!(0), None).is_err());
+        assert!(parse_apps(json!(false), None).is_err());
     }
 
     #[test]
@@ -778,5 +786,25 @@ mod tests {
             );
         }
         assert_eq!(accepted.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn rejected_token_is_revoked_after_401() {
+        let body = r#"{"error":"管理令牌无效"}"#;
+        let response = format!(
+            "HTTP/1.1 401 Unauthorized\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let port = serve(
+            response,
+            false,
+            Arc::new(std::sync::atomic::AtomicUsize::new(0)),
+        );
+        let remote = Remote::new(&format!("127.0.0.1:{port}"), "test-token").expect("构建管理连接");
+        let error = remote.list_apps(None).expect_err("应拒绝错误令牌");
+        assert!(error.contains("401"), "{error}");
+        assert!(!remote.signed_in());
+        let error = remote.list_apps(None).expect_err("凭据已清除");
+        assert!(error.contains("重新验证"), "{error}");
     }
 }

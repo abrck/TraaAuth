@@ -1,4 +1,5 @@
 local utf8 = require("utf8")
+local fiber = require("fiber")
 local crypto = require("sdk.lua.openssl")
 local json = require("json")
 local clock = require("clock")
@@ -8,8 +9,16 @@ local sandbox = require("core.sandbox")
 local report = require("core.diagnostics")
 local signals = require("core.signals")
 local channel = require("core.channel")
-local limited, compile, reject = sandbox.limited, sandbox.compile, sandbox.reject
+local limited, limited_with, compile, reject =
+    sandbox.limited, sandbox.limited_with, sandbox.compile, sandbox.reject
 local templates, resources = {}, {}
+-- 终端业务输入 16 KiB；管理 invoke 沿用 32 KiB 信封。管理侧批量动作（导入、概览、批量会话失效）
+-- 在同类 16 MiB 堆限制下允许最多 600 万条指令，并放宽 Tarantool 默认 1 秒的 fiber slice 错误时限；
+-- 两者都是有界预算，结果仍在单次响应 64 KiB 以内。
+local public_input_limit = 16 * 1024
+local manage_input_limit = 32 * 1024
+local manage_instructions = 6000000
+local manage_slice = 4
 
 -- 编译结果与文件版本共存。每次请求仍然使用独立的环境和模块实例。
 local function cached(app)
@@ -317,9 +326,16 @@ local function transaction(scope, fn, ...)
 end
 
 function runtime.invoke(app, scope, action, input, client, session)
-    -- 调用封装自身的 16 KiB 上限由业务在队列入口校验（413），信封需留出封装余量。
-    if type(action) ~= "string" or type(input) ~= "table" or #json.encode(input) > 32768 then
-        return nil, 400, "请提供操作名和 32 KiB 以内的 JSON 参数"
+    if type(action) ~= "string" or type(input) ~= "table" then
+        return nil, 400, "请提供操作名和 JSON 对象参数"
+    end
+    local limited_bytes = scope == "manage" and manage_input_limit or public_input_limit
+    if #json.encode(input) > limited_bytes then
+        return nil,
+            400,
+            "请提供操作名和 "
+                .. (scope == "manage" and "32 KiB" or "16 KiB")
+                .. " 以内的 JSON 参数"
     end
     local issue = scope ~= "manage" and {}
     local notifications = {}
@@ -351,8 +367,26 @@ function runtime.invoke(app, scope, action, input, client, session)
         random_bytes = random_bytes,
         random = random,
     }
-    local result, status, reason =
-        transaction(scope, limited, dispatch, app, scope, action, ctx, issue, env)
+    local result, status, reason
+    if scope == "manage" then
+        -- 指令钩子只在 Lua 中逐条计数；存储与索引调用检查的是 fiber slice，批量管理动作需要先延长。
+        fiber.extend_slice(manage_slice)
+        result, status, reason = transaction(
+            scope,
+            limited_with,
+            manage_instructions,
+            dispatch,
+            app,
+            scope,
+            action,
+            ctx,
+            issue,
+            env
+        )
+    else
+        result, status, reason =
+            transaction(scope, limited, dispatch, app, scope, action, ctx, issue, env)
+    end
     if result then
         for id in pairs(notifications) do
             signals.wake(app.id, id)

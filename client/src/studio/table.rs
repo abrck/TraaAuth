@@ -152,6 +152,7 @@ pub(super) fn matches_keywords(query: &str, values: &[String]) -> bool {
     if query.trim().is_empty() {
         return true;
     }
+    let query = query.to_lowercase();
     let fields: Vec<String> = values.iter().map(|value| value.to_lowercase()).collect();
     query
         .split_whitespace()
@@ -175,6 +176,7 @@ pub(super) fn render_table(
         .as_array()
         .cloned()
         .unwrap_or_default();
+    let had_rows = !all_rows.is_empty();
     let search_local = s.local_search.get(at).cloned().unwrap_or_default();
     let rows: Vec<Value> = if search_local.trim().is_empty() {
         all_rows
@@ -379,7 +381,12 @@ pub(super) fn render_table(
         return body.child(Spinner::new().small()).into_any_element();
     }
     if rows.is_empty() {
-        let text = block["empty"].as_str().unwrap_or("暂无数据").to_owned();
+        let text = if had_rows && !search_local.trim().is_empty() {
+            "没有匹配的结果"
+        } else {
+            block["empty"].as_str().unwrap_or("暂无数据")
+        }
+        .to_owned();
         return body
             .child(Empty::new().header(EmptyHeader::new().title(EmptyTitle::new().child(text))))
             .into_any_element();
@@ -400,26 +407,26 @@ pub(super) fn render_table(
     if selectable {
         let entity2 = entity.clone();
         let at2 = at.to_owned();
-        let ids: Vec<String> = rows
+        let chosen: Vec<(String, Value)> = rows
             .iter()
-            .filter_map(|row| render::pointer(row, id_path).as_str().map(str::to_owned))
+            .filter_map(|row| {
+                let id = render::pointer(row, id_path).as_str()?.to_owned();
+                Some((id, row.clone()))
+            })
             .collect();
         header = header.child(
             TableHead::new().child(
                 Checkbox::new(SharedString::from(format!("select-all-{at}")))
                     .small()
+                    .accessibility_label("选择本页全部")
                     .checked(all_selected)
                     .on_change(move |value: &bool, _, cx| {
                         let value = *value;
-                        let (entity, at, ids) = (entity2.clone(), at2.clone(), ids.clone());
+                        let (entity, at, chosen) = (entity2.clone(), at2.clone(), chosen.clone());
                         entity.update(cx, |s, cx| {
                             let table = s.tables.entry(at).or_default();
-                            for id in &ids {
-                                if value {
-                                    table.selected.insert(id.clone());
-                                } else {
-                                    table.selected.remove(id);
-                                }
+                            for (id, row) in &chosen {
+                                table.mark(id.clone(), row.clone(), value);
                             }
                             cx.notify();
                         });
@@ -445,22 +452,20 @@ pub(super) fn render_table(
         let mut line = TableRow::new();
         if selectable && let Some(id) = &id {
             let checked = selected.contains(id);
-            let (entity2, at2, id2) = (entity.clone(), at.to_owned(), id.clone());
+            let (entity2, at2, id2, row2) =
+                (entity.clone(), at.to_owned(), id.clone(), row.clone());
             line = line.child(
                 TableCell::new().child(
                     Checkbox::new(SharedString::from(format!("sel-{at}-{id}")))
                         .small()
+                        .accessibility_label(format!("选择 {id}"))
                         .checked(checked)
                         .on_change(move |value: &bool, _, cx| {
                             let value = *value;
-                            let (entity, at, id) = (entity2.clone(), at2.clone(), id2.clone());
+                            let (entity, at, id, row) =
+                                (entity2.clone(), at2.clone(), id2.clone(), row2.clone());
                             entity.update(cx, |s, cx| {
-                                let table = s.tables.entry(at.clone()).or_default();
-                                if value {
-                                    table.selected.insert(id);
-                                } else {
-                                    table.selected.remove(&id);
-                                }
+                                s.tables.entry(at).or_default().mark(id, row, value);
                                 cx.notify();
                             });
                         }),
@@ -524,33 +529,43 @@ pub(super) fn render_table(
                 let commands = row_actions.clone();
                 let (entity3, ctx3, row3) = (entity.clone(), ctx.clone(), row.clone());
                 let id3 = id.unwrap_or_default();
+                let more_label = if id3.is_empty() {
+                    "更多操作".to_owned()
+                } else {
+                    format!("{id3} 的更多操作")
+                };
                 actions = actions.child(
                     Button::new(SharedString::from(format!("row-menu-{at}-{id3}")))
                         .xsmall()
                         .ghost()
                         .icon(IconName::Ellipsis)
-                        .accessibility_label("更多操作")
+                        .accessibility_label(more_label)
                         .tooltip("更多操作")
                         .dropdown_menu(move |mut menu, _, _| {
                             for command in &commands {
                                 let label =
                                     command["label"].as_str().unwrap_or_default().to_owned();
+                                let icon = command["icon"].as_str().and_then(render::icon_for);
+                                let danger = command["tone"].as_str() == Some("danger");
                                 let (entity, command, ctx, row) =
                                     (entity3.clone(), command.clone(), ctx3.clone(), row3.clone());
-                                menu = menu.item(PopupMenuItem::new(label).on_click(
-                                    move |_, w, cx| {
-                                        let (entity, command, mut ctx, row) = (
-                                            entity.clone(),
-                                            command.clone(),
-                                            ctx.clone(),
-                                            row.clone(),
-                                        );
-                                        ctx.row = Some(row);
-                                        entity.update(cx, |s, cx| {
-                                            s.trigger_command(&command, ctx, w, cx)
-                                        });
-                                    },
-                                ));
+                                menu = menu.item(
+                                    PopupMenuItem::new(label)
+                                        .when_some(icon, |item, icon| item.icon(icon))
+                                        .when(danger, |item| item.danger())
+                                        .on_click(move |_, w, cx| {
+                                            let (entity, command, mut ctx, row) = (
+                                                entity.clone(),
+                                                command.clone(),
+                                                ctx.clone(),
+                                                row.clone(),
+                                            );
+                                            ctx.row = Some(row);
+                                            entity.update(cx, |s, cx| {
+                                                s.trigger_command(&command, ctx, w, cx)
+                                            });
+                                        }),
+                                );
                             }
                             menu
                         }),
@@ -598,6 +613,9 @@ impl Studio {
             return;
         };
         let slot_key = format!("table:{page}:{at}");
+        if self.data.get(&slot_key).is_some_and(|slot| slot.loading) {
+            return;
+        }
         let after = self
             .data
             .get(&slot_key)
@@ -672,7 +690,6 @@ impl Studio {
         let name = export["name"].as_str().unwrap_or("export.csv").to_owned();
         let columns = export["columns"].as_array().cloned().unwrap_or_default();
         let rows_path = block["rows"].as_str().unwrap_or("/items").to_owned();
-        let id_path = block["id_path"].as_str().unwrap_or("/id").to_owned();
         let slot_key = format!("table:{page}:{at}");
         let current_rows = self
             .data
@@ -686,22 +703,20 @@ impl Studio {
             .unwrap_or_default();
         let rows = match scope.as_str() {
             "selected" => {
-                let selected = self
+                // 勾选保留跨页的行值，导出所选不只覆盖当前页。
+                let Some(table) = self
                     .tables
                     .get(at)
-                    .map(|state| state.selected.clone())
-                    .unwrap_or_default();
-                if selected.is_empty() {
+                    .filter(|table| !table.selected_rows.is_empty())
+                else {
                     w.push_notification(Notification::warning("请先勾选要导出的项"), cx);
                     return;
-                }
-                current_rows
-                    .into_iter()
-                    .filter(|row| {
-                        render::pointer(row, &id_path)
-                            .as_str()
-                            .is_some_and(|id| selected.contains(id))
-                    })
+                };
+                table
+                    .selected_rows
+                    .iter()
+                    .filter(|(id, _)| table.selected.contains(id))
+                    .map(|(_, row)| row.clone())
                     .collect::<Vec<_>>()
             }
             "all" => {
@@ -720,30 +735,12 @@ impl Studio {
                     w,
                     cx,
                     move || {
-                        let mut rows = Vec::new();
-                        let mut cursor: Option<Value> = None;
-                        for _ in 0..500 {
+                        collect_export_rows(&rows_path, |cursor| {
                             let mut bindings = bindings.clone();
-                            bindings.cursor = cursor.clone();
+                            bindings.cursor = cursor.cloned();
                             let prepared = forms::prepare_request(&request, &bindings)?;
-                            let result = call_prepared(&source, &app, &prepared)?;
-                            rows.extend(
-                                render::pointer(&result, &rows_path)
-                                    .as_array()
-                                    .cloned()
-                                    .unwrap_or_default(),
-                            );
-                            if rows.len() > 50_000 {
-                                return Err("导出行数超过 50000，请改用分批导出".into());
-                            }
-                            match result.get("after").filter(|value| !value.is_null()) {
-                                Some(after) if Some(after) != cursor.as_ref() => {
-                                    cursor = Some(after.clone());
-                                }
-                                _ => break,
-                            }
-                        }
-                        Ok(rows)
+                            call_prepared(&source, &app, &prepared)
+                        })
                     },
                     move |s, result, w, cx| match result {
                         Ok(rows) => s.write_export(name.clone(), columns, rows, w, cx),
@@ -792,6 +789,45 @@ impl Studio {
     }
 }
 
+const EXPORT_PAGES: usize = 2500;
+const EXPORT_ROWS: usize = 50_000;
+
+/// 逐页读取全部行；游标用尽才结束，超过页数或行数上限时报错而不是静默截断。
+fn collect_export_rows(
+    rows_path: &str,
+    mut fetch: impl FnMut(Option<&Value>) -> Result<Value, String>,
+) -> Result<Vec<Value>, String> {
+    let mut rows = Vec::new();
+    let mut cursor: Option<Value> = None;
+    let mut more = false;
+    for _ in 0..EXPORT_PAGES {
+        let result = fetch(cursor.as_ref())?;
+        rows.extend(
+            render::pointer(&result, rows_path)
+                .as_array()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        if rows.len() > EXPORT_ROWS {
+            return Err("导出行数超过 50000，请改用分批导出".into());
+        }
+        match result.get("after").filter(|value| !value.is_null()) {
+            Some(after) if Some(after) != cursor.as_ref() => {
+                cursor = Some(after.clone());
+                more = true;
+            }
+            _ => {
+                more = false;
+                break;
+            }
+        }
+    }
+    if more {
+        return Err("导出页数超过上限，请缩小筛选范围后分批导出".into());
+    }
+    Ok(rows)
+}
+
 fn write_csv(path: &std::path::Path, columns: &[Value], rows: &[Value]) -> Result<usize, String> {
     let mut file = tempfile::NamedTempFile::new_in(path.parent().ok_or("请选择导出目录")?)
         .map_err(|e| e.to_string())?;
@@ -819,4 +855,67 @@ fn write_csv(path: &std::path::Path, columns: &[Value], rows: &[Value]) -> Resul
     file.persist_noclobber(path)
         .map_err(|e| format!("导出失败，请选择新文件名。{e}"))?;
     Ok(rows.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{collect_export_rows, matches_keywords};
+    use serde_json::{Value, json};
+
+    #[test]
+    fn export_all_reads_every_page_and_reports_unfinished() {
+        let pages = [
+            json!({"items": [{"id": "a"}], "after": "p2"}),
+            json!({"items": [{"id": "b"}], "after": "p3"}),
+            json!({"items": [{"id": "c"}]}),
+        ];
+        let seen = std::cell::RefCell::new(Vec::new());
+        let mut index = 0;
+        let rows = collect_export_rows("/items", |cursor| {
+            seen.borrow_mut()
+                .push(cursor.and_then(Value::as_str).map(str::to_owned));
+            let page = pages[index].clone();
+            index += 1;
+            Ok(page)
+        })
+        .expect("导出全部");
+        assert_eq!(
+            *seen.borrow(),
+            [None, Some("p2".to_owned()), Some("p3".to_owned())]
+        );
+        assert_eq!(
+            rows.iter().map(|row| row["id"].clone()).collect::<Vec<_>>(),
+            [json!("a"), json!("b"), json!("c")]
+        );
+
+        // 游标没有前进时视为已到末页，避免死循环。
+        let mut calls = 0;
+        let stuck = collect_export_rows("/items", |_| {
+            calls += 1;
+            Ok(json!({"items": [{"id": calls}], "after": "same"}))
+        });
+        assert_eq!(
+            stuck.expect("重复游标结束").len(),
+            2,
+            "重复游标应停在第二次请求"
+        );
+        assert_eq!(calls, 2);
+
+        // 每页都有新游标但超过页数上限时必须报错，不能当作导出了全部。
+        let mut fetched = 0;
+        let capped = collect_export_rows("/items", |_| {
+            fetched += 1;
+            Ok(json!({"items": [{"id": fetched}], "after": fetched}))
+        });
+        assert!(capped.is_err());
+        assert_eq!(fetched, super::EXPORT_PAGES);
+    }
+
+    #[test]
+    fn local_search_ignores_case_of_the_query() {
+        let values = ["使用中 active".to_owned(), "ABC".to_owned()];
+        assert!(matches_keywords("ACTIVE", &values));
+        assert!(matches_keywords("abc", &values));
+        assert!(!matches_keywords("missing", &values));
+    }
 }

@@ -84,6 +84,8 @@ local function before_manage(ctx)
         or action == "issue_many"
         or action == "import_cards"
         or action == "import_preview"
+        or action == "import_text_preview"
+        or action == "import_text"
     then
         if not ctx.enabled then
             ctx.reject(409, "软件已停用")

@@ -25,6 +25,13 @@ static inline const char* traa_detail_text_field(json_object* obj,
                : NULL;
 }
 
+/* json-c 把非空字符串和非零数字也当作 true；协议的布尔字段只接受 JSON true。 */
+static inline int traa_detail_true_field(json_object* obj, const char* name) {
+    json_object* v= traa_detail_field(obj, name);
+    return json_object_is_type(v, json_type_boolean) &&
+           json_object_get_boolean(v);
+}
+
 static inline json_object* traa_detail_parse_object(const char* s, size_t len) {
     if (!s || !len || len > 98304)
         return NULL;

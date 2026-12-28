@@ -193,6 +193,57 @@ static int crypto_cases(void) {
     json_object_put(envelope);
     return 0;
 }
+/* 响应字段按 JSON 类型严格校验：json-c 的 get_boolean
+ * 把非空字符串和非零数字当作 true。 */
+static int response_cases(void) {
+    const char* fields= "{\"a\":true,\"b\":\"false\",\"c\":1,\"d\":false}";
+    json_object* obj= traa_detail_parse_object(fields, strlen(fields));
+    CHECK(obj && traa_detail_true_field(obj, "a") &&
+          !traa_detail_true_field(obj, "b") &&
+          !traa_detail_true_field(obj, "c") &&
+          !traa_detail_true_field(obj, "d") &&
+          !traa_detail_true_field(obj, "missing"));
+    json_object_put(obj);
+    const char* ok_text= "{\"status\":200,\"data\":{\"x\":1}}";
+    const char* array_text= "{\"status\":200,\"data\":[]}";
+    const char* empty_text= "{\"status\":200}";
+    const char* reject_text= "{\"status\":403,\"error\":\"denied\"}";
+    char detail[TRAA_DETAIL_MAX + 1]= "stale";
+    json_object* data= NULL;
+    json_object* msg= traa_detail_parse_object(ok_text, strlen(ok_text));
+    CHECK(msg && traa_detail_response(msg, &data, detail) == TRAA_OK && data);
+    json_object_put(data);
+    data= NULL;
+    json_object_put(msg);
+    msg= traa_detail_parse_object(array_text, strlen(array_text));
+    CHECK(msg && traa_detail_response(msg, &data, detail) == TRAA_OK && data);
+    json_object_put(data);
+    data= NULL;
+    json_object_put(msg);
+    msg= traa_detail_parse_object(empty_text, strlen(empty_text));
+    CHECK(msg && traa_detail_response(msg, &data, detail) == TRAA_VERIFY &&
+          !data);
+    json_object_put(msg);
+    msg= traa_detail_parse_object(reject_text, strlen(reject_text));
+    detail[0]= 0;
+    CHECK(msg && traa_detail_response(msg, &data, detail) == 403 && !data &&
+          !strcmp(detail, "denied"));
+    json_object_put(msg);
+    msg= json_object_new_object();
+    json_object_object_add(msg, "valid_for", json_object_new_double(2.5));
+    CHECK(traa_detail_expiry(msg, 1000) == 3500);
+    json_object_object_del(msg, "valid_for");
+    json_object_object_add(msg, "valid_for", json_object_new_int(86401));
+    CHECK(traa_detail_expiry(msg, 1000) == 0);
+    json_object_object_del(msg, "valid_for");
+    json_object_object_add(msg, "valid_for", json_object_new_int(0));
+    CHECK(traa_detail_expiry(msg, 1000) == 0);
+    json_object_object_del(msg, "valid_for");
+    json_object_object_add(msg, "valid_for", json_object_new_string("30"));
+    CHECK(traa_detail_expiry(msg, 1000) == 0);
+    json_object_put(msg);
+    return 0;
+}
 int main(void) {
     traa_config cfg= TRAA_CONFIG_INIT(
         "https://example.test", "00000000-0000-0000-0000-000000000000",
@@ -326,7 +377,11 @@ int main(void) {
     CHECK(traa_create(&cfg, &c) == TRAA_INVALID && !c);
     if (crypto_cases())
         return 1;
+    if (response_cases())
+        return 1;
     puts("C11 callback replacement, snapshots, invalid and oversized results, "
-         "notifications, protocol bounds, crypto and lifecycle OK");
+         "notifications, protocol bounds, strict responses, crypto and "
+         "lifecycle "
+         "OK");
     return 0;
 }

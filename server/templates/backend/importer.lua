@@ -172,6 +172,9 @@ local function decode_json(text)
 end
 
 local BATCH = 100
+local MAX_KIB = 24
+local MAX_BYTES = MAX_KIB * 1024
+local MAX_ITEMS = 1000
 local columns = {
     ["key"] = true,
     ["id"] = true,
@@ -302,7 +305,7 @@ local function parse_text(ctx, text, csv_file)
     if not rows then
         ctx.reject(400, issue)
     end
-    local headers, items = nil, {}
+    local headers, items, first_row = nil, {}, true
     for index, cells in ipairs(rows) do
         local empty = true
         for _, cell in ipairs(cells) do
@@ -312,7 +315,8 @@ local function parse_text(ctx, text, csv_file)
             end
         end
         if not empty then
-            local header = index == 1
+            local header = first_row
+            first_row = false
             if header then
                 local has_key = false
                 for _, cell in ipairs(cells) do
@@ -415,8 +419,6 @@ local function parse_text(ctx, text, csv_file)
                     end
                 end
                 items[#items + 1] = item
-            elseif #cells ~= 1 then
-                ctx.reject(400, "详细 TXT 或 CSV 第一行须包含 key 或卡密列名")
             end
         end
     end
@@ -432,8 +434,8 @@ local function prepare(ctx)
     if type(text) ~= "string" or not text:find("%S") then
         ctx.reject(400, "请选择文件或粘贴导入内容")
     end
-    if #text > 2 * 1024 * 1024 then
-        ctx.reject(413, "导入内容超过 2 MiB，请拆分后导入")
+    if #text > MAX_BYTES then
+        ctx.reject(413, "单次导入内容不能超过 " .. MAX_KIB .. " KiB，请分批导入")
     end
     text = text:gsub("^\239\187\191", "")
     local trimmed = trim(text)
@@ -480,19 +482,25 @@ local function prepare(ctx)
             unique[#unique + 1] = row
         end
     end
+    if #unique > MAX_ITEMS then
+        ctx.reject(413, "单次最多导入 " .. MAX_ITEMS .. " 条，请分批")
+    end
     return unique, #items - #unique
 end
 
 local function run(ctx, preview)
     local items, duplicates = prepare(ctx)
+    local expected = preview and nil or ctx.input.plan
     local plan, count, skipped = {}, 0, duplicates
     for offset = 1, #items, BATCH do
+        local last = math.min(offset + BATCH - 1, #items)
         local chunk = {}
-        for i = offset, math.min(offset + BATCH - 1, #items) do
+        for i = offset, last do
             chunk[#chunk + 1] = items[i]
         end
         ctx.input.items = chunk
-        ctx.input.plan = nil
+        -- 预订计划按原批次长度切给每批，避免输入表复用上一个批次的计划。
+        ctx.input.plan = expected and expected:sub(offset, last)
         local result = issuance.generate(ctx, #chunk, true, preview)
         count = count + result.count
         skipped = skipped + result.skipped
@@ -506,8 +514,7 @@ function importer.preview(ctx)
 end
 
 function importer.import(ctx)
-    local expected = ctx.input.plan
-    if type(expected) ~= "string" then
+    if type(ctx.input.plan) ~= "string" then
         ctx.reject(400, "请先预览导入结果")
     end
     return run(ctx, false)

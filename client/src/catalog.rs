@@ -210,6 +210,22 @@ fn check_request(request: &Value, label: &str) -> Result<(), String> {
     }
 }
 
+fn check_options(options: &Value, label: &str) -> Result<(), String> {
+    let options = options
+        .as_array()
+        .filter(|options| !options.is_empty())
+        .ok_or(format!("{label}选项无效"))?;
+    for pair in options {
+        if !pair
+            .as_array()
+            .is_some_and(|pair| pair.len() == 2 && pair[0].is_string() && pair[1].is_string())
+        {
+            return Err(format!("{label}选项无效"));
+        }
+    }
+    Ok(())
+}
+
 fn check_fields(fields: &Value, label: &str) -> Result<(), String> {
     let fields = fields
         .as_array()
@@ -264,18 +280,10 @@ fn check_fields(fields: &Value, label: &str) -> Result<(), String> {
             return Err(format!("{label}字段初值类型无效"));
         }
         if let Some(options) = object.get("options") {
-            let options = options
-                .as_array()
-                .filter(|options| !options.is_empty())
-                .ok_or(format!("{label}字段选项无效"))?;
             if kind != "select" {
                 return Err(format!("{label}只有下拉字段可以设置选项"));
             }
-            for pair in options {
-                if !pair[0].is_string() || !pair[1].is_string() {
-                    return Err(format!("{label}字段选项无效"));
-                }
-            }
+            check_options(options, &format!("{label}字段"))?;
         }
     }
     Ok(())
@@ -381,14 +389,7 @@ fn check_column(column: &Value, label: &str) -> Result<(), String> {
         .get("path")
         .and_then(Value::as_str)
         .ok_or(format!("{label}列路径无效"))?;
-    if !path.is_empty()
-        && (!path.starts_with('/')
-            || !path[1..].split('/').all(|s| {
-                !s.is_empty()
-                    && s.chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-            }))
-    {
+    if !path.is_empty() && !pointer_valid(path) {
         return Err(format!("{label}列路径无效"));
     }
     let format = object
@@ -444,13 +445,14 @@ fn check_info_fields(fields: &Value, label: &str) -> Result<(), String> {
 }
 
 fn pointer_valid(path: &str) -> bool {
-    path.starts_with('/')
-        && !path.contains("//")
-        && path[1..].split('/').all(|s| {
-            !s.is_empty()
-                && s.chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        })
+    path == "/"
+        || (path.starts_with('/')
+            && !path.contains("//")
+            && path[1..].split('/').all(|s| {
+                !s.is_empty()
+                    && s.chars()
+                        .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+            }))
 }
 
 struct Validate {
@@ -533,6 +535,15 @@ fn validate_blocks(
                 {
                     return Err("筛选缺少标签".into());
                 }
+                let kind = block["type"].as_str().unwrap_or("text");
+                if !matches!(kind, "text" | "select") {
+                    return Err("筛选类型无效".into());
+                }
+                if kind == "select" {
+                    check_options(&block["options"], "筛选")?;
+                } else if block.get("options").is_some() {
+                    return Err("文本筛选不需要选项".into());
+                }
             }
             "metrics" | "description" => {
                 check_request(&block["data"], "数据块")?;
@@ -574,8 +585,42 @@ fn validate_blocks(
                 columns
                     .iter()
                     .try_for_each(|column| check_column(column, "列表"))?;
+                if let Some(filters) = block.get("filters") {
+                    let filters = filters.as_array().ok_or("列表筛选格式无效")?;
+                    for filter in filters {
+                        let object = filter.as_object().ok_or("列表筛选格式无效")?;
+                        if object.keys().any(|k| {
+                            !matches!(k.as_str(), "name" | "label" | "options" | "default")
+                        }) {
+                            return Err("列表筛选包含未知字段".into());
+                        }
+                        if !object
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .is_some_and(valid_name)
+                        {
+                            return Err("列表筛选名称无效".into());
+                        }
+                        if !object
+                            .get("label")
+                            .and_then(Value::as_str)
+                            .is_some_and(|s| !s.trim().is_empty())
+                        {
+                            return Err("列表筛选缺少标签".into());
+                        }
+                        check_options(
+                            object.get("options").ok_or("列表筛选选项无效")?,
+                            "列表筛选",
+                        )?;
+                        if let Some(default) = object.get("default")
+                            && !default.is_string()
+                        {
+                            return Err("列表筛选初值应为字符串".into());
+                        }
+                    }
+                }
                 if let Some(rows) = block["rows"].as_str()
-                    && rows != "/"
+                    && !rows.is_empty()
                     && !pointer_valid(rows)
                 {
                     return Err("列表行路径无效".into());
@@ -633,7 +678,7 @@ fn validate_blocks(
                 }
                 for key in ["rows", "id_path", "subtitle"] {
                     if let Some(path) = block.get(key).and_then(Value::as_str)
-                        && !(key == "rows" && path == "/")
+                        && !(key == "rows" && path.is_empty())
                         && !pointer_valid(path)
                     {
                         return Err("列表路径无效".into());
@@ -987,6 +1032,107 @@ mod tests {
         config["navigation"][0]["path"] = "ui/../App.json".into();
         let entries = ["ui/../App.json".to_owned()];
         assert!(Catalog::runtime(config, &entries, None, "1".into()).is_err());
+    }
+
+    #[test]
+    fn root_pointer_and_empty_rows_are_accepted() -> Result<(), String> {
+        let entries = ["ui/App.json".to_owned()];
+        let home = |blocks: Value| {
+            let mut config = server_config();
+            config["bindings"]["center"] = blocks;
+            config
+        };
+        for rows in ["", "/"] {
+            let table = serde_json::json!({
+                "kind":"table","id":"values","data":{"op":"list"},"rows":rows,
+                "columns":[{"label":"值","path":"/"}],
+                "filters":[{"name":"status","label":"状态","options":[["","全部"],["on","开启"]],"default":""}]
+            });
+            let list = serde_json::json!({
+                "kind":"list","id":"items","data":{"op":"list"},"rows":rows,
+                "id_path":"/","title":"/","subtitle":"/",
+                "status":{"label":"状态","path":"/","format":"tag"}
+            });
+            let chart =
+                serde_json::json!({"kind":"chart","data":{"op":"list"},"series":[["/","数量"]]});
+            let code = serde_json::json!({"kind":"code","data":{"op":"list"},"path":"/"});
+            Catalog::runtime(
+                home(serde_json::json!([table, list, chart, code])),
+                &entries,
+                None,
+                "1".into(),
+            )?;
+        }
+        let bad = serde_json::json!({
+            "kind":"table","id":"values","data":{"op":"list"},"rows":"values",
+            "columns":[{"label":"值","path":"values"}]
+        });
+        assert!(
+            Catalog::runtime(home(serde_json::json!([bad])), &entries, None, "1".into()).is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn filter_options_require_name_label_pairs() -> Result<(), String> {
+        let entries = ["ui/App.json".to_owned()];
+        let home = |blocks: Value| {
+            let mut config = server_config();
+            config["bindings"]["center"] = blocks;
+            config
+        };
+        let filter = |options: Value| serde_json::json!({"kind":"filter","name":"status","label":"状态","type":"select","options":options});
+        let table = |options: Value| {
+            serde_json::json!({
+                "kind":"table","id":"items","data":{"op":"list"},
+                "columns":[{"label":"名称","path":"/name"}],
+                "filters":[{"name":"status","label":"状态","options":options}]
+            })
+        };
+        let good = serde_json::json!([["", "全部"], ["on", "开启"]]);
+        Catalog::runtime(
+            home(serde_json::json!([filter(good.clone()), table(good)])),
+            &entries,
+            None,
+            "1".into(),
+        )?;
+        for bad in [
+            serde_json::json!([["on"]]),
+            serde_json::json!([["on", "开启", "多余"]]),
+            serde_json::json!([["on", 1]]),
+            serde_json::json!([]),
+            serde_json::json!("on"),
+        ] {
+            assert!(
+                Catalog::runtime(
+                    home(serde_json::json!([filter(bad.clone())])),
+                    &entries,
+                    None,
+                    "1".into()
+                )
+                .is_err()
+            );
+            assert!(
+                Catalog::runtime(
+                    home(serde_json::json!([table(bad)])),
+                    &entries,
+                    None,
+                    "1".into()
+                )
+                .is_err()
+            );
+        }
+        for bad in [
+            serde_json::json!({"kind":"filter","name":"q","label":"查询","type":"select"}),
+            serde_json::json!({"kind":"filter","name":"q","label":"查询","type":"radio","options":[["a","b"]]}),
+            serde_json::json!({"kind":"filter","name":"q","label":"查询","type":"text","options":[["a","b"]]}),
+        ] {
+            assert!(
+                Catalog::runtime(home(serde_json::json!([bad])), &entries, None, "1".into())
+                    .is_err()
+            );
+        }
+        Ok(())
     }
 
     #[test]

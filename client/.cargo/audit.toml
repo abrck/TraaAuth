@@ -1,0 +1,3 @@
+# 与 client/deny.toml 的忽略项保持一致；cargo audit 在 client/ 目录运行。
+[advisories]
+ignore = ["RUSTSEC-2026-0724"] # zbus 5.19.1 已包含修复，RustSec 公告 patched 列表尚未更新

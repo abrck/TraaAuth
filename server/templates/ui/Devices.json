@@ -84,12 +84,7 @@
           ["/ip", "最近 IP"],
           ["/uses", "使用次数"],
           ["/touched", "最近使用", "time"],
-          ["/unbind_effect", "解绑后影响", "tag", {
-            "clear": ["保持有效期", "default"],
-            "reset": ["重置为未激活", "warning"],
-            "add": ["增加时长", "info"],
-            "subtract": ["扣减时长", "warning"]
-          }]
+          ["/unbind_effect", "解绑后影响"]
         ]
       },
       "empty": "暂无绑定设备"

@@ -26,7 +26,7 @@
 
 `backend/main.lua` 必须返回操作表，`run(ctx)` 是必需的文本预览函数。保存时用空输入试运行。按需注册 `manage`、`public` 和 `internal`，提供 `public.login` 时必须同时提供 `internal.push` 和 `internal.close`。只有可信管理员可以提交脚本，Lua 与数据库共享进程。
 
-业务操作返回可编码为 JSON 的表，结果最多 64 KiB。每次调用独立执行事务。抛出异常或调用 `ctx.reject(4xx, message)` 会回滚本次持久和临时数据变更。单次调用最多新增 16 MiB Lua 堆和执行 20 万条指令，超出上限时按异常处理并回滚。
+业务操作返回可编码为 JSON 的表，结果最多 64 KiB。输入须为 JSON 对象：public/internal 调用最多 16 KiB，管理 `invoke` 最多 32 KiB（按序列化后的 JSON 字节计），超出返回 400。每次调用独立执行事务。抛出异常或调用 `ctx.reject(4xx, message)` 会回滚本次持久和临时数据变更。单次调用最多新增 16 MiB Lua 堆。public/internal 调用、`run`、项目试装和配置校验最多执行 20 万条指令；管理 `invoke` 动作最多执行 600 万条指令，并把 Tarantool 默认 1 秒的 fiber slice 时限延长 4 秒。超出上限时按异常处理并回滚（管理调用返回 422，public/internal 调用返回 500「软件处理失败」），单次响应仍最多 64 KiB。
 
 | 能力 | 用法 |
 | --- | --- |
@@ -51,7 +51,7 @@
 
 在受信管理网络的管理监听器上，`GET /api/login` 只返回 `traaauth/2` 信封和 `data.brand`、`data.blocks`。此请求无需令牌，禁止缓存。服务端只读取 `workbench/ui/Login.json`，不解析目标地址、操作、路径或脚本。文件缺失或无效返回 503。公开授权监听器不提供此路由。
 
-登录定义上限 16 KiB，名称不超过 96 字节，最多四层、32 个组件。允许 `section`（`title`、`description`、`blocks`）、`row`（`blocks`）、`text` 或 `notice`（`text`、`tone`），必须且只能有一个 `credentials`（`label` 指定按钮名称）。宿主在同一表单绑定管理地址和管理令牌，校验登录描述后才向用户确认的同一地址提交凭据。登录描述无法访问输入值或改写目标。
+登录定义上限 16 KiB，名称不超过 96 字节，最多四层、32 个组件。允许 `section`（`title`、`description`、`blocks`）、`row`（`blocks`）、`text`（`text`、`muted`、`selectable`）或 `notice`（`text`、`tone`），必须且只能有一个 `credentials`（`label` 指定按钮名称）。宿主在同一表单绑定管理地址和管理令牌，校验登录描述后才向用户确认的同一地址提交凭据。登录描述无法访问输入值或改写目标。
 
 发送 `POST /api/manage`，使用 `Content-Type: application/json` 和 `Authorization: Bearer <管理令牌>`。非空 JSON 对象须包含 `op`，整个请求体最多 512 KiB，包含旧原文、新内容和转义开销。
 
@@ -87,7 +87,7 @@
 | `edit` | `name, settings` | 新的软件摘要 |
 | `enable` | 布尔值 `enabled` | 更新启用状态后的摘要 |
 | `delete` | 无 | 删除的软件 ID |
-| `invoke` | `action, input` | 对应 `manage` 操作的结果，`input` 用对象 |
+| `invoke` | `action, input` | 对应 `manage` 操作的结果，`input` 用对象，序列化后最多 32 KiB |
 | `diagnostics_list` | 可选 `input` | 软件范围内的诊断 `items`，按时间倒序。可定位时附 `path`、`line` 和 `stamp` |
 
 ### 业务数据操作
@@ -118,7 +118,7 @@
 
 ### 运行配置
 
-主工作台使用 `workbench` 范围，软件工作区使用软件 ID。`runtime_config` 返回范围、`version`、目录 `entries`、命令 `commands` 和 `config`。`config` 包含首页 `home`、有序导航 `navigation`（每项含 `id`、`label`、`group`、`path`）、按页面 ID 分组的组件绑定 `bindings` 和差量标志 `delta`。页面格式与[页面规范](../docs/NATIVE.md#页面规范)一致：`ui/App.json` 的 `pages` 中每项是页面文件路径，或者完整的页面对象。页面只接受通用组件；旧版专用组件在校验、保存、导入和加载时返回错误，桌面端提示按最新模板升级。运行配置不包含文件原文。
+主工作台使用 `workbench` 范围，软件工作区使用软件 ID。`runtime_config` 返回范围、`version`、目录 `entries`、命令 `commands` 和 `config`。`config` 包含首页 `home`、有序导航 `navigation`（每项含 `id`、`label`、`group`、`icon`、`description`、`path`）、按页面 ID 分组的组件绑定 `bindings` 和差量标志 `delta`。页面格式与[页面规范](../docs/NATIVE.md#页面规范)一致：`ui/App.json` 的 `pages` 中每项是页面文件路径，或者完整的页面对象。页面只接受通用组件；旧版专用组件在校验、保存、导入和加载时返回错误，桌面端提示按最新模板升级。运行配置不包含文件原文。
 
 常规刷新时，版本相同可省略目录和配置。软件请求指定 `incremental: true` 和上一版本号时，可以在 `config.delta: true` 下只返回新版本中改变的页面，未变化的页面按页面 ID 沿用；入口变化或缺少差量基线时返回完整配置。`index_only: true` 用于导入预检，即使版本相同也立即返回目录和文件标记，不附带运行配置和命令。需要编辑或导出某一文件时单独调用 `read_resource`。
 
@@ -128,7 +128,7 @@
 
 `maintenance` 范围返回 `entries`、`stamps`、`writable`、`writableFiles`、`protected`、`coreEffect` 和命令。保存模板返回 `new`，服务核心返回 `restart` 或 `rebuild`，原生源码返回 `client_build`。维护操作不接受分块导入。
 
-普通文件最多 8 MiB，原生界面源码最多 512 KiB，运行时加载的单个业务 Lua 模块最多 64 KiB。分块的 `source` 是 Base64，解码后每块最多 256 KiB。主工作台和每款软件各保留一个未完成的上传，3 分钟后过期。
+普通文件最多 8 MiB，原生界面源码最多 512 KiB，运行时加载的单个业务 Lua 模块最多 64 KiB。资源名最多 200 字节的 UTF-8 文本，不能以 `.` 或 `id_` 开头，不能以空格或点结尾，不能包含控制字符或 `/ \ : * ? " < > |`，也不能以 `.pem`、`.key`、`.p12`、`.pfx` 结尾；扫描、读取、创建和上传使用同一规则，外部写入的不合规名称不发布。分块的 `source` 是 Base64，解码后每块最多 256 KiB。主工作台和每款软件各保留一个未完成的上传，3 分钟后过期。
 
 后续分块带回上次的 `transfer` 和 `offset`。空文件也要提交一次。以最终响应返回的 `path` 确认落盘。保存 `backend/main.lua` 后用返回的 `app` 更新软件修订号。
 
@@ -138,9 +138,9 @@
 
 | 动作 | 输入与结果 |
 | --- | --- |
-| `dashboard` | `days`（1–366，默认 30）和 `offset`（分钟，−840–840，默认 0）；两者也接受数字字符串，便于绑定页面下拉筛选。单次扫描本软件卡密，返回 `total`、`activated_count`、`sessions`、`status` 分段计数和按日升序的 `items[{day, created, activated}]`，`day` 为自 1970-01-01 起的 UTC 整天数。不读取旧的 `overview` 分页 |
+| `dashboard` | `days`（1–366，默认 30）和 `offset`（分钟，−840–840，默认 0）；两者也接受数字字符串，便于绑定页面下拉筛选。按 `license:` 分页读取本软件全部卡密并在一次调用内汇总，返回 `total`、`activated_count`、`sessions`、`status` 分段计数和按日升序的 `items[{day, created, activated}]`，`day` 为自 1970-01-01 起的 UTC 整天数。管理调用最多 600 万条指令、16 MiB 堆并延长 fiber slice 时限；实测约 10,000 张卡时单次约 0.58–0.70 秒可用。概览页有多个绑定调用本动作，10,000 张卡时同页合计约 2 秒占用事务线程，超大卡量下可能触顶并返回 422，请留意响应延迟 |
 | `integration` | `address`，可选 `management_port`。返回 `{url, c11, lua}`：校验后的授权地址、C11 示例命令和 Lua 初始化代码。HTTPS 地址经 TLS 校验连接验证；本机 `http://127.0.0.1:端口` 不得与管理端口相同 |
-| `import_text_preview`、`import_text` | `text`（或 `file` 内容），`text` 为原文时最多 2 MiB。解析 TXT、CSV、制表符文本或 JSON，去重后返回 `{count, skipped, plan}`；`import_text` 提交与预估相同的内容和 `plan`，每批最多 100 条，库内状态变化时拒绝整批 |
+| `import_text_preview`、`import_text` | `text`（或 `file` 内容），最大 24 KiB；去重后最多 1000 条。解析 TXT、CSV、制表符文本或 JSON，返回 `{count, skipped, plan}`；`import_text` 提交与预估相同的内容和 `plan`，库内状态变化或 `plan` 不匹配时返回 409 并回滚整批。内容超过 24 KiB 或唯一卡密超过 1000 条返回 413，需要分批提交。写入时仍按每批 100 条处理 |
 
 ## 软件与卡密
 
@@ -163,7 +163,7 @@
 
 ### 发卡与概览
 
-默认模板的 `devices` 和 `activity` 接受可选的 `input.license`（64 位十六进制卡密 ID）。结果回显 `license`。设备按卡密键直接读取。近期会话与审计分别按卡密 ID 读取索引，每次最多合并四个存储页，按响应大小提前停止。游标继续使用 `recent:<会话 ID>` 或 `audit:<槽号>`。翻页时保持同一筛选条件。按卡密筛选时，响应和每条记录的 `license` 都必须与请求一致。字段缺失或不匹配时，桌面端拒绝整页结果。
+默认模板的 `devices` 和 `activity` 接受可选的 `input.license`（64 位十六进制卡密 ID），结果回显 `license`。`devices` 按卡密键读取绑定设备，游标为 `license:<卡密 ID>:<offset>`：`offset` 是该卡已返回的设备数（0–6 位，无前导零），下一页从该卡第 `offset + 1` 个设备继续，然后继续后续卡。全局查询和单卡筛选共用这一游标格式；单卡筛选时游标中的卡密 ID 必须与 `input.license` 相同。旧式 `license:<卡密 ID>` 游标、非法格式或 ID 不符都返回 400「分页位置无效」。单页不超过 64 KiB，单卡筛选同样可以继续分页。`activity` 的近期会话与审计分别按卡密 ID 读取索引，每次最多合并四个存储页，按响应大小提前停止，游标继续使用 `recent:<会话 ID>` 或 `audit:<槽号>`。翻页时保持同一筛选条件。按卡密筛选时，响应和每条记录的 `license` 都必须与请求一致。字段缺失或不匹配时，桌面端拒绝整页结果。
 
 新软件将近期会话的索引与原记录设为同时到期，审计索引和原记录同属 `audit:` 保留前缀，环形表覆盖第 501 条时同时撤掉第 1 条的关联。不要把新版 `activity.lua` 单独复制到已有软件，旧记录没有相应索引。
 

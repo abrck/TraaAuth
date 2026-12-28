@@ -68,7 +68,7 @@ fn format_logtime(value: &Value) -> Option<String> {
     let millis = value.as_i64()?;
     let time = jiff::Timestamp::from_millisecond(millis).ok()?;
     Some(
-        time.to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        time.to_zoned_datetime(jiff::tz::TimeZone::system())
             .strftime("%m-%d %H:%M:%S")
             .to_string(),
     )
@@ -210,6 +210,7 @@ pub(super) fn icon_for(name: &str) -> Option<IconName> {
         "user" => IconName::User,
         "cpu" => IconName::Cpu,
         "refresh-cw" => IconName::RefreshCw,
+        "check" => IconName::Check,
         "chevron-down" => IconName::ChevronDown,
         "chevron-left" => IconName::ChevronLeft,
         "chevron-right" => IconName::ChevronRight,
@@ -278,11 +279,7 @@ pub fn render(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
     let title = TitleBar::new()
         .border_b_0()
         .bg(cx.theme().background)
-        .on_close_window(cx.listener(|s, _, w, cx| {
-            if !s.documents.has_drafts(cx) {
-                w.remove_window();
-            }
-        }))
+        .on_close_window(cx.listener(|s, _, w, cx| s.close_window(w, cx)))
         .child(
             h_flex()
                 .w_full()
@@ -449,10 +446,10 @@ impl IfEmpty for String {
 }
 
 fn key_down(studio: &mut Studio, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Studio>) {
-    let key = event
-        .keystroke
-        .unparse(OperatingSystem::Windows)
-        .to_lowercase();
+    let key = normalize_shortcut(
+        event.keystroke.unparse(OperatingSystem::Windows).to_lowercase(),
+        cfg!(target_os = "macos"),
+    );
     if let Some(id) = studio
         .commands
         .items
@@ -462,6 +459,15 @@ fn key_down(studio: &mut Studio, event: &KeyDownEvent, w: &mut Window, cx: &mut 
     {
         cx.stop_propagation();
         studio.command(&id, w, cx);
+    }
+}
+
+/// 服务端命令用 `ctrl-` 描述快捷键；macOS 上由 Command（platform 修饰键）触发。
+fn normalize_shortcut(key: String, macos: bool) -> String {
+    if macos {
+        key.replace("win-", "ctrl-")
+    } else {
+        key
     }
 }
 
@@ -520,4 +526,17 @@ fn software_picker(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
             menu
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::normalize_shortcut;
+
+    #[test]
+    fn command_shortcuts_match_on_macos() {
+        assert_eq!(normalize_shortcut("win-r".into(), true), "ctrl-r");
+        assert_eq!(normalize_shortcut("win-shift-r".into(), true), "ctrl-shift-r");
+        assert_eq!(normalize_shortcut("ctrl-r".into(), true), "ctrl-r");
+        assert_eq!(normalize_shortcut("win-r".into(), false), "win-r");
+    }
 }

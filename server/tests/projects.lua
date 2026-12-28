@@ -429,4 +429,42 @@ apps.load_projects()
 assert(execute(alpha.id, "run", { id = alpha.id, input = "" }).output == "Rebuilt")
 execute(alpha.id, "delete", { id = alpha.id, revision = edited.app.revision })
 execute(beta.id, "delete", { id = beta.id, revision = beta.revision })
+-- 外部写入的不可见名称不发布、不可读写，也不会影响同一项目的其他资源。
+do
+    local app = execute(nil, "create", { name = "Unsafe names" })
+    local base = root(app) .. "resources/"
+    local names = {
+        "notes:1.txt",
+        "trail ",
+        "trail.",
+        "line\194\133.txt",
+        "\194\160",
+        "id_hidden",
+        "secret.pem",
+        "tab\tname.txt",
+    }
+    for _, name in ipairs(names) do
+        local file = assert(io.open(base:sub(2) .. name, "wb"))
+        assert(file:write("x") and file:close())
+    end
+    local good = assert(io.open(base:sub(2) .. "good.txt", "wb"))
+    assert(good:write("x") and good:close())
+    require("core.workspace").load(app.id)
+    local snapshot = execute(app.id, "runtime_config", { index_only = true })
+    assert(snapshot.stamps[base .. "good.txt"], "可见文件应保留")
+    for _, name in ipairs(names) do
+        assert(not snapshot.stamps[base .. name], "不应发布不可见名称 " .. name)
+        local _, code = apps.handle({ op = "read_resource", path = base .. name }, app.id)
+        assert(code == 404, name .. " " .. tostring(code))
+        local created, create_status = apps.handle({
+            op = "create_source",
+            parent = base,
+            name = name,
+            folder = false,
+        }, app.id)
+        assert(not created and create_status == 400, name .. " " .. tostring(create_status))
+    end
+    assert(execute(app.id, "read_resource", { path = base .. "good.txt" }).text == "x")
+    execute(app.id, "delete", { id = app.id, revision = app.revision })
+end
 print("Invalid modules rejected, project reload, scoped resources and single main.lua verified")

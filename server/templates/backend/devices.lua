@@ -42,51 +42,50 @@ local function bind(ctx, card, device, limit)
     card.usage[device] = info
 end
 
-local function devices(ctx)
+-- 游标表示“某张卡已返回 offset 个设备之后继续”，单卡和跨卡页面使用同一格式，
+-- 下一项从该卡的第 offset + 1 个设备开始。
+local function cursor(ctx)
     local after = ctx.input.after
-    if
-        after ~= nil
-        and (
-            type(after) ~= "string"
-            or #after ~= 72
-            or after:sub(1, 8) ~= "license:"
-            or after:sub(9):find("[^%x]")
-        )
-    then
+    if after == nil then
+        return nil
+    end
+    if type(after) ~= "string" then
         ctx.reject(400, "分页位置无效")
     end
-    local license = entitlement.license_filter(ctx)
-    local rows, page_cursor
-    if license then
-        if after then
-            ctx.reject(400, "单卡设备查询不需要分页位置")
-        end
-        local key = "license:" .. license
-        local card = ctx.data.get(key)
-        rows = card and { { key = key, value = card } } or {}
-    else
-        rows, page_cursor = ctx.data.page("license:", after)
+    local id, offset = after:match("^license:([0-9a-f]+):(%d+)$")
+    if not id or #id ~= 64 or #offset > 6 or (#offset > 1 and offset:sub(1, 1) == "0") then
+        ctx.reject(400, "分页位置无效")
     end
-    local items = {}
-    -- 为外层 JSON 和游标留出 128 字节，超出预算时整张卡的设备从下一张卡继续。
-    local remaining = 65536 - 128
-    local last
-    for _, row in ipairs(rows) do
-        local card = row.value
-        local id = row.key:sub(9)
-        local active = entitlement.license_status(card, ctx.now) == "active"
-        local effect = card.devices and entitlement.unbind_effect(ctx, card)
+    return id, tonumber(offset)
+end
+
+local function devices(ctx)
+    local license = entitlement.license_filter(ctx)
+    local start_id, offset = cursor(ctx)
+    if start_id and license and start_id ~= license then
+        ctx.reject(400, "分页位置无效")
+    end
+    local items, used = {}, 0
+    -- 为外层 JSON 和游标留出余量；单个设备项最多约 1 KiB，第一项总能放入空页。
+    local limit = 65536 - 256
+    -- 返回下一项序号减一，表示本页在此停止；nil 表示这张卡的设备已全部返回。
+    local function add_card(id, card, start)
         local bound = card.devices or {}
+        if start > #bound then
+            return nil
+        end
+        local active = entitlement.license_status(card, ctx.now) == "active"
+        local effect = entitlement.unbind_effect(ctx, card)
         -- 在线状态按活跃会话的设备字段汇总，绑定的设备都标记后停止扫描。
         local online = {}
-        if active and #bound > 0 then
+        if active then
             for _, device in ipairs(bound) do
                 online[device] = false
             end
-            local seen, cursor = 0
+            local seen, live_after = 0, nil
             repeat
                 local sessions
-                sessions, cursor = ctx.live.page(id .. ".", cursor)
+                sessions, live_after = ctx.live.page(id .. ".", live_after)
                 for _, session in ipairs(sessions) do
                     local device = session.value.info.device
                     if online[device] == false then
@@ -94,27 +93,67 @@ local function devices(ctx)
                         seen = seen + 1
                     end
                 end
-            until not cursor or seen == #bound
+            until not live_after or seen == #bound
         end
-        local card_items, size = {}, 0
-        for _, device in ipairs(bound) do
+        for i = start, #bound do
+            local device = bound[i]
             local item = card.usage and card.usage[device] or {}
             item.device, item.key, item.license = device, card.key, id
             item.unbind_effect = effect
             item.online = online[device] == true
-            card_items[#card_items + 1] = item
-            size = size + ctx.json_size(item) + 1
-        end
-        if size > 0 and remaining < size and #items > 0 then
-            return { items = items, after = last }
-        end
-        remaining = remaining - size
-        for _, item in ipairs(card_items) do
+            local size = ctx.json_size(item) + 1
+            if #items > 0 and used + size > limit then
+                return i - 1
+            end
             items[#items + 1] = item
+            used = used + size
         end
-        last = row.key
+        return nil
     end
-    return { items = items, after = page_cursor, license = license }
+    local function result(stop_id, stop_offset)
+        return {
+            items = items,
+            after = stop_id and ("license:" .. stop_id .. ":" .. stop_offset) or nil,
+            license = license,
+        }
+    end
+
+    if license then
+        local card = ctx.data.get("license:" .. license)
+        local stop = card and add_card(license, card, (offset or 0) + 1)
+        if stop then
+            return result(license, stop)
+        end
+        return result()
+    end
+
+    local after = nil
+    if start_id then
+        local key = "license:" .. start_id
+        local card = ctx.data.get(key)
+        if card then
+            local stop = add_card(start_id, card, offset + 1)
+            if stop then
+                return result(start_id, stop)
+            end
+        end
+        after = key
+    end
+    while true do
+        local rows, page_cursor = ctx.data.page("license:", after)
+        for _, row in ipairs(rows) do
+            local id = row.key:sub(9)
+            local stop = add_card(id, row.value, 1)
+            if stop then
+                return result(id, stop)
+            end
+        end
+        if not page_cursor then
+            break
+        end
+        after = page_cursor
+    end
+    return result()
 end
 
 return { limit = device_limit, id = device_id, bind = bind, list = devices }

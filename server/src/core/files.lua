@@ -6,7 +6,7 @@ local runtime = require("core.runtime")
 local tree = require("core.tree")
 local index = require("core.projects")
 local workbench = require("core.workbench")
-local read, hidden = tree.read, tree.hidden
+local read, visible = tree.read, tree.visible
 local indexed_file, app_root = tree.indexed_file, index.root
 local max_resource = 8 * 1024 * 1024
 
@@ -70,18 +70,9 @@ local function open_resource(path, paths, binary)
     return { path = path, text = bytes }
 end
 
+-- 创建、改名和上传只接受桌面端也认可、且文件系统可承载的名称。
 local function valid_name(name)
-    if
-        type(name) ~= "string"
-        or not utf8.len(name)
-        or #name > 200
-        or not name:find("%S")
-        or name:find('[%c/\\:*?"<>|]')
-        or name:find("[. ]$")
-    then
-        return false
-    end
-    return not hidden(name)
+    return type(name) == "string" and #name <= 200 and visible(name)
 end
 
 local function validate_change(path, source)
