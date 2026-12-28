@@ -192,4 +192,5 @@
 - 服务端（WSL + Docker 镜像 `traaauth:audit-after2`，临时空库）：`bash server/tests/live.sh data activity diagnostics hpke sandbox limits sdk-call workbench maintenance manage management projects online duplex encrypted sdk-timing` 全部 exit 0（`sdk-timing` 中 `Peer closed` 为预期日志，断言通过）；`bash server/tests/live.sh deployment` 由 ops-docs 跑通。
 - 文档与 Lua/C：`python3 script/check-ai docs` PASS（4 个配方片段、6 个脚本单测）；`luacheck server sdk/lua` 0 warnings/0 errors（58 文件）；`stylua 2.7.0 --check server sdk/lua` 通过；C SDK cmake/ctest 与 Lua 套件见 SDK 条目；typos/actionlint/zizmor/链接检查见 OPS 条目。
 - 依赖：`cargo-audit 0.23.0` exit 0；`cargo-deny 0.22.3 check advisories bans licenses sources` 全部 ok。
-- 未在本地运行：CI 的 macOS/Windows/Linux 矩阵完整复跑、实机 GUI/读屏、Release 工作流整链路（推送后由 GitHub Actions 与人工复核）。
+- CI：提交 `c246d73` 首次推送仅 `依赖策略与未使用依赖`（`cargo shear` 报未使用直接依赖 `uuid`）与 `桌面端（Rust，ubuntu-latest）`（Linux rustfmt 对 `render.rs`、`session.rs` 的换行要求）失败；已在提交 `bdea1ad` 修复（移除 `uuid` 直接依赖并更新锁文件、按 rustfmt 格式化）。GitHub Actions CI run `52243899717`（提交 `bdea1ad`）全部任务通过：工作流检查、Lua lint、服务端测试、C11 SDK、cargo audit、cargo deny/shear、桌面端 ubuntu/windows/macos、typos、配方与验收脚本、全部检查通过。
+- 未在本地运行：实机 GUI/读屏/键鼠联调、Release 工作流整链路（需人工在目标平台实测）。
