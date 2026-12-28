@@ -96,7 +96,7 @@ sudo certbot renew --cert-name traaauth-api.example.com --dry-run
 
 - **授权站点**　只公开 `GET /api/realtime`。向上游转发 HTTP/1.1、`Connection: Upgrade` 和 `Upgrade: traaauth/3`。升级成功返回 `101`，之后双向转发二进制帧。每个终端占用客户端和上游各一条连接。
 - **管理站点**　公网入口限制为可信来源。通过 HTTPS 转发 `GET /api/login` 和 `POST /api/manage`。登录路由不携带授权或软件范围请求头。管理请求保留 `Authorization` 和 `X-Traaauth-Software`。后端明文管理端口不得直接暴露到公网。
-- **来源地址**　需要记录来源 IP 时，把 `TRAAUTH_TRUSTED_PROXY` 设为服务实际看到的代理 IP，由该代理覆盖 `X-Real-IP`。其他来源的转发地址会被忽略。
+- **来源地址**　需要记录来源 IP 时，把 `TRAAUTH_TRUSTED_PROXY` 设为服务实际看到的代理 IP，由该代理覆盖 `X-Real-IP`。仅当请求来自该可信代理且头值是合法的 IPv4/IPv6 字面量时才采信，其他来源的值或非法值会被忽略并记录真实对端地址。
 - **健康检查**　在服务器本机请求 `GET /health`。私有管理套接字目录保持 `0700`。
 
 ## 手动部署
@@ -185,7 +185,7 @@ sudo traaauth status
 
 | 检查对象 | 切换条件 |
 | --- | --- |
-| 数据库 | 空库，或同版 `applications`（`id, name, enabled, revision, settings`，类型 `string, string, boolean, unsigned, map`）、`application_data`、`application_live`、`service_identity` 的字段格式与索引。格式或索引不匹配时拒绝启动，不进行转换 |
+| 数据库 | 空库，或同版 `applications`（`id, name, enabled, revision, settings`，类型 `string, string, boolean, unsigned, map`）、`application_data`、`application_live`、`service_identity` 的字段格式、引擎/临时属性与索引。格式、属性或索引不匹配时拒绝启动，不进行转换 |
 | 软件项目 | 启动时检查每个已登记软件的 `ui/App.json`、`backend/main.lua`、`config/policy.lua`、`config/settings.lua` 是否存在，缺失时拒绝启动。切换前检查 `ui/App.json`、全部页面引用、`backend/main.lua` 操作表、`config/policy.lua`、`config/settings.lua` 与[概览字段](API.md#软件与卡密)。各模块使用项目根目录下的完整名称 |
 | 授权链路 | 服务端、代理、Lua 和 C11 终端同步使用 TraaAuth/3。验证登录、续验、下发、回执、退出和重新登录 |
 | 桌面端 | 管理接口使用 `traaauth/2`。按[升级与修复](../docs/NATIVE.md#升级与修复)在独立目录验证配套客户端和服务端后切换 |

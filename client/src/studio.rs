@@ -145,6 +145,8 @@ pub(super) struct Studio {
     pub(super) message: String,
     pub(super) inflight: usize,
     pub(super) scope_busy: bool,
+    /// 切换范围/加载仍在进行时又请求重新加载页面配置，完成后补做一次。
+    pub(super) reload_again: bool,
     pub(super) dialog: Option<forms::DialogState>,
     pub(super) sheet: Option<forms::SheetState>,
     /// 每次打开或关闭对话框都递增，用于丢弃旧对话框实例的结果。
@@ -194,6 +196,7 @@ impl Studio {
             message: String::new(),
             inflight: 0,
             scope_busy: false,
+            reload_again: false,
             dialog: None,
             sheet: None,
             dialog_seq: 0,
@@ -699,6 +702,10 @@ impl Studio {
                         .and_then(forms::scalar_text)
                         .unwrap_or_default();
                     let placeholder = field["placeholder"].as_str().unwrap_or("").to_owned();
+                    if field["readonly"].as_bool() == Some(true) {
+                        self.inline
+                            .insert(key.clone(), forms::initial_value(kind, &initial, &text));
+                    }
                     if refresh {
                         if let Some(entity) = self.inputs.get(&key) {
                             entity.update(cx, |input, cx| input.set_value(text, w, cx));

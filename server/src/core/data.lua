@@ -25,6 +25,7 @@ local function check_space(name, temporary)
         return
     end
     local unsupported = "不支持此 " .. name .. " 格式，请使用原版本打开备份"
+    assert(space.engine == "memtx" and space.temporary == temporary, unsupported)
     local format = space_format(temporary)
     local saved = space:format()
     assert(#saved == #format, unsupported)
@@ -92,7 +93,45 @@ function data.initialize()
 end
 
 local function check_key(key)
-    assert(type(key) == "string" and #key > 0 and #key <= 256, "数据键需要 1–256 字节")
+    assert(
+        type(key) == "string" and #key > 0 and #key <= 256 and utf8.len(key),
+        "数据键需要 1–256 字节的 UTF-8 文本"
+    )
+end
+
+-- JSON 编码器会把 NaN/Inf 写成 nan/inf 字面量；跳过字符串后检查数字 token。
+local function finite_json(text)
+    -- 快速路径：任何非有限字面量都含 nan 或 inf；普通数据只做两次 C 级子串检查。
+    if not text:find("inf", 1, true) and not text:find("nan", 1, true) then
+        return true
+    end
+    local i, length = 1, #text
+    while i <= length do
+        local c = text:sub(i, i)
+        if c == '"' then
+            i = i + 1
+            while i <= length do
+                local inside = text:sub(i, i)
+                if inside == "\\" then
+                    i = i + 2
+                elseif inside == '"' then
+                    i = i + 1
+                    break
+                else
+                    i = i + 1
+                end
+            end
+        elseif c == "n" or c == "i" or c == "-" then
+            local token = text:match("^%-?[%a]+", i)
+            if token == "nan" or token == "inf" or token == "-inf" then
+                return false
+            end
+            i = i + 1
+        else
+            i = i + 1
+        end
+    end
+    return true
 end
 
 -- 按前缀使用主键范围查询，避免在业务指令计数钩子内逐个展开 Tarantool 元组。
@@ -191,6 +230,7 @@ local function scoped(space, id, now)
         assert(value ~= nil, "删除数据请使用 delete")
         local raw = json.encode(value)
         assert(#raw <= 65536, "单条数据不能超过 64 KiB")
+        assert(utf8.len(raw) and finite_json(raw), "单条数据必须是有限的 UTF-8 JSON")
         local row = { id, key, raw }
         if space == live then
             assert(type(ttl) == "number" and ttl > 0 and ttl < math.huge, "请指定有效秒数")
@@ -440,20 +480,20 @@ function data.manage(id, op, input, reject)
     return { key = key, source = row.value }
 end
 
--- 批量清理交给存储引擎，Lua 侧只发两条语句，大记录量下不会被 fiber slice 截断。
--- 不缓存预处理语句：清理可能发生在各事务/会话中，会话缓存里的句柄会随模式变化失效。
-local function delete_rows(sql, id)
-    local result, reason = box.execute(sql, { id })
-    if not result then
-        error(reason)
+-- 大记录量清理需要超过默认 1 秒 fiber slice 的预算；固定上限而非累加扩展，
+-- 清理本身仍在一个事务里，失败整体回滚。
+function data.clear(id, include_records)
+    fiber.set_slice({ warn = 8, err = 8 })
+    for _, row in live:pairs({ id }) do
+        live:delete({ id, row.key })
+    end
+    if include_records then
+        for _, row in records:pairs({ id }) do
+            records:delete({ id, row.key })
+        end
     end
 end
 
-function data.clear(id, include_records)
-    delete_rows('DELETE FROM "application_live" WHERE "app_id" = ?', id)
-    if include_records then
-        delete_rows('DELETE FROM "application_data" WHERE "app_id" = ?', id)
-    end
-end
+data.finite_json = finite_json
 
 return data

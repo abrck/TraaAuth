@@ -74,7 +74,7 @@ function sdk.new(app_id, options)
     )
     assert(pcall(transport.decode, options.public_key, 32), "请预置服务端签名公钥")
     local client, handlers = {}, {}
-    local current, connecting
+    local current, connecting, last_stop
 
     local function stop(link, reason)
         if current ~= link then
@@ -82,6 +82,12 @@ function sdk.new(app_id, options)
         end
         current = nil
         link.stop_reason = reason
+        -- 正常结束清空；异常结束保留原因，供之后的无会话 logout 报告（与 C 的终止原因一致）。
+        if reason == "已退出" or reason == "设备已解绑" then
+            last_stop = nil
+        else
+            last_stop = reason
+        end
         -- listen 阻塞在 socket 读取上，close 不会唤醒它；取消该 fiber 使其退出并释放旧连接。
         if link.listen and link.listen:id() ~= fiber.id() then
             pcall(link.listen.cancel, link.listen)
@@ -252,7 +258,16 @@ function sdk.new(app_id, options)
             else
                 assert(msg.type == "batch" or msg.type == "verify")
                 -- 队列满时等待处理 fiber 消化，避免把本地背压误判为断线。
-                assert(link.events:put(msg))
+                if
+                    not link.events:put(
+                        msg,
+                        math.max(0, math.min(5, link.deadline - clock.monotonic()))
+                    )
+                then
+                    -- 回调长时间占用处理 fiber 时明确以积压停止，避免静默拖到请求超时。
+                    stop(link, "回调积压")
+                    return
+                end
             end
         end
     end
@@ -297,6 +312,7 @@ function sdk.new(app_id, options)
         end
         -- 网络让出期间禁止并发登录，避免建立多条连接互相覆盖。
         connecting = true
+        last_stop = nil
         -- 连接前编码输入并检查上限（与 C SDK 一致），避免大输入触发服务端断连。
         local input = { key = key, device = device }
         local encoded, text = pcall(json.encode, input)
@@ -398,6 +414,9 @@ function sdk.new(app_id, options)
 
     function client.logout()
         if not current then
+            if last_stop then
+                return nil, last_stop
+            end
             return true
         end
         local link = current

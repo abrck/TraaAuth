@@ -196,6 +196,53 @@ local function gsub_guarded(value, pattern, replacement, limit)
     return raw_gsub(value, pattern, wrapper, limit)
 end
 
+-- 原生模式匹配在 C 中回溯，不经过指令钩子。先拒绝明显病态的模式：过长、过多无界重复或可选分支；
+-- 复杂业务匹配仍需后续移出 TX 或换用带步数上限的引擎（残余风险见文档）。
+local max_pattern_length, max_unbounded, max_optional = 256, 6, 8
+local function check_pattern(pattern)
+    if type(pattern) ~= "string" then
+        return
+    end
+    if #pattern > max_pattern_length then
+        error("模式过长", 0)
+    end
+    local unbounded, optional, i = 0, 0, 1
+    while i <= #pattern do
+        local c = pattern:sub(i, i)
+        if c == "%" then
+            i = i + 2
+        elseif c == "[" then
+            i = i + 1
+            if pattern:sub(i, i) == "^" then
+                i = i + 1
+            end
+            if pattern:sub(i, i) == "]" then
+                i = i + 1
+            end
+            while i <= #pattern and pattern:sub(i, i) ~= "]" do
+                if pattern:sub(i, i) == "%" then
+                    i = i + 1
+                end
+                i = i + 1
+            end
+            i = i + 1
+        else
+            if c == "*" or c == "+" or c == "-" then
+                unbounded = unbounded + 1
+            elseif c == "?" then
+                optional = optional + 1
+            end
+            i = i + 1
+        end
+    end
+    if unbounded > max_unbounded then
+        error("模式包含过多无界重复", 0)
+    end
+    if optional > max_optional then
+        error("模式包含过多可选分支", 0)
+    end
+end
+
 stdlib.string.gsub = function(value, pattern, replacement, limit)
     if not ceiling then
         return raw_gsub(value, pattern, replacement, limit)
@@ -217,7 +264,32 @@ stdlib.string.gsub = function(value, pattern, replacement, limit)
     if kind ~= "string" and kind ~= "table" and kind ~= "function" then
         return raw_gsub(value, pattern, replacement, limit)
     end
+    check_pattern(pattern)
     return gsub_guarded(value, pattern, replacement, limit)
+end
+
+local raw_find, raw_match, raw_gmatch =
+    stdlib.string.find, stdlib.string.match, stdlib.string.gmatch
+
+stdlib.string.find = function(value, pattern, init, plain)
+    if ceiling and plain ~= true then
+        check_pattern(pattern)
+    end
+    return raw_find(value, pattern, init, plain)
+end
+
+stdlib.string.match = function(value, pattern, init)
+    if ceiling then
+        check_pattern(pattern)
+    end
+    return raw_match(value, pattern, init)
+end
+
+stdlib.string.gmatch = function(value, pattern)
+    if ceiling then
+        check_pattern(pattern)
+    end
+    return raw_gmatch(value, pattern)
 end
 
 local function compile(source, filename)

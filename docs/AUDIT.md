@@ -358,3 +358,81 @@
 - 未在本地验证：新基础镜像 digest 的 `docker build`、新 CI 的 `platform-smoke` 与部署/打包步骤在 GitHub 上的实际运行、C11 SDK 并发套件（`live.sh sdk-c`/`sdk-parallel`）在 CI 的接入（见 R2-OPS-1）、真实 systemd/Certbot/Nginx 与公网链路、C SDK 的 Windows/macOS 构建、真实 GUI/读屏交互（隐藏联调已跑，Alert 按钮点击等仍为手动）、2 MiB 分批导入端到端大数据量实测。
 - GitHub Actions CI：提交 `80f2df4` 的 run `52252984069` 首次尝试除 `桌面端（Rust，macos-latest）` 因 runner 被取消（无任何步骤日志，基础设施原因）外全部通过；`gh run rerun --failed` 后第 2 次尝试全部任务通过，结论 success（服务端测试/部署/打包、C11 SDK、cargo audit/deny/shear、三平台桌面端、Lua lint、typos、配方与验收脚本全部通过）。
 - 第 2 轮仍待修的高优先项：R2-SC-14（Lua 模式回溯可冻结 TX）、R2-T-14（自助解绑 1000+ 会话 500）、R2-T-15（4×9999 会话批量失效 422）、R2-SC-15（HTTP 头体超时/上限）、R2-SC-17/18（NaN/Inf、非 UTF-8 键值）、R2-SC-19（内部路径泄露）、R2-SC-16（登录限流）、R2-T-16/17（devices 空扫描、verify 放大）、R2-SC-20（测试缺口）与 R2-OPS-1（C11 并发进 CI）。
+
+## 第 3 轮（遗留高危项收口）
+
+第 2 轮遗留 23 项中：**关闭 14 项**（R2-SC-17/18/19/21/22/23、R2-T-14/15/16/18、R2-UI-19/20、R2-SDK-18、R2-OPS-1），**部分缓解 3 项**（R2-SC-14 模式回溯、R2-CN-4 原子导入、R2-CN-6 Alert 自动化），**仍待办 6 项**（R2-SC-15/16/20/24、R2-T-17/19）。另新增并处理若干跨端一致性项。第 3 轮共跟踪 34 项：已修 23、部分/沿用缓解 4、仍待办 7（含 1 项新发现 C logout 竞态；与上段按轮次口径略不同，以本表为准）。
+
+### 第 3 轮数量汇总
+
+| 范围 | 处理项 | Must | Should | Nice | 已修 | 部分/待修 |
+| --- | --- | --- | --- | --- | --- | --- |
+| 服务端核心 | 12 | 1 | 7 | 4 | 7 | 5 |
+| 模板与工作台 | 6 | 1 | 5 | 0 | 4 | 2 |
+| 桌面端（网络/界面） | 9 | 0 | 7 | 2 | 7 | 2 |
+| Lua/C SDK | 4 | 0 | 1 | 3 | 2 | 2 |
+| 脚本、发布、CI、文档 | 3 | 1 | 2 | 0 | 3 | 0 |
+| **合计** | **34** | **3** | **22** | **9** | **23** | **11** |
+
+### 服务端核心
+
+- **R3-SC-1 [Must·部分] 模式匹配回溯缓解**：受限调用内拦截 `string.find/match/gmatch/gsub`（plain=true 的字面 find 除外）：模式 >256 字节、无界重复（`* + -`，字符集/转义外）>6、可选 `?` >8 直接拒绝（「模式过长/包含过多无界重复/包含过多可选分支」）。审计复现 `rep("a*",10).."c"` 现在立即拒绝；模板现有模式（含导入数字解析、trim 等）全部通过 management/sandbox。**残余风险**：≤6 个无界重复配大文本仍可能慢回溯，需带步数上限的匹配器或把业务匹配移出 TX（未做）。
+- **R3-SC-2 [Should][已验证] NaN/Inf 非法 JSON**：data.lua 有限 JSON 词法检查，`api.set` 拒绝非有限/非 UTF-8 值；`runtime.invoke` 输入检查（public/manage 含 1e999/NaN → 400「请提供操作名和有效的 JSON 参数」）；dispatch 结果有限性检查（业务返回 NaN/Inf 回滚，public 500/manage 422）；测试覆盖读写/回滚/输入。
+- **R3-SC-3 [Should][已验证] 非 UTF-8 键/值**：`check_key` 加 UTF-8 校验；`api.set` 要求编码后为有限 UTF-8 JSON；测试覆盖 records/live 拒绝且原数据可读。
+- **R3-SC-4 [Should][已验证] 内部路径/行号泄露**：workbench（page_error/validate/command_error）与 runtime（evaluate、manage 422、actions 422）新增 `public_reason` 剥离 `/…lua:行:` 前缀；projects 测试确认 422/page_error 不含 `/work/` 或 workbench.lua，原文不变。
+- **R3-SC-5 [Should][已验证] 绑定语法与 label/group 上限两端一致**：check_binding 收紧为与 client catalog 一致（仅 form/row/result/context/filter/local/selected/cursor 源；`$form/$filter` 单段；`$selected/$cursor` 仅裸绑定；`$row/$result/$context` 点分多段；`$local` 十进制序号段；未知源/空段/尾点拒绝）；页面 label/group 上限 120 字符（维护页同步）；项目测试覆盖。
+- **R3-SC-6 [Should][已验证] explorer 唯一顶层**：workbench.lua 与客户端一致，explorer 只能作为页面唯一顶层组件，不可并列/多个/嵌套；projects 测试合法+3 非法 422。
+- **R3-SC-7 [Nice][已验证] 启动校验补齐**：data.check_space 断言 engine=="memtx" 与 `space.temporary==temporary`；store.initialize 对已有 applications 校验 engine/temporary、primary(id)/name(name) 索引列与唯一性；调整为先建索引再 data.initialize，失败启动不留无索引空间；data 套件通过。
+- **R3-SC-8 [Nice][已验证] 管理令牌时序与失败限速**：`http.lua` 令牌逐字节恒时风格比较（长度计入）；同一 peer 60s 内失败 >10 次返回 429「管理令牌尝试过于频繁，请稍后再试」，成功清零、表上限 1024（无自动化测试）。
+- **R3-SC-9 [Nice][已验证] x-real-ip 校验**：仅当可信代理命中且 `x-real-ip` 为合法 IPv4/IPv6 字面量（≤45、十六进制/点/冒号、至多一个 ::、IPv4 段 ≤255）时采信，否则用真实 peer.host。
+- **R3-SC-10 [Should·仍待办] HTTP 头/体无总上限与读超时**（R2-SC-15）：40 MiB 半头、半 body 永久阻塞；需 http 1.9.1 listener idle_timeout/头体上限，与 realtime 长连接隔离。
+- **R3-SC-11 [Should·仍待办] 登录握手限流**（R2-SC-16）：仅 48 并发信号量+每钥 131072 计数。
+- **R3-SC-12 [Should·仍待办] 测试缺口**（R2-SC-20）：时区/offset 自指、uploads 8MiB/256KiB/512KiB/transfer 边界、队列未投递 reply/TTL/未知 64hex、跨端 fixture、固定 sleep 用例；本轮未补。
+- **R3-SC-13 [Nice·仍待办] app 级唤醒惊群**（R2-SC-24）。
+- 注：`data.clear` 因 SQL 预处理在 DDL 后 `statement has expired`，改为在 data.clear 内 `fiber.set_slice({warn=8,err=8})` + 逐条删除循环；150,000 条记录经 apps.handle delete 清零（<4s 断言），仍单事务回滚。
+
+### 模板与工作台
+
+- **R3-T-1 [Must][已验证] 终端自助解绑 1000+ 会话失败**（R2-T-14）：`auth.unbind` 在失效前统计该卡在线会话（含本次），超过 **500** 返回 409「当前在线会话过多，请由管理员后台解绑」，不扣解绑次数、不结束会话；管理员后台解绑不受 500 限制；workbench/limits/activity 回归通过，文档已同步。
+- **R3-T-2 [Should][已验证] 批量失效 4×9999 会话 422**（R2-T-15）：涉及失效的卡密动作（ban/revoke/freeze/unbind、adjust 非 keep 或改 max_devices/max_sessions/unbinds 的 edit_license）变更前汇总所选卡密在线会话数，超过 **20000** 整笔 409「所选卡密的在线会话数过多，请分批操作或先结束会话」，不写入/不封禁/不记审计；保留 2×9999 成功、拒绝 4×9999（实测 1×9999 ban≈1.3–1.7s、2×9999≈2.4s、4×9999≈3.2s 回滚）。
+- **R3-T-3 [Should][已验证] devices 空结果扫描全部卡密**（R2-T-16）：无 `license` 过滤时单次最多扫描 2000 张卡密，仍有后续卡密时即使本页无设备也返回非空 `after` 游标（格式不变），客户端继续翻页；单卡筛选不设卡扫描上限，仅按设备预算分页；测试覆盖。
+- **R3-T-4 [Should·仍待办] 稳态 verify 放大**（R2-T-17）：需 apps.next_event/核心配合减少 challenge 后重复 push/confirm 事务；本轮未做，无新 CPU 数据。
+- **R3-T-5 [Should][已验证] 设置页默认值显示**（R2-T-18）：新增只读 manage 动作 `policy_defaults` 返回 `config/settings.lua` 的 `{verify_interval, session_timeout}`（每请求重新 require，热重载后显示新值）；Settings.json 在「登录与会话」前加 description 块展示默认值，两个字段 help「留空时使用项目默认值」，不修改 app.settings 动态默认语义；workbench 断言默认 10/30；客户端无需改动。
+- **R3-T-6 [Should·仍待办] 删除 5 万卡约 1s TX 阻塞**（R2-T-19）：属核心 store.delete/data.clear 范围，未改。
+
+### 桌面端（网络/界面）
+
+- **R3-UI-1 [Should][已验证] readonly number 字段按数字保存**：对话框/内联初值改数字类型并加单测。
+- **R3-UI-2 [Should][已验证] 绑定子路径/$local 语义收紧**：studio `resolve_binding` 与 catalog `check_binding` 双侧收紧：`$form/$filter` 单段、`$cursor/$selected` 拒绝子路径、`$local` 仅十进制组件路径直接查 local_search、未知源/空段报错；`binding_paths_are_tightened`/`binding_grammar_matches_resolver` 测试覆盖；65 个现有模板绑定表达式全部通过；服务端 check_binding 已同步（见 R3-SC-5）。
+- **R3-UI-3 [Should][已验证] explorer 只能作为页面唯一顶层组件**：客户端 catalog 规则（顶层 blocks 仅一个 explorer，不得嵌套/带额外字段）；`Resources.json`/`Maintenance.json` 正常；服务端已同步（R3-SC-6）。
+- **R3-UI-4 [Should][已验证] reload_scope 在 scope_busy 时错过刚保存版本**：新增 `Studio.reload_again`，当前范围加载完成后补做一次，bind 清零。
+- **R3-UI-5 [Should][已验证] 分批导入确认提示**：>1 批时追加「（分批提交，跨批重复项以实际提交为准）」，避免确认框 count/skipped 与实际偏差误导；`batch_confirm_text` 单测。
+- **R3-UI-6 [Nice][已验证] catalog 残余宽松点**（R2-CN-9）：块级 only_keys 对齐服务端 16 类块；可选文本字段类型/非空校验；页面 label/group 120 字符；login 品牌按字节 ≤96、仅拒绝 ASCII 控制/纯 ASCII 空白（不再误拒 NBSP/U+3000/C1），`workspace.rs` 复用同一 `valid_brand`；测试覆盖。
+- **R3-UI-7 [Nice][已验证] 隐藏联调新增对话框 401 步骤**：`probe_trigger_command` 打开对话框 → `probe_revoke` → `probe_submit_dialog` → 断言对话框关闭、进入重新验证、重验后回 licenses 且表格存在；编译/单测通过（隐藏运行见下）。
+- **R3-CN-1 [Should·待办] 文件夹导入整组原子提交**（R2-CN-4 部分沿用）：已入口后置缓解；服务端暂存原子发布未做。
+- **R3-CN-2 [Should·部分] Alert 按钮自动化**（R2-CN-6）：对话框取消/无草稿关闭、401 重验步骤已加入隐藏联调；原生 AlertDialog 的确认/取消点击（confirm 取消后 busy 复位、有草稿切服务器、关闭窗口丢弃确认）仍仅手动/单测。
+- **验证**：`cargo.exe test --release --locked` 59 passed/2 ignored；clippy（含 recipes）通过；fmt 通过；build 通过；配方 3 项通过；`python3 script/check-ai docs` PASS。
+
+### Lua/C SDK
+
+- **R3-SDK-1 [Should][已验证] Lua logout 语义与 C 统一**（R2-SDK-18）：有会话正常退出 `true,nil,200`；本地租约过期 `nil,"请重新登录"`（on_stop「会话已到期」，C 为 `TRAA_SESSION/-4`）；无会话时从未登录或上次正常结束返回 true，上次异常结束返回 `nil,<上次停止原因>` 并保持到再次 login（与 C `had_session`+`stop_code` 一致）；`last_stop` 实现，假服务端探针验证。
+- **R3-SDK-2 [Nice][已验证] openssl.lua 注释准确性**：改为「密钥对象只由 FFI 指针持有；X25519 共享密钥、HPKE 派生帧密钥、AEAD 明文与签名字节作为 Lua 字符串留在 Lua 堆，无法清零，随 GC 回收」；文档同步不再声称密钥不经 Lua 环境。
+- **R3-SDK-3 [Nice·部分] events 背压**：`events:put` 改为有界等待 `min(5s, 租约剩余)`，超时 `stop("回调积压")`，不再无限阻塞读循环；有待应答请求时其 5s 超时仍可能先触发，彻底方案（读/应答队列分离）列待办；CD 探针验证有界停止。
+- **R3-SDK-4 [Nice·仍待办] C 接收线程写回执时前台 logout 竞态**：服务端先关闭时回执写失败可能以 NETWORK 抢先停止会话，使 logout 返回 -2；真实新会话登录瞬间无排队需回执调用，不触发；列待办。
+- **R3-SDK-5 [Must][已验证] C11 并发/协议套件进入 CI**（R2-OPS-1）：见脚本/CI 节。
+
+### 脚本、发布、CI、文档
+
+- **R3-OPS-1 [Must][已验证] C11 并发/协议套件进入 CI**（R2-OPS-1）：sdk 新增 `sdk/c/tests/protocol.c`（进程内假协议服务端：Ed25519 offer、HPKE、ChaCha20-Poly1305 帧、json-c、TCP、pthread，驱动真实 `traa_client`；覆盖登录/验签、verify→confirm 续期、8 线程×16 并发业务、notify+call 回执、403 业务拒绝、closed 终态帧、重登、logout/unbind/on_stop），并在 `sdk/c/CMakeLists.txt` 注册 CTest `protocol`；现有 sdk-c CI job 的 `ctest --test-dir build/sdk-c --output-on-failure` 自动运行 `lifecycle`+`protocol`（宿主库依赖，不需容器 tarantool；绕开 22.04 镜像 curl 7.81/OpenSSL 3.0 问题）。本地 WSL ctest 2/2 通过；`sdk-parallel`/`live.sh sdk-c` 仍需真实服务端镜像，保留为手动联调并在 DEVELOPING 注明。CI 实际运行待推送确认。
+- **R3-OPS-2 [Should][已验证] docs/LUA-SDK.md 第 3 轮同步**：第三返回值 status（成功 200/业务 4xx5xx/本地 nil/畸形 200）、logout 语义、closed 帧触发码与停止原因、完整 on_stop 原因清单、login 验签/HTTP 升级/连接错误分类、challenge 1–64 hex、params 必须 JSON 对象/回调结果具名表、挂起/后续 call 返回停止原因、先校验参数再查授权、数组 params 拒绝、密钥在 Lua 堆无法清零说明。
+- **R3-OPS-3 [Should][已验证] API/NATIVE/README/CHANGELOG/DEVELOPING 第 3 轮同步**：有限 UTF-8 JSON 输入/结果与 ctx.data/live 值校验、错误剥离内部路径行号保留诊断/日志、模式限制（256 字节/≤6 无界重复/≤8 可选分支/plain find 不限/仍可能慢回溯）、管理令牌恒时比较与同 peer 60s >10 次失败 429（UNIX 不受限）、X-Real-IP 采信规则、explorer 唯一顶层、页面 label/group 120、绑定收紧（$form/$filter 单级、$selected/$cursor 不接子路径、$local 组件路径、$row/$result/$context 多级、未知根拒绝）、自助解绑 500 上限、批量失效 20000、devices 2000 卡扫描游标、policy_defaults 与设置页默认说明、分批确认提示、C11 CTest protocol、Lua SDK 返回值/停止语义、CHANGELOG 未发布段。
+- 验证：`typos` 通过；`python3 script/check-ai docs` PASS（6 单测）；ShellCheck 0.10.0 0 发现；actionlint 1.7.7 0 发现；zizmor 1.33.1 无发现；链接检查 17 md 无问题；本地 CTest `lifecycle`+`protocol` 2/2 通过。
+
+### 第 3 轮验证记录（主代理收尾）
+
+- 桌面端（Windows Rust 1.100.1）：`cargo fmt --all -- --check` 0 差异；`cargo clippy --locked --all-targets --all-features -- --deny warnings` 通过；`cargo clippy -p traaauth-recipes ...` 通过；`cargo test --release --locked` **59 passed / 0 failed / 2 ignored**；配方 3 项通过；release 构建通过；`cargo-audit` exit 0；`cargo-deny` advisories/bans/licenses/sources ok。
+- 服务端：`TRAAUTH_TEST_IMAGE=traaauth:audit-after2 bash server/tests/live.sh data activity diagnostics hpke sandbox limits sdk-call workbench maintenance manage management projects online duplex encrypted sdk-timing` 全部通过（`server_rc=0`）；`live.sh deployment` 通过（安装/发卡/备份/恢复一致/重启/独立目录恢复，`deploy_rc=0`）。
+- C11 SDK：`cmake -S sdk/c -B .changes/sdk-c-build && cmake --build ... && ctest --output-on-failure` → **2/2 passed**（lifecycle、protocol 0.86s）；protocol 覆盖假协议服务端 + 真实客户端（8 线程×16 并发、verify/confirm 续期、notify/call 回执、403、closed、重登、logout/unbind/on_stop）。
+- 文档与 Lua：`python3 script/check-ai docs` PASS；`luacheck server sdk/lua` 0 warnings/0 errors；`stylua 2.7.0 --check server sdk/lua` 0 差异；`bash -n` 全脚本通过；typos/actionlint/zizmor/链接检查/ShellCheck 由 ops-docs 实测通过。
+- 隐藏窗口联调（`TRAAUTH_TEST_HIDDEN=1 TRAAUTH_TEST_IMAGE=traaauth:audit-after2 bash client/tests/live.sh`）：`live::windows` 1 passed、`live::workbench` 1 passed（含新增「对话框内 401 → 重新验证 → 回原页并重载卡密列表」步骤与既有全流程），`client_live_rc=0`。
+- 未验证：GitHub Actions 上含 `protocol` CTest 的 `sdk-c` job 实际结果（命令未变，本地通过；推送后确认）、PR 的 `platform-smoke`、真实 systemd/Certbot/Nginx、真实 GUI/读屏、Alert 按钮确认子步骤、2 MiB 分批导入大数据量端到端。

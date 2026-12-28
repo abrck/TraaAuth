@@ -236,6 +236,26 @@ do
     assert(grown < 96 * 1024, "gsub 峰值超出预算: " .. tostring(grown) .. " KiB")
 end
 
+-- 病态模式在进入原生匹配器前被拒绝，不会在 C 回溯里长时间冻结事件循环。
+do
+    local clock = require("clock")
+    local started = clock.monotonic()
+    local ok, reason = pcall(sandbox.limited, function()
+        return string.find(string.rep("a", 30) .. "b", string.rep("a*", 10) .. "c")
+    end)
+    assert(not ok and tostring(reason):find("无界重复", 1, true), tostring(reason))
+    assert(clock.monotonic() - started < 1, "病态模式应立即拒绝")
+    assert(sandbox.limited(function()
+        return string.find("abc123", "%d+")
+    end) == 4)
+    assert(sandbox.limited(function()
+        return string.match("key=value", "^([%w_]+)=(.*)$")
+    end) == "key")
+    assert(not pcall(sandbox.limited, function()
+        return string.find("x", string.rep("x", 300))
+    end))
+end
+
 -- 显式指令预算：默认仍是 20 万条，管理范围的批量动作可申请更大的有界预算。
 do
     local function spin(count)

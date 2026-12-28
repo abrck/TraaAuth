@@ -7,6 +7,7 @@ impl Studio {
     pub(super) fn bind(&mut self, source: Workspace, w: &mut Window, cx: &mut Context<Self>) {
         self.login_seq += 1;
         self.scope_busy = false;
+        self.reload_again = false;
         self.inflight = 0;
         self.page.clear();
         self.filters.clear();
@@ -157,7 +158,12 @@ impl Studio {
     }
 
     pub(super) fn reload_scope(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.source.connection().is_none() || self.scope_busy {
+        if self.source.connection().is_none() {
+            return;
+        }
+        if self.scope_busy {
+            // 已有范围加载在途（例如切换软件或刚保存后的上一轮快照）；完成后按最新版本补加载一次。
+            self.reload_again = true;
             return;
         }
         let source = self.source.clone();
@@ -177,6 +183,10 @@ impl Studio {
                         }
                     }
                     Err(error) => s.report_error(error, w, cx),
+                }
+                if s.reload_again && !s.scope_busy {
+                    s.reload_again = false;
+                    s.reload_scope(w, cx);
                 }
             },
         );

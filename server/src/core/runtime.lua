@@ -20,6 +20,11 @@ local manage_input_limit = 256 * 1024
 local manage_instructions = 6000000
 local manage_slice = 4
 
+-- 返回给管理端/软件的文本不携带内部源码绝对路径与行号；诊断与日志保留原文。
+local function public_reason(value)
+    return (tostring(value):gsub("/[%w_./%-]+%.lua:%d+: ", ""))
+end
+
 -- 编译结果与文件版本共存。每次请求仍然使用独立的环境和模块实例。
 local function cached(app)
     local files = resources[app.id]
@@ -144,7 +149,7 @@ end
 local function evaluate(chunk, name, input, id, files, settings)
     local ok, result = pcall(limited, preview, chunk, name, input, id, files, settings)
     if not ok then
-        return nil, tostring(result)
+        return nil, public_reason(result)
     end
     return result
 end
@@ -253,7 +258,7 @@ function runtime.actions(app)
     end
     local valid, handlers = pcall(limited, sandbox.handlers, chunk, environment(app.id))
     if not valid then
-        return nil, 422, tostring(handlers)
+        return nil, 422, public_reason(handlers)
     end
     local result = {}
     for _, scope in ipairs({ "public", "manage" }) do
@@ -306,7 +311,10 @@ local function dispatch(app, scope, action, ctx, issue, env)
     end
     assert(type(result) == "table", "操作必须返回 JSON 对象")
     local encoded = json.encode(result)
-    assert(#encoded <= 65536 and utf8.len(encoded), "操作结果超过 64 KiB 或编码无效")
+    assert(
+        #encoded <= 65536 and utf8.len(encoded) and data.finite_json(encoded),
+        "操作结果超过 64 KiB、编码无效或包含非有限数值"
+    )
     return result
 end
 
@@ -320,7 +328,7 @@ local function transaction(scope, fn, ...)
         return nil, result.status, result.reason
     end
     if scope == "manage" then
-        return nil, 422, tostring(result)
+        return nil, 422, public_reason(result)
     end
     return nil, 500, "软件处理失败"
 end
@@ -343,7 +351,11 @@ function runtime.invoke(app, scope, action, input, client, session)
         return nil, 400, "请提供操作名和 JSON 对象参数"
     end
     local limited_bytes = scope == "manage" and manage_input_limit or public_input_limit
-    if #json.encode(input) > limited_bytes then
+    local encoded_input = json.encode(input)
+    if not data.finite_json(encoded_input) then
+        return nil, 400, "请提供操作名和有效的 JSON 参数"
+    end
+    if #encoded_input > limited_bytes then
         return nil,
             400,
             "请提供操作名和 "

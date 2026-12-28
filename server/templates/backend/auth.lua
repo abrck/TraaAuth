@@ -3,6 +3,8 @@ local activity = require("backend.activity")
 
 local entitlement = require("backend.entitlement")
 local devices = require("backend.devices")
+-- public 作用域每次 20 万指令；会话过多时让管理员走 manage 预算，避免做到一半回滚。
+local MAX_SELF_UNBIND_SESSIONS = 500
 
 local function login(ctx)
     local device = devices.id(ctx)
@@ -49,6 +51,9 @@ local function unbind(ctx)
     end
     if not live.info.device then
         ctx.reject(403, "当前设备未绑定")
+    end
+    if ctx.live.count(id .. ".") > MAX_SELF_UNBIND_SESSIONS then
+        ctx.reject(409, "当前在线会话过多，请由管理员后台解绑")
     end
     entitlement.unbind(ctx, card, live.info.device)
     card.unbinds = card.unbinds - 1

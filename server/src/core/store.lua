@@ -19,6 +19,26 @@ function store.initialize()
         for i, field in ipairs(format) do
             assert(saved[i].name == field.name and saved[i].type == field.type, unsupported)
         end
+        -- 已有库的索引缺失、列或唯一性不符时不能靠 if_not_exists 静默保留。
+        assert(apps.engine == "memtx" and apps.temporary == false, unsupported)
+        local primary = apps.index.primary
+        local by_name = apps.index.name
+        assert(
+            primary
+                and primary.unique == true
+                and #primary.parts == 1
+                and primary.parts[1].fieldno == 1
+                and primary.parts[1].type == "string",
+            unsupported
+        )
+        assert(
+            by_name
+                and by_name.unique == true
+                and #by_name.parts == 1
+                and by_name.parts[1].fieldno == 2
+                and by_name.parts[1].type == "string",
+            unsupported
+        )
         for _, row in apps:pairs() do
             for _, entry in ipairs({
                 "ui/App.json",
@@ -36,9 +56,9 @@ function store.initialize()
     else
         apps = box.schema.space.create("applications", { engine = "memtx", format = format })
     end
-    data.initialize()
     apps:create_index("primary", { parts = { "id" }, if_not_exists = true })
     apps:create_index("name", { parts = { "name" }, unique = true, if_not_exists = true })
+    data.initialize()
 end
 
 local core_spaces = {

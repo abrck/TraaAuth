@@ -692,4 +692,160 @@ do
     print("Hidden directory entries and creation during broken page references OK")
     execute(app.id, "delete", { id = app.id, revision = app.revision })
 end
+-- 管理端收到的错误与 page_error 不带内部源码绝对路径/行号。
+do
+    local app = execute(nil, "create", { name = "Sanitized errors" })
+    local bad_entry = root(app) .. "ui/App.json"
+    local original = execute(app.id, "read_resource", { path = bad_entry }).text
+    local broken = original:gsub('"Overview.json"', '"Missing.json"')
+    assert(broken ~= original)
+    local result, code, why = apps.handle({
+        op = "save_source",
+        path = bad_entry,
+        expected = original,
+        source = broken,
+    }, app.id)
+    assert(not result and code == 422, tostring(code) .. " " .. tostring(why))
+    assert(
+        not tostring(why):find("/work/", 1, true)
+            and not tostring(why):find("workbench.lua", 1, true),
+        tostring(why)
+    )
+    local page_handle = assert(io.open("resources/" .. app.id .. "/ui/App.json", "wb"))
+    assert(page_handle:write(broken) and page_handle:close())
+    require("core.workspace").load(app.id)
+    local snap = execute(app.id, "runtime_config", {})
+    assert(
+        snap.page_error
+            and not snap.page_error:find("/work/", 1, true)
+            and not snap.page_error:find("workbench.lua", 1, true),
+        tostring(snap.page_error)
+    )
+    apps.handle({ op = "delete", id = app.id, revision = app.revision }, app.id)
+    print("Management-visible errors contain no internal source paths")
+end
+-- explorer（资源管理器）只能是页面唯一的顶层组件，与桌面端页面校验一致。
+do
+    local json = require("json")
+    local app = execute(nil, "create", { name = "Explorer page" })
+    local page_entry = root(app) .. "ui/App.json"
+    local original = execute(app.id, "read_resource", { path = page_entry }).text
+    local manifest = json.decode(original)
+    manifest.pages[#manifest.pages + 1] = {
+        id = "explorer-page",
+        group = "测试",
+        label = "资源",
+        blocks = { { kind = "explorer" } },
+    }
+    local valid = json.encode(manifest)
+    execute(app.id, "save_source", { path = page_entry, expected = original, source = valid })
+    local function reject(blocks, fragment)
+        local copy = json.decode(valid)
+        copy.pages[#copy.pages].blocks = blocks
+        local result, code, message = apps.handle({
+            op = "save_source",
+            path = page_entry,
+            expected = valid,
+            source = json.encode(copy),
+        }, app.id)
+        assert(not result and code == 422, tostring(code) .. " " .. tostring(message))
+        assert(tostring(message):find(fragment, 1, true), tostring(message))
+        assert(execute(app.id, "read_resource", { path = page_entry }).text == valid)
+    end
+    reject({
+        { kind = "explorer" },
+        { kind = "text", text = "并列组件" },
+    }, "唯一的顶层组件")
+    reject({
+        {
+            kind = "section",
+            title = "嵌套",
+            blocks = { { kind = "explorer" } },
+        },
+    }, "不能嵌套")
+    reject({
+        { kind = "explorer" },
+        { kind = "explorer" },
+    }, "唯一的顶层组件")
+    execute(app.id, "delete", { id = app.id, revision = app.revision })
+    print("Explorer must be the only top-level page block")
+end
+-- 绑定表达式与页面名称/分组长度：与桌面端 catalog 规则一致。
+do
+    local json = require("json")
+    local app = execute(nil, "create", { name = "Binding page" })
+    local binding_entry = root(app) .. "ui/App.json"
+    local original = execute(app.id, "read_resource", { path = binding_entry }).text
+    local manifest = json.decode(original)
+    local page = {
+        id = "binding-page",
+        group = "测试",
+        label = "绑定",
+        blocks = {
+            {
+                kind = "button",
+                label = "执行",
+                request = {
+                    op = "invoke",
+                    action = "run",
+                    input = {
+                        a = "$row.id",
+                        b = "$result.count",
+                        c = "$context.app.name",
+                        d = "$filter.status",
+                        e = "$form.note",
+                        f = "$selected",
+                        g = "$cursor",
+                        h = "$local.0.1",
+                        i = "plain",
+                    },
+                },
+            },
+        },
+    }
+    manifest.pages[#manifest.pages + 1] = page
+    local valid = json.encode(manifest)
+    execute(app.id, "save_source", { path = binding_entry, expected = original, source = valid })
+    local function reject(edit, fragment)
+        local copy = json.decode(valid)
+        edit(copy.pages[#copy.pages])
+        local result, code, message = apps.handle({
+            op = "save_source",
+            path = binding_entry,
+            expected = valid,
+            source = json.encode(copy),
+        }, app.id)
+        assert(not result and code == 422, tostring(code) .. " " .. tostring(message))
+        assert(tostring(message):find(fragment, 1, true), tostring(message))
+        assert(execute(app.id, "read_resource", { path = binding_entry }).text == valid)
+    end
+    for _, binding in ipairs({
+        "$unknown.x",
+        "$form",
+        "$form.x.y",
+        "$filter",
+        "$selected.x",
+        "$cursor.0",
+        "$row..id",
+        "$row.",
+        "$row",
+        "$local",
+        "$local.x",
+        "$local.0.",
+    }) do
+        if binding ~= "$row" then
+            reject(function(target)
+                target.blocks[1].request.input.a = binding
+            end, "绑定表达式无效")
+        end
+    end
+    reject(function(target)
+        target.label = string.rep("长", 121)
+    end, "页面名称过长")
+    reject(function(target)
+        target.group = string.rep("长", 121)
+    end, "页面分组过长")
+    execute(app.id, "delete", { id = app.id, revision = app.revision })
+    print("Binding grammar and page label/group limits match the desktop")
+end
 print("Invalid modules rejected, project reload, scoped resources and single main.lua verified")

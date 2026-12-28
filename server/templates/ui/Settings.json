@@ -41,14 +41,22 @@
       }
     },
     {
+      "kind": "description",
+      "data": { "op": "invoke", "action": "policy_defaults" },
+      "fields": [
+        ["/verify_interval", "默认验证间隔（秒）"],
+        ["/session_timeout", "默认会话有效期（秒）"]
+      ]
+    },
+    {
       "kind": "form",
       "title": "登录与会话",
       "description": "修改免费模式、设备校验、验证间隔或会话有效期会结束当前会话。",
       "fields": [
         { "name": "free_mode", "label": "免费模式", "type": "toggle", "default": "$context.app.settings.free_mode", "help": "跳过卡密激活和设备绑定，仍需联网。" },
         { "name": "verify_device", "label": "校验设备", "type": "toggle", "default": "$context.app.settings.verify_device" },
-        { "name": "verify_interval", "label": "验证间隔（秒）", "type": "number", "default": "$context.app.settings.verify_interval" },
-        { "name": "session_timeout", "label": "会话有效期（秒）", "type": "number", "default": "$context.app.settings.session_timeout" }
+        { "name": "verify_interval", "label": "验证间隔（秒）", "type": "number", "default": "$context.app.settings.verify_interval", "help": "留空时使用项目默认值" },
+        { "name": "session_timeout", "label": "会话有效期（秒）", "type": "number", "default": "$context.app.settings.session_timeout", "help": "留空时使用项目默认值" }
       ],
       "submit": {
         "label": "保存设置",

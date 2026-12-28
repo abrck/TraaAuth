@@ -590,6 +590,57 @@ fn workbench() {
                     assert_eq!(s.probe_pages(), 11);
                 });
                 println!("令牌失效后在当前窗口重新验证并保留页面通过");
+                // 对话框内请求遇到 401：关闭对话框并进入重新验证，重新验证后回到原页面。
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            s.probe_trigger_command(
+                                &serde_json::json!({
+                                    "label":"批量修改",
+                                    "form":{"fields":[{"name":"note","label":"备注"}]},
+                                    "request":{"op":"invoke","action":"no_such_action","input":{"note":"$form.note"}}
+                                }),
+                                w,
+                                cx,
+                            );
+                            assert!(s.probe_dialog_open(), "带表单的命令对话框");
+                            s.probe_revoke();
+                            s.probe_submit_dialog(w, cx);
+                        })
+                    })
+                    .expect("hidden window");
+                });
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(!s.probe_dialog_open(), "401 后关闭对话框");
+                    assert!(!s.probe_signed_in());
+                    assert!(
+                        s.probe_login_page(),
+                        "page={} msg={}",
+                        s.probe_page(),
+                        s.probe_message()
+                    );
+                    assert_eq!(s.probe_page(), "licenses");
+                });
+                cx.update(|cx| {
+                    win.update(cx, |_, w, cx| {
+                        view.update(cx, |s, cx| {
+                            s.probe_set_token(&token, w, cx);
+                            s.probe_connect(w, cx);
+                        })
+                    })
+                    .expect("hidden window");
+                });
+                idle!();
+                cx.update(|cx| {
+                    let s = view.read(cx);
+                    assert!(s.probe_signed_in(), "{}", s.probe_message());
+                    assert!(!s.probe_login_page());
+                    assert_eq!(s.probe_page(), "licenses");
+                    assert!(s.probe_table("0").is_some(), "重新加载卡密列表");
+                });
+                println!("对话框内 401 关闭对话框并进入重新验证通过");
                 // 切换到软件 B，再回到软件中心
                 act!(|s, w, c| s.probe_open_software(&id_b, w, c));
                 cx.update(|cx| {

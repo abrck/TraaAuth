@@ -1,4 +1,5 @@
--- OpenSSL 3 EVP. 私钥、明文和临时密钥都不经过项目 Lua 环境。
+-- OpenSSL 3 EVP。密钥对象只由 FFI 指针持有；但 X25519 共享密钥、HPKE 派生的帧密钥、
+-- AEAD 明文与签名字节会作为 Lua 字符串返回并留在 Lua 堆，无法清零，只能随 GC 回收。
 local ffi = require("ffi")
 local lib = ffi.load("libcrypto.so.3")
 ffi.cdef([[

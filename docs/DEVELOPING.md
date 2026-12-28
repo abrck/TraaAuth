@@ -51,7 +51,7 @@ cargo run --release --locked
 | 范围与规模限额 | `limits` | public 输入 16 KiB、管理 256 KiB；public 20 万条指令、管理 600 万条指令的预算生效且超限回滚 |
 | 数据、授权策略、管理操作 | `data activity manage management` | 原文冲突、分页、有效期、设备和并发上限 |
 | 公开协议、Lua SDK | `hpke encrypted online duplex sdk-call sdk-timing` | 登录、自动确认、错误、回调、断线与重登 |
-| C11、协议互通 | [构建示例、CTest 和 sdk-c](../sdk/c/README.md#开发验证) | 生命周期、跨文件注册、线程并发和回调替换 |
+| C11、协议互通 | [构建示例、CTest 和 sdk-c](../sdk/c/README.md#开发验证) | CTest 的 `lifecycle` 与 `protocol`（进程内假服务端：登录、续期、8 线程×16 并发、回调与回执、终态帧、on_stop）；CI 的 `sdk-c` job 自动运行；`sdk-c` 套件在可用服务端镜像中联调 |
 | 安装与恢复 | [部署测试](RELEASE.md#构建服务端安装脚本) | 重启与独立恢复后，软件 ID、签名公钥和卡密一致 |
 | 文档与分发 | [发布清单](RELEASE.md) | 按指定目录运行示例，在仓库和离线包分别检查目录、链接与校验和 |
 

@@ -2,6 +2,9 @@ local entitlement = require("backend.entitlement")
 local issuance = require("backend.issuance")
 local activity = require("backend.activity")
 local catalog = require("backend.catalog")
+local defaults = require("config.settings")
+-- 单次批量失效的安全总量；超过时要求分批，避免整笔事务触发 fiber slice 后回滚。
+local MAX_INVALIDATE_SESSIONS = 20000
 
 local function require_card(ctx, id)
     local card = type(id) == "string" and #id == 64 and ctx.data.get("license:" .. id)
@@ -26,13 +29,31 @@ local function change_cards(ctx, action)
     if type(ids) ~= "table" or #ids < 1 or #ids > 20 then
         ctx.reject(400, "请选择 1–20 张卡密")
     end
-    local seen, changed = {}, 0
+    local counting = action ~= "unban" and action ~= "thaw" and action ~= "reset_first"
+    if action == "edit_license" then
+        counting = (ctx.input.adjust ~= nil and ctx.input.adjust ~= "keep")
+            or ctx.input.max_devices ~= nil
+            or ctx.input.max_sessions ~= nil
+            or ctx.input.unbinds ~= nil
+    end
+    local seen, cards, total = {}, {}, 0
     for _, id in ipairs(ids) do
         local card = require_card(ctx, id)
         if seen[id] then
             ctx.reject(400, "请勿重复选择卡密")
         end
         seen[id] = true
+        cards[#cards + 1] = card
+        if counting then
+            total = total + ctx.live.count(id .. ".")
+        end
+    end
+    if total > MAX_INVALIDATE_SESSIONS then
+        ctx.reject(409, "所选卡密的在线会话数过多，请分批操作或先结束会话")
+    end
+    local changed = 0
+    for index, id in ipairs(ids) do
+        local card = cards[index]
         local write = true
         local invalidate = action ~= "unban" and action ~= "thaw" and action ~= "reset_first"
         if action == "revoke" then
@@ -95,6 +116,12 @@ local manage = {
     overview = catalog.overview,
     dashboard = catalog.dashboard,
     dashboard_items = catalog.dashboard_items,
+    policy_defaults = function()
+        return {
+            verify_interval = defaults.verify_interval,
+            session_timeout = defaults.session_timeout,
+        }
+    end,
     licenses = catalog.licenses,
     catalog = catalog.catalog,
     preview_license = preview_license,

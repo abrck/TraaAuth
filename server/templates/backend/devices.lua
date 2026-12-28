@@ -1,6 +1,8 @@
 local entitlement = require("backend.entitlement")
 -- 卡密记录（含设备与使用信息）整体受单条 64 KiB 上限约束，留足最坏字段开销后的安全上限。
 local MAX_DEVICES = 200
+-- 单次请求最多顺序扫描的卡密数；无设备的软件也能用 after 游标分页，避免每次刷新全表扫描。
+local SCAN_CARDS = 2000
 
 local function device_limit(ctx, card)
     if ctx.settings.free_mode then
@@ -131,6 +133,7 @@ local function devices(ctx)
     end
 
     local after = nil
+    local scanned = 0
     if start_id then
         local key = "license:" .. start_id
         local card = ctx.data.get(key)
@@ -139,16 +142,24 @@ local function devices(ctx)
             if stop then
                 return result(start_id, stop)
             end
+            scanned = scanned + 1
         end
         after = key
     end
     while true do
         local rows, page_cursor = ctx.data.page("license:", after)
-        for _, row in ipairs(rows) do
+        for index, row in ipairs(rows) do
             local id = row.key:sub(9)
             local stop = add_card(id, row.value, 1)
             if stop then
                 return result(id, stop)
+            end
+            scanned = scanned + 1
+            if scanned >= SCAN_CARDS then
+                if index < #rows or page_cursor then
+                    return result(id, #(row.value.devices or {}))
+                end
+                return result()
             end
         end
         if not page_cursor then

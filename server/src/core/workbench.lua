@@ -80,6 +80,11 @@ local function command_table(source)
     return items, issue
 end
 
+-- 返回给管理端的错误文本不携带内部源码绝对路径与行号；日志/诊断保留原文。
+local function public_reason(value)
+    return (tostring(value):gsub("/[%w_./%-]+%.lua:%d+: ", ""))
+end
+
 -- 同一服务器的主工作台和软件工作区使用同一份命令配置。
 function workbench.attach(snapshot, read)
     local login = workbench.login(read)
@@ -97,7 +102,7 @@ function workbench.attach(snapshot, read)
     end
     local items, issue = command_table(read(commands_path))
     snapshot.commands = items
-    snapshot.command_error = issue
+    snapshot.command_error = issue and public_reason(issue)
     return snapshot
 end
 
@@ -184,17 +189,41 @@ local field_types = {
     file = true,
 }
 
+-- 与桌面端 catalog::check_binding 一致：按绑定源限制段数与字符集。
 local function check_binding(value, label)
     if value:sub(1, 1) == "$" then
-        local body = value:sub(2)
-        local valid = body:match("^%a") ~= nil and body:sub(-1) ~= "." and not body:find("%.%.")
-        if valid then
-            for part in body:gmatch("[^%.]+") do
-                if not part:match("^[%w_%-]+$") then
+        local parts = {}
+        for part in (value:sub(2) .. "."):gmatch("(.-)%.") do
+            parts[#parts + 1] = part
+        end
+        local source = parts[1]
+        table.remove(parts, 1)
+        local function valid_part(part)
+            return #part > 0 and part:match("^[%w_%-]+$") ~= nil
+        end
+        local valid
+        if source == "form" or source == "filter" then
+            valid = #parts == 1 and valid_part(parts[1])
+        elseif source == "selected" or source == "cursor" then
+            valid = #parts == 0
+        elseif source == "row" or source == "result" or source == "context" then
+            valid = true
+            for _, part in ipairs(parts) do
+                if not valid_part(part) then
                     valid = false
                     break
                 end
             end
+        elseif source == "local" then
+            valid = #parts > 0
+            for _, part in ipairs(parts) do
+                if not part:match("^%d+$") then
+                    valid = false
+                    break
+                end
+            end
+        else
+            valid = false
         end
         assert(valid, label .. "的绑定表达式无效：" .. value)
     end
@@ -847,6 +876,9 @@ local function check_blocks(blocks, ids, state, depth)
                 "表单提交按钮不支持嵌套表单或加载"
             )
         elseif kind == "explorer" then
+            -- 与客户端 catalog 一致：资源管理器只能是页面唯一的顶层组件，不能嵌套。
+            assert(depth == 1, "资源管理器不能嵌套在其他组件中")
+            assert(#blocks == 1, "资源管理器必须是页面唯一的顶层组件")
             only_keys(block, { kind = true }, "资源管理器")
         elseif kind == "preferences" then
             only_keys(
@@ -938,6 +970,8 @@ function workbench.maintenance(source)
     local page = json.decode(source)
     only_keys(page, { id = true, label = true, group = true, blocks = true }, "维护页面")
     assert(page.id == "resources" and text(page.label) and text(page.group), "维护页面无效")
+    check_text(page.label, "维护页面名称", 120)
+    check_text(page.group, "维护页面分组", 120)
     assert(
         #page.blocks == 1 and page.blocks[1].kind == "explorer",
         "维护页面需要资源管理器"
@@ -988,6 +1022,9 @@ local function pages(read, project, stamps, previous)
                 and page.group:find("%S"),
             "桌面页面格式不正确或标识重复"
         )
+        -- 页面名称与分组最多 120 个字符（与桌面端一致）。
+        check_text(page.label, "页面名称", 120)
+        check_text(page.group, "页面分组", 120)
         if page.icon ~= nil then
             assert(
                 type(page.icon) == "string" and page.icon:match("^[%a][%w-]*$"),
@@ -1026,7 +1063,7 @@ function workbench.configure(result, read, project, stamps, previous)
     if ok then
         result.config = config
     else
-        result.page_error = tostring(config)
+        result.page_error = public_reason(config)
     end
     return result
 end
@@ -1036,13 +1073,13 @@ function workbench.validate(read, path, source)
         local ok, result =
             pcall(path == login_path and login_config or workbench.maintenance, source)
         if not ok then
-            return false, tostring(result)
+            return false, public_reason(result)
         end
         return true
     end
     if path == commands_path then
         local items, issue = command_table(source)
-        return items ~= nil, issue
+        return items ~= nil, issue and public_reason(issue)
     end
     -- 用候选文件替代磁盘版本。只解析入口实际引用的页面，普通资源仍可独立编辑。
     local root = path:match("^(/resources/[^/]+/)ui/") or path:match("^(/templates/)ui/")
@@ -1063,7 +1100,7 @@ function workbench.validate(read, path, source)
         return read(key)
     end, root)
     if not ok then
-        return nil, tostring(issue)
+        return nil, public_reason(issue)
     end
     return true
 end

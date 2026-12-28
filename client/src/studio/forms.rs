@@ -562,6 +562,30 @@ pub(super) fn scalar_text(value: &Value) -> Option<String> {
     }
 }
 
+/// 只读字段初值按字段类型保存：number 保留数字，其他字段仍为文本。
+pub(super) fn initial_value(kind: &str, initial: &Option<Value>, text: &str) -> Value {
+    if kind != "number" {
+        return Value::String(text.to_owned());
+    }
+    match initial {
+        Some(value @ Value::Number(_)) => value.clone(),
+        Some(Value::String(raw)) => raw
+            .trim()
+            .parse::<i64>()
+            .map(|number| json!(number))
+            .ok()
+            .or_else(|| {
+                raw.trim()
+                    .parse::<f64>()
+                    .ok()
+                    .filter(|number| number.is_finite())
+                    .map(|number| json!(number))
+            })
+            .unwrap_or_else(|| Value::String(text.to_owned())),
+        _ => Value::String(text.to_owned()),
+    }
+}
+
 fn get_path(value: &Value, path: &str) -> Option<Value> {
     if path.is_empty() {
         return Some(value.clone());
@@ -580,42 +604,78 @@ fn get_path(value: &Value, path: &str) -> Option<Value> {
 pub(super) fn resolve_binding(text: &str, bindings: &Bindings) -> Result<Option<Value>, String> {
     let body = text.strip_prefix('$').ok_or("绑定表达式无效")?;
     let (source, rest) = body.split_once('.').unwrap_or((body, ""));
+    let unknown = || format!("未知的绑定 {text}");
+    let single = |rest: &str| !rest.is_empty() && !rest.contains('.');
     let value = match source {
-        "form" => match bindings.form.as_ref() {
-            None => return Err(format!("$form.{rest} 只能在表单中使用")),
-            Some(form) => form.get(rest).cloned(),
-        },
+        "form" => {
+            if !single(rest) {
+                return Err(unknown());
+            }
+            match bindings.form.as_ref() {
+                None => return Err(format!("$form.{rest} 只能在表单中使用")),
+                Some(form) => form.get(rest).cloned(),
+            }
+        }
         "row" => bindings.row.as_ref().and_then(|row| get_path(row, rest)),
         "result" => bindings
             .result
             .as_ref()
             .and_then(|value| get_path(value, rest)),
         "context" => get_path(&bindings.context, rest),
-        "filter" => bindings
-            .filters
-            .get(rest)
-            .filter(|value| !value.is_empty())
-            .cloned()
-            .map(Value::String),
-        "local" => bindings
-            .local_search
-            .get(rest)
-            .filter(|value| !value.is_empty())
-            .cloned()
-            .map(Value::String),
+        "filter" => {
+            if !single(rest) {
+                return Err(unknown());
+            }
+            bindings
+                .filters
+                .get(rest)
+                .filter(|value| !value.is_empty())
+                .cloned()
+                .map(Value::String)
+        }
+        "local" => {
+            // 本地搜索以组件路径（child_path 产物，如 "0.1"）为键。
+            if rest.is_empty()
+                || !rest
+                    .split('.')
+                    .all(|part| !part.is_empty() && part.bytes().all(|b| b.is_ascii_digit()))
+            {
+                return Err(unknown());
+            }
+            bindings
+                .local_search
+                .get(rest)
+                .filter(|value| !value.is_empty())
+                .cloned()
+                .map(Value::String)
+        }
         "selected" => {
             if !rest.is_empty() {
-                return Err(format!("未知的绑定 {text}"));
+                return Err(unknown());
             }
             bindings
                 .selected
                 .clone()
                 .map(|ids| Value::Array(ids.into_iter().map(Value::String).collect()))
         }
-        "cursor" => bindings.cursor.clone(),
-        _ => return Err(format!("未知的绑定 {text}")),
+        "cursor" => {
+            if !rest.is_empty() {
+                return Err(unknown());
+            }
+            bindings.cursor.clone()
+        }
+        _ => return Err(unknown()),
     };
     Ok(value)
+}
+
+/// 分批确认时提示跨批重复项只能以实际提交结果为准。
+fn batch_confirm_text(text: String, batches: usize) -> String {
+    if batches > 1 {
+        format!("{text}（分批提交，跨批重复项以实际提交为准）")
+    } else {
+        text
+    }
 }
 
 pub(super) fn resolve(template: &Value, bindings: &Bindings) -> Result<Option<Value>, String> {
@@ -947,7 +1007,7 @@ impl Studio {
                 _ => {
                     let text = initial.as_ref().and_then(scalar_text).unwrap_or_default();
                     if readonly {
-                        values.insert(name.clone(), Value::String(text.clone()));
+                        values.insert(name.clone(), initial_value(kind, &initial, &text));
                     }
                     let password = kind == "password";
                     let entity = cx.new(|cx| {
@@ -1367,7 +1427,10 @@ impl Studio {
                 form.as_ref(),
                 result_ctx.as_ref().map(ResultCtx::value),
             );
-            let text = interpolate(confirm, &bindings);
+            let mut text = interpolate(confirm, &bindings);
+            if let Some(ResultCtx::Batch(run)) = &result_ctx {
+                text = batch_confirm_text(text, run.forms.len());
+            }
             let studio = cx.entity();
             let danger = cmd["tone"].as_str() == Some("danger");
             let ok_text = cmd["label"].as_str().unwrap_or("确认").to_owned();
@@ -2299,7 +2362,10 @@ impl Render for SheetView {
 
 #[cfg(test)]
 mod tests {
-    use super::{aggregate_previews, batch_forms, batch_spec, render_json_batch, split_content};
+    use super::{
+        aggregate_previews, batch_confirm_text, batch_forms, batch_spec, initial_value,
+        render_json_batch, resolve_binding, split_content,
+    };
     use serde_json::{Value, json};
     use std::collections::HashMap;
 
@@ -2484,5 +2550,85 @@ mod tests {
             &[],
         );
         assert_eq!(aggregate, json!({"count": 3.5}));
+    }
+
+    #[test]
+    fn readonly_numbers_keep_numeric_type() {
+        assert_eq!(initial_value("number", &Some(json!(42)), "42"), json!(42));
+        assert_eq!(initial_value("number", &Some(json!("12")), "12"), json!(12));
+        assert_eq!(
+            initial_value("number", &Some(json!("1.5")), "1.5"),
+            json!(1.5)
+        );
+        assert_eq!(initial_value("number", &Some(json!("x")), "x"), json!("x"));
+        assert_eq!(initial_value("number", &None, ""), json!(""));
+        assert_eq!(initial_value("text", &Some(json!(42)), "42"), json!("42"));
+    }
+
+    #[test]
+    fn binding_paths_are_tightened() {
+        let bindings = super::Bindings {
+            form: Some(HashMap::from([
+                ("a".to_owned(), json!(1)),
+                ("a.b".to_owned(), json!(2)),
+            ])),
+            filters: HashMap::from([("status".to_owned(), "active".to_owned())]),
+            local_search: HashMap::from([("0.1".to_owned(), "search".to_owned())]),
+            cursor: Some(json!("cursor-token")),
+            selected: Some(vec!["x".to_owned()]),
+            context: json!({"app": {"name": "A"}}),
+            row: Some(json!({"id": "r"})),
+            result: Some(json!({"plan": "11"})),
+        };
+        assert_eq!(
+            resolve_binding("$form.a", &bindings).expect("form"),
+            Some(json!(1))
+        );
+        assert!(resolve_binding("$form.a.b", &bindings).is_err());
+        assert!(resolve_binding("$form", &bindings).is_err());
+        assert_eq!(
+            resolve_binding("$filter.status", &bindings).expect("filter"),
+            Some(json!("active"))
+        );
+        assert!(resolve_binding("$filter.a.b", &bindings).is_err());
+        assert_eq!(
+            resolve_binding("$local.0.1", &bindings).expect("local"),
+            Some(json!("search"))
+        );
+        assert!(
+            resolve_binding("$local.0", &bindings)
+                .expect("local")
+                .is_none()
+        );
+        assert!(resolve_binding("$local.abc", &bindings).is_err());
+        assert!(resolve_binding("$local", &bindings).is_err());
+        assert_eq!(
+            resolve_binding("$cursor", &bindings).expect("cursor"),
+            Some(json!("cursor-token"))
+        );
+        assert!(resolve_binding("$cursor.id", &bindings).is_err());
+        assert!(resolve_binding("$selected.x", &bindings).is_err());
+        assert_eq!(
+            resolve_binding("$row.id", &bindings).expect("row"),
+            Some(json!("r"))
+        );
+        assert_eq!(
+            resolve_binding("$context.app.name", &bindings).expect("context"),
+            Some(json!("A"))
+        );
+        assert_eq!(
+            resolve_binding("$result.plan", &bindings).expect("result"),
+            Some(json!("11"))
+        );
+        assert!(resolve_binding("$bogus.x", &bindings).is_err());
+    }
+
+    #[test]
+    fn batch_confirmation_mentions_actual_submission() {
+        assert_eq!(batch_confirm_text("确认？".into(), 1), "确认？");
+        assert_eq!(
+            batch_confirm_text("确认？".into(), 3),
+            "确认？（分批提交，跨批重复项以实际提交为准）"
+        );
     }
 }

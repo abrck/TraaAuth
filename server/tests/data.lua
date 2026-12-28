@@ -398,6 +398,69 @@ end
 call(a, "delete")
 assert(call(b, "invoke", {}, "read_points").points == 900)
 call(b, "delete")
+-- NaN/Inf 与非 UTF-8 键/值在业务存储与返回边界被拒绝，不会生成非法 JSON。
+do
+    local app = assert(apps.handle({ op = "create", name = "Finite data" }))
+    local data = require("core.data")
+    local records, live = data.open(app.id, require("clock").time())
+    assert(not pcall(records.set, "nanv", 0 / 0))
+    assert(not pcall(records.set, "infv", 1 / 0))
+    assert(not pcall(records.set, "ninf", -1 / 0))
+    assert(not pcall(live.set, "nanlive", 0 / 0, 60))
+    assert(records.get("nanv") == nil and records.get("infv") == nil and live.get("nanlive") == nil)
+    assert(not pcall(records.set, string.char(255), 1))
+    assert(not pcall(records.set, "badvalue", string.char(255)))
+    assert(not pcall(records.get, string.char(255)))
+    assert(not pcall(live.set, string.char(254), 1, 60))
+    records.set("ok", { 1, "x" })
+    assert(records.get("ok")[1] == 1)
+    local main = "/resources/" .. app.id .. "/backend/main.lua"
+    local source = assert(apps.handle({ op = "read_resource", path = main }, app.id)).text
+    local nan_source = source:gsub(
+        "    public = {",
+        "    public = {\n        nanval = function() return { v = 0 / 0 } end,\n"
+            .. "        infval = function() return { v = 1 / 0 } end,"
+    )
+    assert(nan_source ~= source)
+    app = assert(apps.handle({
+        op = "save_source",
+        path = main,
+        expected = source,
+        source = nan_source,
+    }, app.id)).app
+    local r1, s1 = apps.public(app.id, "nanval", {}, {})
+    assert(not r1 and s1 == 500)
+    local r2, s2 = apps.public(app.id, "infval", {}, {})
+    assert(not r2 and s2 == 500)
+    local _, s3, r3 = apps.public(app.id, "logout", { v = 1 / 0 }, {})
+    assert(s3 == 400 and tostring(r3):find("有效的 JSON 参数", 1, true), tostring(r3))
+    local _, s4, r4 = apps.handle({
+        op = "invoke",
+        id = app.id,
+        revision = app.revision,
+        action = "activity",
+        input = { v = 0 / 0 },
+    }, app.id)
+    assert(s4 == 400 and tostring(r4):find("有效的 JSON 参数", 1, true), tostring(r4))
+    require("core.store").delete(app.id)
+    print("NaN/Inf and non-UTF-8 data rejected at storage and response boundaries")
+end
+-- 大记录量删除走存储引擎批量清理，不能在 fiber slice 或逐条 Lua 循环上失败。
+do
+    local app = assert(apps.handle({ op = "create", name = "Bulk clear" }))
+    local space = box.space.application_data
+    for i = 1, 150000 do
+        space:insert({ app.id, string.format("bulk:%06d", i), "[1]" })
+    end
+    assert(space:count({ app.id }) == 150000)
+    local started = require("clock").monotonic()
+    local result, code, reason =
+        apps.handle({ op = "delete", id = app.id, revision = app.revision }, app.id)
+    assert(result, tostring(code) .. " " .. tostring(reason))
+    assert(space:count({ app.id }) == 0, "批量清理后不应残留记录")
+    assert(require("clock").monotonic() - started < 4, "批量清理超出管理预算")
+    print("150000 records cleared through the storage engine without slice failure")
+end
 do
     local channel = require("core.channel")
     local bad = box.schema.space.create("service_identity", {
@@ -437,22 +500,7 @@ do
     legacy:drop()
     print("Incompatible service_identity rejected; fresh identity persisted and reused")
 end
--- 大记录量删除走存储引擎批量清理，不能在 fiber slice 或逐条 Lua 循环上失败。
-do
-    local app = assert(apps.handle({ op = "create", name = "Bulk clear" }))
-    local space = box.space.application_data
-    for i = 1, 150000 do
-        space:insert({ app.id, string.format("bulk:%06d", i), "[1]" })
-    end
-    assert(space:count({ app.id }) == 150000)
-    local started = require("clock").monotonic()
-    local result, code, reason =
-        apps.handle({ op = "delete", id = app.id, revision = app.revision }, app.id)
-    assert(result, tostring(code) .. " " .. tostring(reason))
-    assert(space:count({ app.id }) == 0, "批量清理后不应残留记录")
-    assert(require("clock").monotonic() - started < 4, "批量清理超出管理预算")
-    print("150000 records cleared through the storage engine without slice failure")
-end
+
 print(
     "Protected records, live session, scoped policy, public actions and deletion isolation verified"
 )

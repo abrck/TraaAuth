@@ -753,6 +753,9 @@ do
         },
     }, policy_app.id))
     assert(valid_policy.settings.auto_update == true and valid_policy.settings.version == "2.0")
+    policy_app = valid_policy
+    local effective_defaults = checked(policy_app, "policy_defaults", {})
+    assert(effective_defaults.verify_interval == 10 and effective_defaults.session_timeout == 30)
 
     local paused = create("Template Paused")
     local disabled = apps.handle({
@@ -910,6 +913,98 @@ do
         { license = small.id, after = first_page.after },
         400,
         "分页位置无效"
+    )
+
+    -- 预算保护与大列表扫描：自助解绑会话过多时明确 409；批量失效超阈值整笔拒绝；
+    -- 设备列表无结果时按卡密扫描游标分页，不再单请求全表扫描。
+    local core_data = require("core.data")
+    local function seed_live(app, target, count)
+        local _, live = core_data.open(app.id, clock.time())
+        local now = clock.time()
+        for i = 1, count do
+            local session_id = string.format("%016x", i)
+            local slot = target.id .. "." .. session_id
+            live.set(slot, {
+                digest = "00",
+                info = {
+                    id = session_id,
+                    license = target.id,
+                    device = "seed",
+                    ip = "192.0.2.1",
+                    started = now,
+                    slot = slot,
+                    deadline = now + 300,
+                    touched = now,
+                    timeout = 300,
+                    verify_interval = 30,
+                },
+            }, 300)
+        end
+    end
+    local budget_client = { ip = "192.0.2.1" }
+    local self_app = create("Template Self Unbind")
+    local self_card = checked(self_app, "issue", {
+        days = 1,
+        max_devices = 2,
+        max_sessions = 1000,
+        unbinds = 2,
+    })
+    local self_login = assert(
+        apps.public(
+            self_app.id,
+            "login",
+            { key = self_card.key, device = "self-dev" },
+            budget_client
+        )
+    )
+    seed_live(self_app, self_card, 500)
+    local unbound, unbind_status, unbind_reason =
+        apps.public(self_app.id, "unbind", {}, budget_client, self_login.session)
+    assert(
+        not unbound
+            and unbind_status == 409
+            and unbind_reason == "当前在线会话过多，请由管理员后台解绑",
+        tostring(unbind_status) .. " " .. tostring(unbind_reason)
+    )
+    local self_row = find_card(self_app, self_card.key)
+    assert(self_row.bound == 1 and self_row.unbinds == 2)
+
+    local bulk_app = create("Template Invalidate Budget")
+    local bulk_cards = {}
+    for i = 1, 2 do
+        bulk_cards[i] = checked(bulk_app, "issue", { days = 1 })
+        seed_live(bulk_app, bulk_cards[i], 10001)
+    end
+    rejected(
+        bulk_app,
+        "ban",
+        { ids = { bulk_cards[1].id, bulk_cards[2].id } },
+        409,
+        "所选卡密的在线会话数过多，请分批操作或先结束会话"
+    )
+    for i = 1, 2 do
+        assert(find_card(bulk_app, bulk_cards[i].key).status == "unused")
+    end
+
+    local scan_app = create("Template Device Scan")
+    for _ = 1, 20 do
+        assert(#checked(scan_app, "issue_many", { count = 100 }).items == 100)
+    end
+    local scan_card = checked(scan_app, "issue", { days = 1 })
+    assert(apps.public(scan_app.id, "login", {
+        key = scan_card.key,
+        device = "scan-dev",
+    }, budget_client))
+    local found_devices, scan_cursor, scan_pages = 0, nil, 0
+    repeat
+        local page = checked(scan_app, "devices", { after = scan_cursor })
+        scan_pages = scan_pages + 1
+        found_devices = found_devices + #page.items
+        scan_cursor = page.after
+    until not scan_cursor
+    assert(
+        found_devices == 1 and scan_pages >= 2,
+        found_devices .. " devices in " .. scan_pages .. " pages"
     )
     print(
         "Template import formats/limits, disabled guard, public input limit and devices cursor OK"

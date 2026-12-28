@@ -43,14 +43,29 @@ pub fn login(value: Value) -> Result<Login, String> {
             let kind = block["kind"].as_str().ok_or("登录组件缺少类型")?;
             let caption = |key: &str| block[key].as_str().is_some_and(|s| !s.trim().is_empty());
             let only = |allowed: &[&str]| fields.keys().all(|k| allowed.contains(&k.as_str()));
+            let boolean = |key: &str| fields.get(key).is_none_or(Value::is_boolean);
             let valid = match kind {
                 "credentials" => only(&["kind", "label"]) && caption("label"),
-                "text" => only(&["kind", "text", "muted", "selectable"]) && caption("text"),
-                "notice" => only(&["kind", "text", "tone"]) && caption("text"),
+                "text" => {
+                    only(&["kind", "text", "muted", "selectable"])
+                        && caption("text")
+                        && boolean("muted")
+                        && boolean("selectable")
+                }
+                "notice" => {
+                    only(&["kind", "text", "tone"])
+                        && caption("text")
+                        && fields.get("tone").is_none_or(|v| {
+                            matches!(v.as_str(), Some("info" | "success" | "warning" | "danger"))
+                        })
+                }
                 "section" => {
                     only(&["kind", "title", "description", "blocks"])
                         && fields
                             .get("title")
+                            .is_none_or(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
+                        && fields
+                            .get("description")
                             .is_none_or(|v| v.as_str().is_some_and(|s| !s.trim().is_empty()))
                 }
                 "row" => only(&["kind", "blocks"]),
@@ -72,11 +87,7 @@ pub fn login(value: Value) -> Result<Login, String> {
         Ok(inputs)
     }
     let page: Login = serde_json::from_value(value).map_err(|_| "登录描述格式无效")?;
-    if page.brand.trim().is_empty()
-        || page.brand.len() > 96
-        || page.brand.chars().any(char::is_control)
-        || check(&page.blocks, 1, &mut 0)? != 1
-    {
+    if !valid_brand(&page.brand) || check(&page.blocks, 1, &mut 0)? != 1 {
         return Err("登录页面必须有名称和唯一的凭据控件".into());
     }
     Ok(page)
@@ -151,16 +162,36 @@ pub(crate) fn check_binding(value: &str) -> bool {
     let Some(body) = value.strip_prefix('$') else {
         return true;
     };
-    !body.is_empty()
-        && body.chars().next().is_some_and(|c| c.is_ascii_alphabetic())
-        && !body.ends_with('.')
-        && !body.contains("..")
-        && body.split('.').all(|part| {
-            !part.is_empty()
-                && part
-                    .chars()
-                    .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
-        })
+    let mut parts = body.split('.');
+    let Some(source) = parts.next() else {
+        return false;
+    };
+    let rest = parts.collect::<Vec<_>>();
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && part
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    };
+    match source {
+        "form" | "filter" => rest.len() == 1 && valid_part(rest[0]),
+        "selected" | "cursor" => rest.is_empty(),
+        "row" | "result" | "context" => rest.iter().all(|part| valid_part(part)),
+        "local" => {
+            !rest.is_empty()
+                && rest
+                    .iter()
+                    .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+        }
+        _ => false,
+    }
+}
+
+// 与服务端登录描述一致：长度按字节、非空按 ASCII 空白判断，只拒绝 ASCII 控制字符。
+pub(crate) fn valid_brand(brand: &str) -> bool {
+    brand.len() <= 96
+        && brand.chars().any(|c| !c.is_ascii_whitespace())
+        && !brand.chars().any(|c| c.is_ascii_control())
 }
 
 fn valid_text(value: &Value) -> bool {
@@ -448,6 +479,9 @@ fn check_command(command: &Value, label: &str) -> Result<(), String> {
         {
             return Err(format!("{label}表单包含未知字段"));
         }
+        if !optional_text(form.get("title")) || !optional_text(form.get("description")) {
+            return Err(format!("{label}表单文案无效"));
+        }
         check_fields(
             form.get("fields").ok_or(format!("{label}表单缺少字段"))?,
             label,
@@ -641,6 +675,12 @@ fn pointer_valid(path: &str) -> bool {
             }))
 }
 
+fn keys_only(block: &Value, allowed: &[&str]) -> bool {
+    block
+        .as_object()
+        .is_some_and(|object| object.keys().all(|key| allowed.contains(&key.as_str())))
+}
+
 struct Validate {
     tables: HashSet<String>,
     count: usize,
@@ -665,7 +705,24 @@ fn validate_blocks(
         }
         let kind = block["kind"].as_str().ok_or("缺少组件类型")?;
         match kind {
-            "section" | "row" => {
+            "section" => {
+                if !keys_only(block, &["kind", "title", "description", "blocks"]) {
+                    return Err("分组包含未知字段".into());
+                }
+                if !optional_text(block.get("title")) || !optional_text(block.get("description")) {
+                    return Err("分组文案无效".into());
+                }
+                validate_blocks(
+                    block["blocks"].as_array().ok_or("缺少子组件")?,
+                    ids,
+                    state,
+                    depth + 1,
+                )?;
+            }
+            "row" => {
+                if !keys_only(block, &["kind", "blocks"]) {
+                    return Err("行布局包含未知字段".into());
+                }
                 validate_blocks(
                     block["blocks"].as_array().ok_or("缺少子组件")?,
                     ids,
@@ -674,6 +731,9 @@ fn validate_blocks(
                 )?;
             }
             "split" => {
+                if !keys_only(block, &["kind", "main", "side"]) {
+                    return Err("分栏包含未知字段".into());
+                }
                 validate_blocks(
                     block["main"].as_array().ok_or("分栏缺少主栏组件")?,
                     ids,
@@ -688,6 +748,9 @@ fn validate_blocks(
                 )?;
             }
             "text" => {
+                if !keys_only(block, &["kind", "text", "muted", "selectable"]) {
+                    return Err("文本组件包含未知字段".into());
+                }
                 if !block["text"].as_str().is_some_and(|s| !s.trim().is_empty()) {
                     return Err("文本组件缺少内容".into());
                 }
@@ -698,6 +761,9 @@ fn validate_blocks(
                 }
             }
             "notice" => {
+                if !keys_only(block, &["kind", "text", "tone"]) {
+                    return Err("提示组件包含未知字段".into());
+                }
                 if !block["text"].as_str().is_some_and(|s| !s.trim().is_empty()) {
                     return Err("文本组件缺少内容".into());
                 }
@@ -711,6 +777,9 @@ fn validate_blocks(
                 }
             }
             "link" => {
+                if !keys_only(block, &["kind", "label", "page", "filters"]) {
+                    return Err("链接包含未知字段".into());
+                }
                 if !block["label"]
                     .as_str()
                     .is_some_and(|s| !s.trim().is_empty())
@@ -730,6 +799,12 @@ fn validate_blocks(
                 }
             }
             "image" => {
+                if !keys_only(block, &["kind", "path", "description"]) {
+                    return Err("图片包含未知字段".into());
+                }
+                if !optional_text(block.get("description")) {
+                    return Err("图片说明无效".into());
+                }
                 if !block["path"]
                     .as_str()
                     .is_some_and(|s| s.starts_with("resources/") && valid_path(s))
@@ -738,6 +813,21 @@ fn validate_blocks(
                 }
             }
             "filter" => {
+                if !keys_only(
+                    block,
+                    &[
+                        "kind",
+                        "name",
+                        "label",
+                        "type",
+                        "options",
+                        "default",
+                        "placeholder",
+                        "help",
+                    ],
+                ) {
+                    return Err("筛选包含未知字段".into());
+                }
                 if !block["name"].as_str().is_some_and(valid_name) {
                     return Err("筛选名称无效".into());
                 }
@@ -768,10 +858,25 @@ fn validate_blocks(
                 }
             }
             "metrics" | "description" => {
+                if !keys_only(block, &["kind", "title", "data", "fields"]) {
+                    return Err("数据块包含未知字段".into());
+                }
+                if !optional_text(block.get("title")) {
+                    return Err("数据块标题无效".into());
+                }
                 check_request(&block["data"], "数据块")?;
                 check_info_fields(&block["fields"], "数据块")?;
             }
             "chart" => {
+                if !keys_only(
+                    block,
+                    &["kind", "title", "data", "type", "points", "label", "series"],
+                ) {
+                    return Err("图表包含未知字段".into());
+                }
+                if !optional_text(block.get("title")) {
+                    return Err("图表标题无效".into());
+                }
                 check_request(&block["data"], "图表")?;
                 if let Some(kind) = block.get("type")
                     && !matches!(kind.as_str(), Some("area" | "bar"))
@@ -799,12 +904,40 @@ fn validate_blocks(
                 }
             }
             "code" => {
+                if !keys_only(block, &["kind", "title", "data", "path", "copy"]) {
+                    return Err("代码块包含未知字段".into());
+                }
+                if !optional_text(block.get("title")) || !optional_text(block.get("copy")) {
+                    return Err("代码块文案无效".into());
+                }
                 check_request(&block["data"], "代码块")?;
                 if !block["path"].as_str().is_some_and(pointer_valid) {
                     return Err("代码块路径无效".into());
                 }
             }
             "table" => {
+                if !keys_only(
+                    block,
+                    &[
+                        "kind",
+                        "id",
+                        "data",
+                        "rows",
+                        "id_path",
+                        "columns",
+                        "search",
+                        "filters",
+                        "actions",
+                        "row_actions",
+                        "row_open",
+                        "row_detail",
+                        "selectable",
+                        "empty",
+                        "exports",
+                    ],
+                ) {
+                    return Err("列表包含未知字段".into());
+                }
                 let id = block["id"].as_str().ok_or("列表缺少 ID")?;
                 if id.is_empty()
                     || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -938,6 +1071,26 @@ fn validate_blocks(
                 }
             }
             "list" => {
+                if !keys_only(
+                    block,
+                    &[
+                        "kind",
+                        "id",
+                        "data",
+                        "rows",
+                        "id_path",
+                        "icon",
+                        "title",
+                        "subtitle",
+                        "status",
+                        "search",
+                        "row_actions",
+                        "row_open",
+                        "empty",
+                    ],
+                ) {
+                    return Err("条目列表包含未知字段".into());
+                }
                 let id = block["id"].as_str().ok_or("列表缺少 ID")?;
                 if id.is_empty()
                     || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
@@ -984,6 +1137,9 @@ fn validate_blocks(
                 }
             }
             "menu" => {
+                if !keys_only(block, &["kind", "items"]) {
+                    return Err("操作菜单包含未知字段".into());
+                }
                 let items = block["items"]
                     .as_array()
                     .filter(|items| !items.is_empty())
@@ -998,6 +1154,12 @@ fn validate_blocks(
                 check_command(&Value::Object(command), "按钮")?;
             }
             "form" => {
+                if !keys_only(block, &["kind", "title", "description", "fields", "submit"]) {
+                    return Err("表单包含未知字段".into());
+                }
+                if !optional_text(block.get("title")) || !optional_text(block.get("description")) {
+                    return Err("表单文案无效".into());
+                }
                 check_fields(&block["fields"], "表单")?;
                 let submit = block["submit"].as_object().ok_or("表单缺少提交按钮")?;
                 if submit.get("form").is_some() || submit.get("load").is_some() {
@@ -1005,7 +1167,14 @@ fn validate_blocks(
                 }
                 check_command(&block["submit"], "表单提交")?;
             }
-            "explorer" => {}
+            "explorer" => {
+                if depth != 1 || blocks.len() != 1 {
+                    return Err("资源管理器必须是页面的唯一顶层组件".into());
+                }
+                if !keys_only(block, &["kind"]) {
+                    return Err("资源管理器包含未知字段".into());
+                }
+            }
             "preferences" => {
                 let object = block.as_object().ok_or("偏好设置格式无效")?;
                 if object
@@ -1074,6 +1243,8 @@ impl Catalog {
         if page.id != "resources"
             || page.label.trim().is_empty()
             || page.group.trim().is_empty()
+            || page.label.chars().count() > 120
+            || page.group.chars().count() > 120
             || page.blocks != [serde_json::json!({"kind":"explorer"})]
         {
             return Err("维护页面与工作区不符".into());
@@ -1130,6 +1301,8 @@ impl Catalog {
                 || !id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
                 || label.trim().is_empty()
                 || group.trim().is_empty()
+                || label.chars().count() > 120
+                || group.chars().count() > 120
             {
                 return Err(format!("{path} 页面标识、名称或分组无效"));
             }
@@ -1669,6 +1842,156 @@ mod tests {
         let mut good = base();
         good["data"]["input"] = serde_json::json!({"x": [[[[1]]]]});
         assert!(run(good).is_ok());
+        Ok(())
+    }
+
+    #[test]
+    fn binding_grammar_matches_resolver() {
+        for good in [
+            "$form.name",
+            "$form._x-1",
+            "$filter.license",
+            "$row",
+            "$row.license",
+            "$row.items.0.name",
+            "$result",
+            "$result.plan",
+            "$context",
+            "$context.app.name",
+            "$selected",
+            "$cursor",
+            "$local.0",
+            "$local.0.1",
+            "hello",
+            "",
+        ] {
+            assert!(check_binding(good), "{good}");
+        }
+        for bad in [
+            "$",
+            "$foo",
+            "$foo.x",
+            "$form",
+            "$form.",
+            "$form..x",
+            "$form.a.b",
+            "$filter",
+            "$filter.a.b",
+            "$selected.0",
+            "$selected.id",
+            "$cursor.id",
+            "$local",
+            "$local.",
+            "$local.x",
+            "$local.0.x",
+            "$row.",
+            "$row..x",
+            "$result.",
+            "$context.",
+            "$form.a!b",
+        ] {
+            assert!(!check_binding(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn page_structure_titles_and_brand_follow_server_contract() -> Result<(), String> {
+        let entries = ["ui/App.json".to_owned()];
+        let home = |blocks: Value| {
+            let mut config = server_config();
+            config["bindings"]["center"] = blocks;
+            config
+        };
+        let run = |blocks: Value| Catalog::runtime(home(blocks), &entries, None, "1".into());
+        run(serde_json::json!([{"kind":"explorer"}]))?;
+        assert!(run(serde_json::json!([{"kind":"explorer"},{"kind":"text","text":"x"}])).is_err());
+        assert!(
+            run(serde_json::json!([{"kind":"section","blocks":[{"kind":"explorer"}]}])).is_err()
+        );
+        assert!(run(serde_json::json!([{"kind":"explorer","title":"x"}])).is_err());
+        for block in [
+            serde_json::json!({"kind":"section","blocks":[{"kind":"text","text":"x"}],"extra":1}),
+            serde_json::json!({"kind":"row","blocks":[{"kind":"text","text":"x"}],"extra":1}),
+            serde_json::json!({"kind":"split","main":[{"kind":"text","text":"x"}],"side":[{"kind":"text","text":"x"}],"extra":1}),
+            serde_json::json!({"kind":"text","text":"x","extra":1}),
+            serde_json::json!({"kind":"notice","text":"x","extra":1}),
+            serde_json::json!({"kind":"link","label":"中心","page":"center","extra":1}),
+            serde_json::json!({"kind":"image","path":"resources/a.png","extra":1}),
+            serde_json::json!({"kind":"filter","name":"q","label":"查询","extra":1}),
+            serde_json::json!({"kind":"metrics","data":{"op":"list"},"fields":[["/a","A"]],"extra":1}),
+            serde_json::json!({"kind":"description","data":{"op":"list"},"fields":[["/a","A"]],"extra":1}),
+            serde_json::json!({"kind":"chart","data":{"op":"list"},"series":[["/","数量"]],"extra":1}),
+            serde_json::json!({"kind":"code","data":{"op":"list"},"path":"/a","extra":1}),
+            serde_json::json!({"kind":"table","id":"t","data":{"op":"list"},"columns":[{"label":"名称","path":"/name"}],"extra":1}),
+            serde_json::json!({"kind":"list","id":"l","data":{"op":"list"},"title":"/name","extra":1}),
+            serde_json::json!({"kind":"menu","items":[{"label":"刷新","request":{"op":"list"}}],"extra":1}),
+            serde_json::json!({"kind":"form","fields":[{"name":"q","label":"查询"}],"submit":{"label":"提交","request":{"op":"list"}},"extra":1}),
+        ] {
+            assert!(run(serde_json::json!([block])).is_err());
+        }
+        run(serde_json::json!([
+            {"kind":"section","title":"分组","description":"说明","blocks":[{"kind":"text","text":"内容","muted":true,"selectable":false}]},
+            {"kind":"notice","text":"提示","tone":"warning"},
+            {"kind":"metrics","title":"指标","data":{"op":"list"},"fields":[["/a","A"]]},
+            {"kind":"description","title":"说明","data":{"op":"list"},"fields":[["/a","A"]]},
+            {"kind":"chart","title":"趋势","data":{"op":"list"},"type":"bar","points":"/items","label":"/day","series":[["/","数量"]]},
+            {"kind":"code","title":"代码","copy":"复制","data":{"op":"list"},"path":"/a"},
+            {"kind":"image","path":"resources/a.png","description":"图"},
+            {"kind":"link","label":"去中心","page":"center","filters":{"q":"$row.id"}}
+        ]))?;
+        for block in [
+            serde_json::json!({"kind":"chart","title":1,"data":{"op":"list"},"series":[["/","数量"]]}),
+            serde_json::json!({"kind":"code","data":{"op":"list"},"path":"/a","copy":""}),
+            serde_json::json!({"kind":"section","description":2,"blocks":[{"kind":"text","text":"x"}]}),
+            serde_json::json!({"kind":"metrics","title":"","data":{"op":"list"},"fields":[["/a","A"]]}),
+            serde_json::json!({"kind":"form","title":3,"fields":[{"name":"q","label":"查询"}],"submit":{"label":"提交","request":{"op":"list"}}}),
+            serde_json::json!({"kind":"image","path":"resources/a.png","description":4}),
+            serde_json::json!({"kind":"button","label":"批量","form":{"title":"","description":"","fields":[{"name":"q","label":"查询"}]},"request":{"op":"list"}}),
+        ] {
+            assert!(run(serde_json::json!([block])).is_err());
+        }
+        let mut config = server_config();
+        config["navigation"][0]["label"] = "长".repeat(121).into();
+        assert!(Catalog::runtime(config, &entries, None, "1".into()).is_err());
+        let mut config = server_config();
+        config["navigation"][0]["group"] = "长".repeat(121).into();
+        assert!(Catalog::runtime(config, &entries, None, "1".into()).is_err());
+        let mut config = server_config();
+        config["navigation"][0]["label"] = "长".repeat(120).into();
+        Catalog::runtime(config, &entries, None, "1".into())?;
+        assert!(Catalog::maintenance(serde_json::json!({
+            "id":"resources","label":"长".repeat(121),"group":"资源","blocks":[{"kind":"explorer"}]
+        })).is_err());
+        let component = serde_json::json!({"kind":"credentials","label":"连接"});
+        let page =
+            |brand: &str, blocks: Value| serde_json::json!({"brand": brand, "blocks": blocks});
+        assert!(login(page("\u{00A0}", serde_json::json!([component]))).is_ok());
+        assert!(login(page("A\u{0085}", serde_json::json!([component]))).is_ok());
+        assert!(login(page("\u{3000}", serde_json::json!([component]))).is_ok());
+        assert!(login(page("  ", serde_json::json!([component]))).is_err());
+        assert!(login(page("A\u{0007}", serde_json::json!([component]))).is_err());
+        assert!(
+            login(page(
+                "TraaAuth",
+                serde_json::json!([{"kind":"text","text":"说明","muted":"yes"}, component])
+            ))
+            .is_err()
+        );
+        assert!(
+            login(page(
+                "TraaAuth",
+                serde_json::json!([{"kind":"text","text":"说明","muted":true}, component])
+            ))
+            .is_ok()
+        );
+        assert!(
+            login(page(
+                "TraaAuth",
+                serde_json::json!([{"kind":"notice","text":"说明","tone":"neutral"}, component])
+            ))
+            .is_err()
+        );
+        assert!(login(page("TraaAuth", serde_json::json!([{"kind":"section","title":"连接","description":"","blocks":[component]}]))).is_err());
         Ok(())
     }
 

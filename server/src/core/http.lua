@@ -53,11 +53,40 @@ local function reply(handler, request)
     return response(200, { protocol = "traaauth/2", data = result })
 end
 
+-- 认证失败按对端地址做粗粒度限速，避免在线暴力尝试；成功一次即清除计数。
+local clock = require("clock")
+local same_secret
+local failures, failure_hosts = {}, 0
+local failure_window, failure_limit = 60, 10
+local function failed_login(host)
+    local now = clock.monotonic()
+    local entry = failures[host]
+    if not entry or now - entry.start >= failure_window then
+        if not entry then
+            failure_hosts = failure_hosts + 1
+            if failure_hosts > 1024 then
+                failures, failure_hosts = {}, 1
+            end
+        end
+        failures[host] = { start = now, count = 1 }
+        return false
+    end
+    entry.count = entry.count + 1
+    return entry.count > failure_limit
+end
+
 local function register_api(listener, authorization, handle)
     local function manage(request)
-        -- 先验证令牌，再解析管理请求。
-        if authorization and request.headers.authorization ~= authorization then
-            return nil, 401, "管理令牌无效"
+        -- 先验证令牌，再解析管理请求；比较不因前缀不同提前返回。
+        local host = request.peer and request.peer.host or "local"
+        if authorization then
+            if not same_secret(request.headers.authorization, authorization) then
+                if failed_login(host) then
+                    return nil, 429, "管理令牌尝试过于频繁，请稍后再试"
+                end
+                return nil, 401, "管理令牌无效"
+            end
+            failures[host] = nil
         end
         local scope = request.headers["x-traaauth-software"]
         local message, status, reason = read_message(request, 512 * 1024)
@@ -84,6 +113,42 @@ local function register_api(listener, authorization, handle)
     listener:route({ path = "/api/manage", method = "POST" }, function(request)
         return reply(manage, request)
     end)
+end
+
+local function valid_ip(value)
+    if type(value) ~= "string" then
+        return false
+    end
+    if value:match("^%d+%.%d+%.%d+%.%d+$") then
+        for part in value:gmatch("%d+") do
+            if #part > 3 or tonumber(part) > 255 then
+                return false
+            end
+        end
+        return true
+    end
+    -- IPv6（含压缩写法和内嵌 IPv4）：只接受十六进制、点与冒号，至多一个 "::"。
+    if #value > 45 or not value:find(":", 1, true) or not value:match("^[%x:%.]+$") then
+        return false
+    end
+    local _, doubled = value:gsub("::", "")
+    return doubled <= 1
+end
+
+same_secret = function(left, right)
+    if type(left) ~= "string" or type(right) ~= "string" then
+        return false
+    end
+    local diff = 0
+    local length = math.max(#left, #right)
+    for i = 1, length do
+        local a = left:byte(i) or 0
+        local b = right:byte(i) or 0
+        if a ~= b then
+            diff = diff + 1
+        end
+    end
+    return diff == 0 and #left == #right
 end
 
 function http.start_public(host, port, apps)
@@ -115,7 +180,11 @@ function http.listen_public(host, port)
         local peer = request.peer or {}
         local client = { ip = peer.host }
         if proxy and proxy ~= "" and peer.host == proxy then
-            client.ip = (request.headers["x-real-ip"] or peer.host):sub(1, 64)
+            -- 只采信合法的 IPv4/IPv6 字面量，代理配置不当时仍记录真实对端地址。
+            local forwarded = request.headers["x-real-ip"]
+            if type(forwarded) == "string" and valid_ip(forwarded) then
+                client.ip = forwarded
+            end
         end
         channel.serve(request.s, client)
         return server.DETACHED

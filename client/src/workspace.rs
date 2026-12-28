@@ -249,11 +249,7 @@ impl Workspace {
                 catalog::commands(snapshot["commands"].take()).and_then(|mut commands| {
                     let brand = snapshot["brand"]
                         .as_str()
-                        .filter(|s| {
-                            !s.trim().is_empty()
-                                && s.len() <= 96
-                                && !s.chars().any(char::is_control)
-                        })
+                        .filter(|brand| catalog::valid_brand(brand))
                         .ok_or("缺少有效的工作台品牌名称")?;
                     commands.brand = brand.to_owned();
                     Ok(commands)
