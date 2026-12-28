@@ -1,0 +1,34 @@
+[
+  {
+    "id": "bootstrap",
+    "source": "client/examples/ai_recipes/src/bootstrap.rs",
+    "documents": [
+      "docs/RECIPES.md"
+    ],
+    "trust": "Tested consumer recipe"
+  },
+  {
+    "id": "list-row",
+    "source": "client/examples/ai_recipes/src/list_row.rs",
+    "documents": [
+      "docs/RECIPES.md"
+    ],
+    "trust": "Tested consumer recipe"
+  },
+  {
+    "id": "search-input",
+    "source": "client/examples/ai_recipes/src/search_input.rs",
+    "documents": [
+      "docs/RECIPES.md"
+    ],
+    "trust": "Tested consumer recipe"
+  },
+  {
+    "id": "load-state",
+    "source": "client/examples/ai_recipes/src/load_state.rs",
+    "documents": [
+      "docs/RECIPES.md"
+    ],
+    "trust": "Tested consumer recipe"
+  }
+]

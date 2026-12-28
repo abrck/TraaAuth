@@ -10,6 +10,7 @@
 | --- | --- | --- |
 | 登录页与主工作台 | [Login.json](../server/workbench/ui/Login.json)、[App.json](../server/workbench/ui/App.json)、[main.lua](../server/workbench/commands/main.lua) | 保存后检查当前窗口的页面、菜单和快捷键。登录布局在下次加载登录页时生效 |
 | 原生窗口与控件 | [程序入口](../client/src/main.rs)、[工作台](../client/src/studio.rs)、[页面加载](../client/src/catalog.rs) | 重新编译桌面端 |
+| 原生界面配方 | [界面配方](RECIPES.md)、[配方工程](../client/examples/ai_recipes/README.md) | 在 `client/` 运行 `cargo test --release --locked -p traaauth-recipes`，再运行 `python3 script/check-ai docs` |
 | 管理请求和文件访问 | [remote.rs](../client/src/remote.rs)、[workspace.rs](../client/src/workspace.rs) | 用临时服务测试目标软件和对照软件 |
 | 新软件默认值 | [工作台模板](../server/templates/ui/)、[Lua 和配置模板](../server/templates/) | 新建软件。启用过[定制模板](../server/README.md#服务器资源)时检查实际来源 |
 | 已有软件 | `server/resources/<软件 ID>/` 下的 `ui/`、`backend/`、`config/` | 在测试软件中保存，查看原窗口或重发相同请求 |
@@ -79,10 +80,24 @@ TRAAUTH_TEST_HIDDEN=1 bash client/tests/live.sh
 | `make typos` | 拼写检查 |
 | `make lint` | 以上检查的合集 |
 | `make test build` | 桌面发布模式测试和构建 |
+| `make recipes` | 独立消费工程中的界面配方编译与交互测试 |
 | `make msrv` | 当前工具链的全目标编译检查 |
 | `make deny shear` | 依赖策略和未使用的直接依赖 |
 
 只修改 `docs/`、Markdown 或 `LICENSE` 的 PR 会跳过构建类任务。F1 手册由 `server/workbench/ui/Manual.json` 定义。
+
+### AI 辅助验收
+
+[配方工程](../client/examples/ai_recipes/README.md)的源码作为 `client/` 工作区成员编译，发布到[界面配方](RECIPES.md)的片段由 `script/check-ai-recipes` 核对。[script/check-ai](../script/check-ai) 按改动范围运行验收检查：
+
+| 配置 | 检查内容 |
+| --- | --- |
+| `python3 script/check-ai docs` | 配方片段与源码一致、脚本单元测试通过 |
+| `python3 script/check-ai rust` | 配方交互测试、桌面端单元测试和发布构建 |
+| `python3 script/check-ai lua` | Luacheck 与 StyLua（Linux 或 WSL） |
+| `python3 script/check-ai all` | 以上全部 |
+
+这些检查不代替实机视觉与读屏复核、临时空库联调套件，也不测量模型成功率。
 
 ## 实时通信验证与容量评估
 

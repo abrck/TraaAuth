@@ -1,3 +1,7 @@
+[workspace]
+members = ["examples/ai_recipes"]
+resolver = "3"
+
 [package]
 name = "traaauth"
 version = "0.2.0"
@@ -46,10 +50,13 @@ debug = 1
 [profile.release]
 strip = "symbols"
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 
-[lints.clippy]
+[workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 allow_attributes = "deny"
 dbg_macro = "deny"
