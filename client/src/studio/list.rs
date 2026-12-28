@@ -354,11 +354,13 @@ pub(super) fn render_menu(
         }
         menu = menu.child(
             button.child(
-                h_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .items_center()
-                    .child(Label::new(label)),
+                h_flex().flex_1().min_w_0().items_center().child(
+                    div()
+                        .min_w_0()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(label),
+                ),
             ),
         );
     }

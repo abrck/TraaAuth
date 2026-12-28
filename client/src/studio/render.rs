@@ -300,7 +300,7 @@ pub fn render(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
     if locked {
         return root
             .on_key_down(cx.listener(key_down))
-            .child(Studio::surface(studio, cx))
+            .child(Studio::surface(studio, narrow, cx))
             .into_any_element();
     }
     let mut body = v_flex().flex_1().min_h_0().gap_0();

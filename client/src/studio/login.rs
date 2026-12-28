@@ -1,10 +1,9 @@
 use super::*;
 use crate::remote::Remote;
 use gpui_kit::component::{
-    ActiveTheme, Sizable,
+    ActiveTheme, IconName, Sizable,
     alert::Alert,
     button::*,
-    empty::{Empty, EmptyContent},
     form::{field, v_form},
     group_box::{GroupBox, GroupBoxVariants as _},
     input::{Input, InputEvent, InputState},
@@ -295,12 +294,11 @@ impl Studio {
         );
     }
 
-    pub(super) fn surface(studio: &Studio, cx: &mut Context<Studio>) -> AnyElement {
+    pub(super) fn surface(studio: &Studio, narrow: bool, cx: &mut Context<Studio>) -> AnyElement {
         let entity = cx.entity();
         let busy = studio.scope_busy;
         let connected = studio.source.connection().is_some();
         let error = studio.message.clone();
-        let servers_empty = studio.desk.borrow().history.servers.is_empty();
         let form = studio.login.as_ref();
         let page = form.and_then(|form| form.page.as_ref());
         let context = LoginContext {
@@ -321,16 +319,6 @@ impl Studio {
                 .map(|url| (url.clone(), desk.history.server_label(url)))
                 .collect::<Vec<_>>()
         };
-        let mut content = EmptyContent::new().items_stretch().text_left();
-        content = content.child(Label::new("连接服务器").text_xl());
-        content = content.child(
-            Label::new(if servers_empty {
-                "还没有服务器，填写管理地址和管理令牌添加一个。"
-            } else {
-                "连接管理服务器，管理软件、卡密与在线会话。"
-            })
-            .text_color(cx.theme().muted_foreground),
-        );
         let mut card = v_flex().gap_4().min_w_0();
         if let Some(page) = page {
             card = card.child(render_login_blocks(&page.blocks, &entity, &context, cx));
@@ -362,47 +350,111 @@ impl Studio {
         if connected && !context.error.is_empty() {
             card = card.child(Alert::error("login-error", context.error.clone()));
         }
-        content = content.child(GroupBox::new().id("login-card").fill().child(card));
-        if !saved.is_empty() {
-            let mut list = h_flex().flex_wrap().gap_2();
-            for (url, label) in saved {
-                let weak = entity.downgrade();
-                let target = url.clone();
-                list = list.child(
-                    Button::new(SharedString::from(format!("saved-server-{url}")))
-                        .small()
-                        .label(label)
-                        .disabled(busy)
-                        .on_click(move |_, w, cx| {
-                            if let Some(view) = weak.upgrade() {
-                                let target = target.clone();
-                                view.update(cx, |s, cx| choose_server(s, target, w, cx));
-                            }
-                        }),
-                );
-            }
-            content = content.child(
-                v_flex()
-                    .gap_2()
-                    .items_start()
-                    .child(
-                        Label::new("已保存的服务器")
-                            .text_color(cx.theme().muted_foreground)
-                            .text_sm(),
-                    )
-                    .child(list),
-            );
-        }
-        v_flex()
+        let main = GroupBox::new()
+            .id("login-card")
+            .fill()
+            .child(card)
+            .into_any_element();
+        let mut content = v_flex()
             .id("login-content")
             .flex_1()
             .min_w_0()
             .min_h_0()
             .overflow_y_scrollbar()
-            .p_8()
-            .child(Empty::new().flex_none().min_h_full().content(content))
-            .into_any_element()
+            .gap_4();
+        content = if narrow {
+            content.px_4().py_3()
+        } else {
+            content.px_6().py_4()
+        };
+        content = content.child(
+            Label::new(if connected {
+                "连接服务器"
+            } else {
+                "快速开始"
+            })
+            .text_xl(),
+        );
+        content = content.child(
+            Label::new("连接管理服务器，管理软件、卡密与在线会话。")
+                .text_color(cx.theme().muted_foreground),
+        );
+        let body = if connected {
+            main
+        } else {
+            let side = saved_servers(saved, &entity, busy, cx);
+            if narrow {
+                v_flex()
+                    .gap_4()
+                    .min_w_0()
+                    .child(main)
+                    .child(side)
+                    .into_any_element()
+            } else {
+                h_flex()
+                    .gap_6()
+                    .items_start()
+                    .min_w_0()
+                    .child(v_flex().flex_1().min_w_0().child(main))
+                    .child(v_flex().w_64().flex_shrink_0().child(side))
+                    .into_any_element()
+            }
+        };
+        content.child(body).into_any_element()
     }
+}
+
+fn saved_servers(
+    saved: Vec<(String, String)>,
+    entity: &Entity<Studio>,
+    busy: bool,
+    cx: &mut Context<Studio>,
+) -> AnyElement {
+    let mut side = v_flex().gap_2().min_w_0();
+    side = side.child(
+        Label::new("已保存的服务器")
+            .text_color(cx.theme().muted_foreground)
+            .text_sm(),
+    );
+    if saved.is_empty() {
+        return side
+            .child(
+                Label::new("还没有服务器，填写管理地址和管理令牌添加一个。")
+                    .text_color(cx.theme().muted_foreground),
+            )
+            .into_any_element();
+    }
+    let mut list = v_flex().gap_1().min_w_0();
+    for (url, label) in saved {
+        let weak = entity.downgrade();
+        let target = url.clone();
+        list = list.child(
+            Button::new(SharedString::from(format!("saved-server-{url}")))
+                .small()
+                .ghost()
+                .w_full()
+                .icon(IconName::Network)
+                .accessibility_label(label.clone())
+                .tooltip(label.clone())
+                .disabled(busy)
+                .on_click(move |_, w, cx| {
+                    if let Some(view) = weak.upgrade() {
+                        let target = target.clone();
+                        view.update(cx, |s, cx| choose_server(s, target, w, cx));
+                    }
+                })
+                .child(
+                    h_flex().flex_1().min_w_0().items_center().child(
+                        div()
+                            .min_w_0()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(label),
+                    ),
+                ),
+        );
+    }
+    side.child(list).into_any_element()
 }
 
 struct LoginContext {
