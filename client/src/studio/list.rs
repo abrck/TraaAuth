@@ -67,11 +67,27 @@ pub(super) fn render_list(
         return view.child(Spinner::new().small()).into_any_element();
     };
     if let Some(error) = &entry.error {
+        let entity = entity.clone();
         return view
-            .child(Alert::error(
-                SharedString::from(format!("list-error-{at}")),
-                error.clone(),
-            ))
+            .child(
+                v_flex()
+                    .gap_2()
+                    .items_start()
+                    .child(Alert::error(
+                        SharedString::from(format!("list-error-{at}")),
+                        error.clone(),
+                    ))
+                    .child(
+                        Button::new(SharedString::from(format!("list-retry-{at}")))
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .label("重试")
+                            .on_click(move |_, w, cx| {
+                                let entity = entity.clone();
+                                entity.update(cx, |s, cx| s.refresh_page(w, cx));
+                            }),
+                    ),
+            )
             .into_any_element();
     }
     let panel = if entry.loading && entry.result.is_null() {
@@ -309,7 +325,6 @@ pub(super) fn render_menu(
     block: &Value,
     at: &str,
     entity: &Entity<Studio>,
-    cx: &mut Context<Studio>,
 ) -> AnyElement {
     let items = block["items"].as_array().cloned().unwrap_or_default();
     let mut menu = v_flex().gap_1().min_w_0();
@@ -323,25 +338,28 @@ pub(super) fn render_menu(
             table: None,
             row: None,
         };
-        let entity2 = entity.clone();
-        let mut content = h_flex().gap_2().w_full().min_w_0().items_center();
+        let entity = entity.clone();
+        let mut button = Button::new(SharedString::from(format!("menu-{at}-{index}")))
+            .small()
+            .ghost()
+            .w_full()
+            .accessibility_label(label.clone())
+            .when(primary, |button| button.primary())
+            .on_click(move |_, w, cx| {
+                let (entity, command, ctx) = (entity.clone(), command.clone(), ctx.clone());
+                entity.update(cx, |s, cx| s.trigger_command(&command, ctx, w, cx));
+            });
         if let Some(icon) = icon {
-            let color = if primary {
-                cx.theme().primary
-            } else {
-                cx.theme().muted_foreground
-            };
-            content = content.child(Icon::new(icon).size_4().text_color(color));
+            button = button.icon(icon);
         }
-        content = content.child(Label::new(label.clone()));
         menu = menu.child(
-            ListItem::new(SharedString::from(format!("menu-{at}-{index}")))
-                .accessibility_label(label)
-                .on_click(move |_, w, cx| {
-                    let (entity, command, ctx) = (entity2.clone(), command.clone(), ctx.clone());
-                    entity.update(cx, |s, cx| s.trigger_command(&command, ctx, w, cx));
-                })
-                .child(content),
+            button.child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .items_center()
+                    .child(Label::new(label)),
+            ),
         );
     }
     menu.into_any_element()

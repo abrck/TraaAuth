@@ -199,7 +199,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.
 }
 ```
 
-`id` 须唯一，只含英文字母、数字和连字符。`home` 必须指向已声明的页面。分组按首次出现的顺序排列，侧栏图标使用默认图标集中的 Lucide 名称（如 `layout-dashboard`、`gallery-vertical-end`、`settings`、`folder-open`、`globe`），不存在的名称显示通用图标。页面组件上限 512 个、嵌套 8 层。
+`id` 须唯一，只含英文字母、数字和连字符。`home` 必须指向已声明的页面。分组按首次出现的顺序排列，页面 `icon` 使用默认图标集中的 Lucide 名称（如 `layout-dashboard`、`gallery-vertical-end`、`settings`、`folder-open`、`globe`），同时显示在侧栏和页头，不存在的名称显示通用图标；`description` 显示在页面标题下方。页面组件上限 512 个、嵌套 8 层。
 
 页面只使用下列通用组件，旧版专用组件（如 `licenses`、`sessions`、`software`、`connection` 等）已停用，保存时会提示按新模板升级。
 
@@ -216,7 +216,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.
 | `table` | 数据列表，见下方说明 |
 | `split` | 两栏布局：`main` 为主栏组件，`side` 为侧栏组件；窗口较窄时改为纵向排列 |
 | `list` | 条目列表，见下方说明 |
-| `menu` | 操作菜单：`items` 为命令数组，每项显示图标和名称，`tone: "primary"` 用主题主色突出图标 |
+| `menu` | 操作菜单：`items` 为命令数组，每项是可键盘聚焦的按钮，显示图标和名称；`tone: "primary"` 使用主按钮样式 |
 | `button` | 触发服务端请求的按钮，字段同下方命令 |
 | `form` | 页内表单，`fields` 描述字段，`submit` 为提交命令 |
 | `explorer` | 当前工作区的资源树和编辑器 |
@@ -225,7 +225,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.
 
 列表组件 `table` 的主要字段：`id`（同页唯一）、`data`（数据请求）、`rows`（结果中的行路径，默认 `/items`，`/` 表示结果本身）、`id_path`（行标识路径，默认 `/id`）、`columns`、`search`、`filters`、`actions`、`row_actions`、`row_open`、`row_detail`、`selectable`、`empty`、`exports`。
 
-条目列表 `list` 用于名称加副标题的单行条目：`id`（同页唯一，与 `table` 共用编号空间）、`data`、`rows`（默认 `/items`）、`id_path`（默认 `/id`）、`icon`（每行图标，Lucide 名称）、`title`（标题路径）、`subtitle`（副标题路径）、`status`（列定义，支持 `tag` 等用法）、`search`（本地或远程搜索）、`row_open`（点击整行或行尾箭头执行的主操作）、`row_actions`（行尾更多菜单中的命令）、`empty`（无数据时的提示）。本地搜索匹配标题、副标题、状态文字和行标识。
+条目列表 `list` 用于名称加副标题的单行条目：`id`（同页唯一，与 `table` 共用编号空间）、`data`、`rows`（默认 `/items`）、`id_path`（默认 `/id`）、`icon`（每行图标，Lucide 名称）、`title`（标题路径）、`subtitle`（副标题路径）、`status`（列定义，支持 `tag` 等用法）、`search`（本地或远程搜索）、`row_open`（点击整行或行尾箭头执行的主操作）、`row_actions`（行尾更多菜单中的命令）、`empty`（无数据时的提示）。本地搜索匹配标题、副标题、状态文字和行标识。列表加载失败时显示错误和「重试」按钮，重试会刷新当前页面数据和列表状态。
 
 列定义 `columns` 每项包含 `label`、`path`（JSON Pointer，留空表示行本身）和可选 `format`：
 
@@ -255,7 +255,7 @@ ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.
 
 绑定值缺失时省略对应字段；命令名 `action` 也可以绑定表单字段。请求操作名、动作名和响应结构由服务端定义，客户端不解释业务含义。
 
-命令（`button`、`form.submit`、`menu.items`，以及列表的 `actions`、`row_actions`、`row_open`）包含 `label`，可选 `tone`、`icon`、`confirm`、`form`、`load`、`preflight`、`chunk`、`requires_selection`、`result`、`success`。执行顺序为：有 `load` 时先请求并作为 `$result`；有 `form` 时在对话框填写；有 `preflight` 时提交后先校验；有 `confirm` 时显示确认框（文字中的 `{字段}` 会替换为结果、行或表单值）；最后执行 `request`。`result` 为 `sheet` 时在右侧面板显示结果，`none` 时不提示，默认显示成功通知。`chunk` 会把 `input.ids` 按批拆分逐个提交。
+命令（`button`、`form.submit`、`menu.items`，以及列表的 `actions`、`row_actions`、`row_open`）包含 `label`，可选 `tone`、`icon`、`confirm`、`form`、`load`、`preflight`、`chunk`、`requires_selection`、`result`、`success`。执行顺序为：有 `load` 时先请求并作为 `$result`；有 `form` 时在对话框填写；有 `preflight` 时提交后先校验；有 `confirm` 时显示确认框（文字中的 `{字段}` 会替换为结果、行或表单值）；最后执行 `request`。`result` 为 `sheet` 时在右侧面板显示结果，`none` 时不提示，默认显示成功通知。`chunk` 会把 `input.ids` 按批拆分逐个提交。同一写操作或运行请求在完成前再次触发会被忽略，不重复发送；数据加载和分页只接受最新一次请求的响应。
 
 宿主内置的操作：`copy`（复制 `input.text`）、`navigate`（跳转 `input.page` 并设置 `input.filters`）、`open_software`（进入 `input.id` 软件）、`open_center`、`open_maintenance`、`open_resource`（在资源页打开 `input.path` 和 `input.line`）和 `disconnect`。其余操作交给管理接口：软件范围内 `invoke` 自动附带当前软件 ID、修订号和 `action`，`edit`、`enable`、`delete`、`data_*`、`run`、`actions`、`diagnostics_list` 同样附带软件范围和修订号；主工作台范围直接调用管理接口，软件 ID 和修订号写在 `input` 中。
 

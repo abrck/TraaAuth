@@ -794,6 +794,10 @@ impl Studio {
             }
             _ => None,
         };
+        let key = prepared.key();
+        if !self.pending.insert(key.clone()) {
+            return;
+        }
         match chunked {
             Some((ids, size)) => {
                 self.run_async(
@@ -816,6 +820,7 @@ impl Studio {
                         Ok(done)
                     },
                     move |s, result, w, cx| {
+                        s.pending.remove(&key);
                         if from_dialog == Some(true) {
                             s.dialog_finished(w, cx);
                         }
@@ -838,31 +843,36 @@ impl Studio {
                     w,
                     cx,
                     move || call_prepared(&source, &app, &prepared),
-                    move |s, result, w, cx| match result {
-                        Ok(value) => {
-                            if from_dialog == Some(true) {
-                                s.dialog_finished(w, cx);
-                            }
-                            if let Err(error) = s.check_app_result(&op, &value, &ctx) {
-                                s.report_error(error, w, cx);
-                                return;
-                            }
-                            match result_mode.as_str() {
-                                "sheet" => s.open_result_sheet(title.clone(), value.clone(), w, cx),
-                                "none" => {}
-                                _ => {
-                                    let message =
-                                        success.clone().unwrap_or_else(|| "操作已完成".into());
-                                    s.toast(message, w, cx);
+                    move |s, result, w, cx| {
+                        s.pending.remove(&key);
+                        match result {
+                            Ok(value) => {
+                                if from_dialog == Some(true) {
+                                    s.dialog_finished(w, cx);
                                 }
+                                if let Err(error) = s.check_app_result(&op, &value, &ctx) {
+                                    s.report_error(error, w, cx);
+                                    return;
+                                }
+                                match result_mode.as_str() {
+                                    "sheet" => {
+                                        s.open_result_sheet(title.clone(), value.clone(), w, cx)
+                                    }
+                                    "none" => {}
+                                    _ => {
+                                        let message =
+                                            success.clone().unwrap_or_else(|| "操作已完成".into());
+                                        s.toast(message, w, cx);
+                                    }
+                                }
+                                s.after_op_success(&op, &ctx, w, cx);
                             }
-                            s.after_op_success(&op, &ctx, w, cx);
-                        }
-                        Err(error) => {
-                            if from_dialog == Some(true) {
-                                s.dialog_failed(error, w, cx);
-                            } else {
-                                s.report_error(error, w, cx);
+                            Err(error) => {
+                                if from_dialog == Some(true) {
+                                    s.dialog_failed(error, w, cx);
+                                } else {
+                                    s.report_error(error, w, cx);
+                                }
                             }
                         }
                     },

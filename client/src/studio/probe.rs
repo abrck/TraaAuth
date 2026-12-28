@@ -374,4 +374,7 @@ impl Studio {
     pub fn probe_has_file(&self, path: &str) -> bool {
         self.documents.files.contains(path)
     }
+    pub fn probe_pending(&self) -> usize {
+        self.pending.len()
+    }
 }

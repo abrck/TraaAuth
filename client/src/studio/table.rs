@@ -621,32 +621,30 @@ impl Studio {
         let cursor = self.tables.get(at).and_then(|state| state.cursor.clone());
         match data_request_slot(self, &page, at, &block["data"], cursor, true) {
             Ok((slot_key, prepared)) => {
+                let generation = self.next_generation();
                 let entry = self.data.entry(slot_key.clone()).or_default();
-                entry.loading = true;
-                entry.error = None;
+                entry.start(generation);
                 let (source, app) = (self.source.clone(), self.app.clone());
                 self.run_async(
                     w,
                     cx,
                     move || call_prepared(&source, &app, &prepared),
                     move |s, result, w, cx| {
-                        let entry = s.data.entry(slot_key).or_default();
-                        entry.loading = false;
-                        match result {
-                            Ok(value) => {
-                                entry.result = value;
-                                entry.error = None;
-                            }
-                            Err(error) => {
-                                entry.error = Some(error.clone());
-                                s.report_error(error, w, cx);
-                            }
+                        let error = result.as_ref().err().cloned();
+                        let applied = s
+                            .data
+                            .get_mut(&slot_key)
+                            .is_some_and(|entry| entry.settle(generation, result));
+                        if applied && let Some(error) = error {
+                            s.report_error(error, w, cx);
                         }
                     },
                 );
             }
             Err(error) => {
+                let generation = self.next_generation();
                 if let Some(slot) = self.data.get_mut(&slot_key) {
+                    slot.generation = generation;
                     slot.error = Some(error.clone());
                     slot.loading = false;
                 }

@@ -114,6 +114,11 @@ end
 local function runtime_config()
     local main = first
     assert(main.config.home == "software" and #main.config.navigation == 7)
+    assert(
+        main.config.navigation[1].icon == "layout-dashboard"
+            and main.config.navigation[1].description
+                == "选择软件进入工作台，或新建软件"
+    )
     local home = main.config.bindings.software[1]
     assert(home.kind == "split" and home.main[1].kind == "list" and home.side[1].kind == "menu")
     assert(home.main[1].id == "software" and #home.side[1].items == 7 and #main.commands == 4)
@@ -125,6 +130,9 @@ local function runtime_config()
     assert(app.software == a.id and #app.config.navigation == 11 and not app.config.delta)
     assert(not app.page_error, tostring(app.page_error))
     assert(app.config.navigation[1].path == "ui/Overview.json")
+    assert(app.config.navigation[1].icon == "layout-dashboard")
+    assert(app.config.navigation[1].description == "软件运行概况与卡密趋势")
+    assert(app.config.navigation[2].icon == "gallery-vertical-end")
     assert(app.config.bindings.overview[3].blocks[1].kind == "filter")
     assert(app.config.bindings.overview[3].blocks[2].kind == "chart")
     assert(app.config.bindings.licenses[1].kind == "table")
@@ -272,6 +280,20 @@ bad_home(function(split)
 end)
 bad_home(function(split)
     split.side = nil
+end)
+local function bad_page(edit)
+    local page = json.decode(software_page)
+    edit(page)
+    save("/workbench/ui/Software.json", software_text, json.encode(page), 422)
+end
+bad_page(function(page)
+    page.icon = "1bad"
+end)
+bad_page(function(page)
+    page.description = "  "
+end)
+bad_page(function(page)
+    page.description = string.rep("长", 301)
 end)
 save("/workbench/ui/Software.json", software_text, "{", 422)
 save(entry, first_text, '{"home":"software","pages":["Missing.json"]}', 422)

@@ -121,6 +121,8 @@ struct Navigation {
     id: String,
     label: String,
     group: String,
+    icon: Option<String>,
+    description: Option<String>,
     path: String,
 }
 
@@ -137,6 +139,12 @@ fn valid_name(name: &str) -> bool {
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+fn valid_icon(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '-')
 }
 
 pub(crate) fn check_binding(value: &str) -> bool {
@@ -742,6 +750,8 @@ impl Catalog {
             id,
             label,
             group,
+            icon,
+            description,
             path,
         } in navigation
         {
@@ -759,6 +769,15 @@ impl Catalog {
             {
                 return Err(format!("{path} 页面标识、名称或分组无效"));
             }
+            if icon.as_deref().is_some_and(|name| !valid_icon(name)) {
+                return Err(format!("{path} 页面图标无效"));
+            }
+            if description
+                .as_deref()
+                .is_some_and(|text| text.trim().is_empty() || text.chars().count() > 300)
+            {
+                return Err(format!("{path} 页面说明无效"));
+            }
             let blocks = match bindings.remove(&id) {
                 Some(items) => Arc::from(items),
                 None if delta => known
@@ -773,8 +792,8 @@ impl Catalog {
                 label,
                 group,
                 path,
-                icon: None,
-                description: None,
+                icon,
+                description,
                 blocks,
             });
         }
@@ -916,6 +935,32 @@ mod tests {
         let mut config = server_config();
         config["contents"] = serde_json::json!({"ui/App.json":"{}"});
         assert!(Catalog::runtime(config, &entries, None, "1".into()).is_err());
+    }
+
+    #[test]
+    fn page_icon_and_description_are_validated_and_kept() -> Result<(), String> {
+        let entries = ["ui/App.json".to_owned()];
+        let mut config = server_config();
+        config["navigation"][0]["icon"] = "gallery-vertical-end".into();
+        config["navigation"][0]["description"] = "生成和管理卡密".into();
+        let app = Catalog::runtime(config, &entries, None, "1".into())?;
+        assert_eq!(app.pages[0].icon.as_deref(), Some("gallery-vertical-end"));
+        assert_eq!(app.pages[0].description.as_deref(), Some("生成和管理卡密"));
+        for (key, value) in [
+            ("icon", serde_json::json!("")),
+            ("icon", serde_json::json!("1bad")),
+            ("icon", serde_json::json!("bad_icon")),
+            ("description", serde_json::json!("  ")),
+            ("description", serde_json::json!("长".repeat(301))),
+        ] {
+            let mut bad = server_config();
+            bad["navigation"][0][key] = value;
+            assert!(
+                Catalog::runtime(bad, &entries, None, "1".into()).is_err(),
+                "{key}"
+            );
+        }
+        Ok(())
     }
 
     #[test]

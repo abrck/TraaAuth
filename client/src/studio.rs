@@ -30,6 +30,31 @@ pub(super) struct DataSlot {
     pub(super) result: Value,
     pub(super) error: Option<String>,
     pub(super) loading: bool,
+    pub(super) generation: u64,
+}
+
+impl DataSlot {
+    pub(super) fn start(&mut self, generation: u64) {
+        self.generation = generation;
+        self.loading = true;
+        self.error = None;
+    }
+
+    /// 只提交当前代次的结果，同一数据槽里晚到的旧响应直接丢弃。
+    pub(super) fn settle(&mut self, generation: u64, result: Result<Value, String>) -> bool {
+        if self.generation != generation {
+            return false;
+        }
+        self.loading = false;
+        match result {
+            Ok(value) => {
+                self.result = value;
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
+        true
+    }
 }
 
 #[derive(Default)]
@@ -54,6 +79,21 @@ pub(super) struct Prepared {
     pub(super) input: Option<Value>,
 }
 
+impl Prepared {
+    /// 相同操作和参数视为同一请求，用于忽略完成前的重复触发。
+    pub(super) fn key(&self) -> String {
+        let input = match &self.input {
+            Some(input) => serde_json::to_string(input).unwrap_or_default(),
+            None => "-".into(),
+        };
+        format!(
+            "{}|{}|{input}",
+            self.op,
+            self.action.as_deref().unwrap_or_default()
+        )
+    }
+}
+
 pub(super) struct Studio {
     pub desk: Shared,
     pub source: Workspace,
@@ -68,6 +108,8 @@ pub(super) struct Studio {
     pub(super) filters: HashMap<String, String>,
     pub(super) local_search: HashMap<String, String>,
     pub(super) data: HashMap<String, DataSlot>,
+    pub(super) data_seq: u64,
+    pub(super) pending: BTreeSet<String>,
     pub(super) tables: HashMap<String, TableState>,
     pub(super) inputs: HashMap<String, Entity<InputState>>,
     pub(super) textareas: HashMap<String, Entity<TextareaState>>,
@@ -111,6 +153,8 @@ impl Studio {
             filters: HashMap::new(),
             local_search: HashMap::new(),
             data: HashMap::new(),
+            data_seq: 0,
+            pending: BTreeSet::new(),
             tables: HashMap::new(),
             inputs: HashMap::new(),
             textareas: HashMap::new(),
@@ -641,6 +685,11 @@ impl Studio {
         }
     }
 
+    fn next_generation(&mut self) -> u64 {
+        self.data_seq += 1;
+        self.data_seq
+    }
+
     /// 收集当前页面上的数据请求，按请求内容去重后依次在后台执行。
     pub(super) fn load_page_data(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.source.connection().is_none() || self.page.is_empty() {
@@ -656,14 +705,16 @@ impl Studio {
             return;
         };
         let requests = table::collect_requests(self, &blocks);
-        let mut jobs: Vec<(String, Prepared)> = Vec::new();
+        let mut jobs: Vec<(String, Prepared, u64)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for job in requests {
             match job.prepared {
                 Ok(prepared) if prepared.op == "context" => {
                     if seen.insert(job.slot.clone()) {
+                        let generation = self.next_generation();
                         let value = self.context_value();
                         let slot = self.data.entry(job.slot).or_default();
+                        slot.generation = generation;
                         slot.loading = false;
                         slot.error = None;
                         slot.result = value;
@@ -671,14 +722,16 @@ impl Studio {
                 }
                 Ok(prepared) => {
                     if seen.insert(job.slot.clone()) {
+                        let generation = self.next_generation();
                         let slot = self.data.entry(job.slot.clone()).or_default();
-                        slot.loading = true;
-                        slot.error = None;
-                        jobs.push((job.slot, prepared));
+                        slot.start(generation);
+                        jobs.push((job.slot, prepared, generation));
                     }
                 }
                 Err(error) => {
+                    let generation = self.next_generation();
                     let slot = self.data.entry(job.slot).or_default();
+                    slot.generation = generation;
                     slot.loading = false;
                     slot.error = Some(error);
                 }
@@ -694,34 +747,32 @@ impl Studio {
             cx,
             move || {
                 let mut results = Vec::with_capacity(jobs.len());
-                for (slot, prepared) in jobs {
+                for (slot, prepared, generation) in jobs {
                     let result = call_prepared(&source, &app, &prepared);
-                    results.push((slot, result));
+                    results.push((slot, generation, result));
                 }
                 Ok(results)
             },
             |s, results, w, cx| match results {
                 Ok(results) => {
                     let mut unauthorized = false;
-                    for (slot, result) in results {
-                        let entry = s.data.entry(slot).or_default();
-                        entry.loading = false;
-                        match result {
-                            Ok(value) => {
-                                entry.result = value;
-                                entry.error = None;
-                            }
-                            Err(error) => {
-                                if error.contains("HTTP 401")
-                                    || !s
-                                        .source
-                                        .connection()
-                                        .is_some_and(|conn| conn.api.signed_in())
-                                {
-                                    unauthorized = true;
-                                }
-                                entry.error = Some(error);
-                            }
+                    for (slot, generation, result) in results {
+                        let signed_out = !s
+                            .source
+                            .connection()
+                            .is_some_and(|conn| conn.api.signed_in());
+                        let unauthorized_error = match &result {
+                            Err(error) => error.contains("HTTP 401") || signed_out,
+                            Ok(_) => false,
+                        };
+                        let Some(entry) = s.data.get_mut(&slot) else {
+                            continue;
+                        };
+                        if !entry.settle(generation, result) {
+                            continue;
+                        }
+                        if unauthorized_error {
+                            unauthorized = true;
                         }
                     }
                     if unauthorized {
@@ -825,5 +876,67 @@ impl Studio {
 impl Render for Studio {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         render::render(self, w, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{DataSlot, Prepared};
+    use serde_json::json;
+
+    #[test]
+    fn stale_data_response_cannot_overwrite_newer_generation() {
+        let mut slot = DataSlot::default();
+        slot.start(2);
+        assert!(!slot.settle(1, Ok(json!({"old": true}))));
+        assert!(slot.loading && slot.result.is_null());
+        assert!(slot.settle(2, Ok(json!({"new": true}))));
+        assert!(!slot.loading);
+        assert_eq!(slot.result, json!({"new": true}));
+        slot.start(3);
+        assert!(!slot.settle(2, Err("旧错误".into())));
+        assert!(slot.error.is_none() && slot.loading);
+        assert!(slot.settle(3, Err("新错误".into())));
+        assert_eq!(slot.error.as_deref(), Some("新错误"));
+        assert!(!slot.loading);
+    }
+
+    #[test]
+    fn pending_key_matches_operation_and_arguments() {
+        let base = Prepared {
+            op: "enable".into(),
+            action: None,
+            input: Some(json!({"id": "a", "revision": 1, "enabled": true})),
+        };
+        let same = Prepared {
+            op: "enable".into(),
+            action: None,
+            input: Some(json!({"id": "a", "revision": 1, "enabled": true})),
+        };
+        assert_eq!(base.key(), same.key());
+        for other in [
+            Prepared {
+                input: Some(json!({"id": "b", "revision": 1, "enabled": true})),
+                ..base.clone()
+            },
+            Prepared {
+                input: Some(json!({"id": "a", "revision": 2, "enabled": true})),
+                ..base.clone()
+            },
+            Prepared {
+                action: Some("other".into()),
+                ..base.clone()
+            },
+            Prepared {
+                input: None,
+                ..base.clone()
+            },
+            Prepared {
+                op: "disable".into(),
+                ..base.clone()
+            },
+        ] {
+            assert_ne!(base.key(), other.key());
+        }
     }
 }

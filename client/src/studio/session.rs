@@ -15,6 +15,8 @@ impl Studio {
         self.textareas.clear();
         self.inline.clear();
         self.data.clear();
+        self.data_seq = 0;
+        self.pending.clear();
         self.tables.clear();
         self.message.clear();
         self.catalog = Arc::default();

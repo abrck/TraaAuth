@@ -168,6 +168,12 @@ fn workbench() {
                     assert_eq!(s.probe_pages(), 7);
                     assert_eq!(s.probe_brand(), "TraaAuth");
                     assert_eq!(s.probe_center_label(), "管理软件");
+                    let software = s.catalog.page("software").expect("管理软件页面");
+                    assert_eq!(software.icon.as_deref(), Some("layout-dashboard"));
+                    assert_eq!(
+                        software.description.as_deref(),
+                        Some("选择软件进入工作台，或新建软件")
+                    );
                     assert!(!s.probe_login_page());
                     assert!(s.probe_errors().is_empty(), "{:?}", s.probe_errors());
                     assert_eq!(s.probe_software_names().len(), 2);
@@ -204,6 +210,14 @@ fn workbench() {
                     assert_eq!(s.probe_page(), "overview", "{}", s.probe_message());
                     assert_eq!(s.probe_pages(), 11);
                     assert_eq!(s.probe_app_id(), id_a);
+                    let overview = s.catalog.page("overview").expect("概览页面");
+                    assert_eq!(overview.icon.as_deref(), Some("layout-dashboard"));
+                    assert_eq!(
+                        overview.description.as_deref(),
+                        Some("软件运行概况与卡密趋势")
+                    );
+                    let licenses = s.catalog.page("licenses").expect("卡密页面");
+                    assert_eq!(licenses.icon.as_deref(), Some("gallery-vertical-end"));
                     let dashboard = s.probe_dashboard().unwrap_or_else(|| {
                         panic!("概览数据: {:?} {}", s.probe_errors(), s.probe_message())
                     });
@@ -417,6 +431,8 @@ fn workbench() {
                             s.probe_set_inline_input("form:1:name", "重命名甲", w, cx);
                             s.probe_set_inline_input("form:1:description", "联调说明", w, cx);
                             s.probe_submit_inline("settings", "1", w, cx);
+                            s.probe_submit_inline("settings", "1", w, cx);
+                            assert_eq!(s.probe_pending(), 1, "重复提交只发出一次请求");
                         })
                     })
                     .expect("hidden window");
@@ -424,6 +440,7 @@ fn workbench() {
                 idle!();
                 cx.update(|cx| {
                     let s = view.read(cx);
+                    assert_eq!(s.probe_pending(), 0);
                     assert_eq!(s.probe_app_name(), "重命名甲", "{}", s.probe_message());
                     assert_eq!(s.app["settings"]["description"], "联调说明");
                     assert_eq!(s.probe_revision(), 2);

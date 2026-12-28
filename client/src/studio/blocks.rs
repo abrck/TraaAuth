@@ -285,7 +285,7 @@ fn render_block(
         }),
         "table" => table::render_table(s, page, block, at, entity, cx),
         "list" => list::render_list(s, page, block, at, entity, cx),
-        "menu" => list::render_menu(page, block, at, entity, cx),
+        "menu" => list::render_menu(page, block, at, entity),
         "button" => {
             let label = block["label"].as_str().unwrap_or_default().to_owned();
             let tone = block["tone"].as_str().unwrap_or("default").to_owned();

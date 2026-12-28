@@ -933,8 +933,14 @@ local function pages(read, project, stamps, previous)
         end
         optional_text(page.description, "页面说明", 300)
         ids[page.id] = page
-        navigation[i] =
-            { id = page.id, label = page.label, group = page.group, path = path:sub(#root + 1) }
+        navigation[i] = {
+            id = page.id,
+            label = page.label,
+            group = page.group,
+            icon = page.icon,
+            description = page.description,
+            path = path:sub(#root + 1),
+        }
     end
     -- 入口变化可能引用先前未使用的文件，这时必须发送所有新绑定。
     local delta = previous ~= nil and previous[entry_path] == stamps[entry_path]
