@@ -490,7 +490,8 @@ int main(void) {
           !strcmp(traa_last_error(client), "denied") &&
           traa_authorized(client));
     CHECK(traa_call(client, "closed_test", NULL, &out) == 403 && !out);
-    /* 停止原因与 on_stop 由接收线程收尾，等到回调完成再断言，避免与调用返回竞态。 */
+    /* 停止原因与 on_stop
+     * 由接收线程收尾，等到回调完成再断言，避免与调用返回竞态。 */
     for (int i= 0; i < 200 && atomic_load(&stops) < 1; i++)
         sleep_ms(10);
     CHECK(!traa_authorized(client) && stops == 1 && stop_reason == 403);
