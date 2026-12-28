@@ -27,7 +27,8 @@ static EVP_PKEY* receiver;
 static unsigned char receiver_pub[32];
 static traa_client* client;
 static pthread_barrier_t barrier;
-static int stops, stop_reason, notices, failures;
+static atomic_int stops, stop_reason;
+static int notices, failures;
 
 static void sleep_ms(long ms) {
     struct timespec wait= {ms / 1000, (ms % 1000) * 1000000L};
@@ -488,12 +489,17 @@ int main(void) {
     CHECK(traa_call(client, "deny", NULL, &out) == 403 && !out &&
           !strcmp(traa_last_error(client), "denied") &&
           traa_authorized(client));
-    CHECK(traa_call(client, "closed_test", NULL, &out) == 403 && !out &&
-          !traa_authorized(client) && stops == 1 && stop_reason == 403);
+    CHECK(traa_call(client, "closed_test", NULL, &out) == 403 && !out);
+    /* 停止原因与 on_stop 由接收线程收尾，等到回调完成再断言，避免与调用返回竞态。 */
+    for (int i= 0; i < 200 && atomic_load(&stops) < 1; i++)
+        sleep_ms(10);
+    CHECK(!traa_authorized(client) && stops == 1 && stop_reason == 403);
     CHECK(traa_login(client, "card2", "protocol") == 0 &&
           traa_authorized(client));
-    CHECK(traa_logout(client) == 0 && !traa_authorized(client) && stops == 2 &&
-          stop_reason == 0);
+    CHECK(traa_logout(client) == 0 && !traa_authorized(client));
+    for (int i= 0; i < 200 && atomic_load(&stops) < 2; i++)
+        sleep_ms(10);
+    CHECK(stops == 2 && stop_reason == 0);
     traa_destroy(client);
     atomic_store(&stop_server, 1);
     shutdown(listen_fd, SHUT_RDWR);
