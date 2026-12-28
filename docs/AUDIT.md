@@ -356,4 +356,5 @@
 - 依赖：`cargo-audit 0.23.0` exit 0（5 条 allowed warnings）；`cargo-deny 0.22.3 check advisories bans licenses sources` 全部 ok。
 - 文档与 Lua：`python3 script/check-ai docs` PASS（4 配方片段、6 个脚本单测）；`luacheck server sdk/lua` 0 warnings/0 errors（58 文件）；`stylua 2.7.0 --check server sdk/lua` 0 差异；`bash -n` 全脚本通过；typos/actionlint/zizmor/链接检查/ShellCheck 由 ops-docs 在收尾时实测通过；`scripts/package_server.sh` + `sha256sum -c` 通过。
 - 未在本地验证：新基础镜像 digest 的 `docker build`、新 CI 的 `platform-smoke` 与部署/打包步骤在 GitHub 上的实际运行、C11 SDK 并发套件（`live.sh sdk-c`/`sdk-parallel`）在 CI 的接入（见 R2-OPS-1）、真实 systemd/Certbot/Nginx 与公网链路、C SDK 的 Windows/macOS 构建、真实 GUI/读屏交互（隐藏联调已跑，Alert 按钮点击等仍为手动）、2 MiB 分批导入端到端大数据量实测。
+- GitHub Actions CI：提交 `80f2df4` 的 run `52252984069` 首次尝试除 `桌面端（Rust，macos-latest）` 因 runner 被取消（无任何步骤日志，基础设施原因）外全部通过；`gh run rerun --failed` 后第 2 次尝试全部任务通过，结论 success（服务端测试/部署/打包、C11 SDK、cargo audit/deny/shear、三平台桌面端、Lua lint、typos、配方与验收脚本全部通过）。
 - 第 2 轮仍待修的高优先项：R2-SC-14（Lua 模式回溯可冻结 TX）、R2-T-14（自助解绑 1000+ 会话 500）、R2-T-15（4×9999 会话批量失效 422）、R2-SC-15（HTTP 头体超时/上限）、R2-SC-17/18（NaN/Inf、非 UTF-8 键值）、R2-SC-19（内部路径泄露）、R2-SC-16（登录限流）、R2-T-16/17（devices 空扫描、verify 放大）、R2-SC-20（测试缺口）与 R2-OPS-1（C11 并发进 CI）。
