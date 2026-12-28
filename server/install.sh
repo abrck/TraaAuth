@@ -55,10 +55,8 @@ preflight() {
     fi
     if command -v docker >/dev/null; then
         check_docker
-    elif command -v apt-get >/dev/null; then
-        packages+=(docker.io)
     else
-        fail '请先安装并启动 Docker Engine 28 或更高版本。'
+        fail '请先安装并启动 Docker Engine 28 或更高版本（官方安装指引：https://docs.docker.com/engine/install/），再重新运行安装器。'
     fi
     if [[ -n $revision ]] && ! command -v git >/dev/null; then
         command -v apt-get >/dev/null || fail '从发布版安装需要 Git，请先安装 Git。'
@@ -96,6 +94,7 @@ prepare_server() {
 
 install_service() {
     local source=$stage/source server=$stage/source/server uid gid token
+    created_user=true
     useradd --system --user-group --no-create-home --shell "$(command -v nologin)" traaauth
     uid=$(id -u traaauth)
     gid=$(id -g traaauth)
@@ -111,6 +110,7 @@ install_service() {
     )
     chmod 0700 "$source"
     mv -T -- "$source" "$home"
+    created_user=false
     install -D -m 0755 "$home/server/deploy/traaauth" "$control"
     install -m 0644 "$home/server/deploy/traaauth.service" "$unit"
     systemctl daemon-reload
@@ -130,7 +130,7 @@ install_service() {
 main() {
     local home=/opt/traaauth unit=/etc/systemd/system/traaauth.service control=/usr/local/bin/traaauth
     local manage_port=${TRAAUTH_PORT:-8080} public_port=${TRAAUTH_PUBLIC_PORT:-8081}
-    local packages=() answer manage_ip local_only=false octet arg
+    local packages=() answer manage_ip local_only=false octet arg created_user=false
     local check=false
     for arg in "$@"; do
         case $arg in
@@ -174,10 +174,9 @@ main() {
         apt-get install -y --no-remove "${packages[@]}"
     fi
     systemctl enable --now docker.service
-    if [[ ${packages[0]:-} == docker.io ]]; then check_docker; fi
     mkdir -p /opt
     stage=$(mktemp -d /opt/.traaauth-XXXXXXXX)
-    trap 'rm -rf -- "$stage"' EXIT
+    trap 'rm -rf -- "$stage"; if [[ ${created_user:-false} == true ]]; then userdel traaauth 2>/dev/null || true; groupdel traaauth 2>/dev/null || true; fi' EXIT
     prepare_server
     if ! $local_only; then
         TRAAUTH_PORT=$manage_port bash "$stage/source/server/deploy/https.sh" --manage-ip "$manage_ip" --prepare

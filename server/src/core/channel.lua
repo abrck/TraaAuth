@@ -9,8 +9,27 @@ local fiber = require("fiber")
 local signer, current, previous
 
 function channel.initialize()
-    local keys = box.schema.space.create("service_identity", { if_not_exists = true })
-    keys:create_index("primary", { parts = { 1, "string" }, if_not_exists = true })
+    local unsupported = "不支持此 service_identity 格式，请使用原版本打开备份"
+    local format = {
+        { name = "kind", type = "string" },
+        { name = "secret", type = "string" },
+    }
+    local keys = box.space.service_identity
+    if keys then
+        local primary = keys.index.primary
+        assert(
+            primary
+                and #primary.parts == 1
+                and primary.parts[1].fieldno == 1
+                and primary.parts[1].type == "string",
+            unsupported
+        )
+        -- 旧版空间没有显式格式；按现有行校验后固定格式，字段不符直接拒绝启动。
+        assert(pcall(keys.format, keys, format), unsupported)
+    else
+        keys = box.schema.space.create("service_identity", { format = format })
+        keys:create_index("primary", { parts = { 1, "string" } })
+    end
     local row = keys:get("ed25519") or keys:insert({ "ed25519", digest.urandom(32) })
     signer = crypto.secret("ED25519", row[2])
     channel.pin = digest.base64_encode(signer.public, { nowrap = true })
@@ -67,7 +86,16 @@ function channel.bind(apps)
         return { id = message.id, status = status or 200, data = data, error = reason }
     end)
     threads.export("traaauth.next_event", function(id, session, client)
-        return apps.next_event(id, session, client) or false
+        local result, status, reason = apps.next_event(id, session, client)
+        if result then
+            return result
+        end
+        -- 会话被服务端终止（授权失效、设备封禁、软件停用或删除）时先回传终态帧，
+        -- SDK 才能按服务端原因停止，而不是把主动断开当成本地网络错误。
+        if status == 401 or status == 403 or status == 404 then
+            return { type = "closed", status = status, error = reason }
+        end
+        return false
     end)
     threads.export("traaauth.close", function(id, session, client)
         apps.close(id, session, client)
@@ -158,7 +186,16 @@ local function push(link)
         if not event then
             return
         end
+        -- 退出/解绑会同时唤醒推送并使会话失效；此时由请求应答负责结束连接，
+        -- 不能再发 closed 帧抢占应答的写入顺序（否则客户端先收到 401 而误报）。
+        if link.ending and event.type == "closed" then
+            return
+        end
         send(link, event)
+        if event.type == "closed" then
+            stop(link)
+            return
+        end
     end
 end
 

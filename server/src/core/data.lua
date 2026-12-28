@@ -6,7 +6,7 @@ local utf8 = require("utf8")
 local data = {}
 local records, live
 
-local function create_space(name, temporary)
+local function space_format(temporary)
     local format = {
         { name = "app_id", type = "string" },
         { name = "key", type = "string" },
@@ -15,10 +15,50 @@ local function create_space(name, temporary)
     if temporary then
         table.insert(format, { name = "deadline", type = "number" })
     end
+    return format
+end
+
+-- 旧库或异构备份里的数据空间直接复用会在运行期报错；启动时按同版格式校验并明确拒绝。
+local function check_space(name, temporary)
+    local space = box.space[name]
+    if not space then
+        return
+    end
+    local unsupported = "不支持此 " .. name .. " 格式，请使用原版本打开备份"
+    local format = space_format(temporary)
+    local saved = space:format()
+    assert(#saved == #format, unsupported)
+    for i, field in ipairs(format) do
+        assert(saved[i].name == field.name and saved[i].type == field.type, unsupported)
+    end
+    local primary = space.index.primary
+    assert(
+        primary
+            and #primary.parts == 2
+            and primary.parts[1].fieldno == 1
+            and primary.parts[1].type == "string"
+            and primary.parts[2].fieldno == 2
+            and primary.parts[2].type == "string",
+        unsupported
+    )
+    if temporary then
+        local deadline = space.index.deadline
+        assert(
+            deadline
+                and #deadline.parts == 1
+                and deadline.parts[1].fieldno == 4
+                and deadline.parts[1].type == "number"
+                and deadline.unique == false,
+            unsupported
+        )
+    end
+end
+
+local function create_space(name, temporary)
     local space = box.schema.space.create(name, {
         engine = "memtx",
         temporary = temporary,
-        format = format,
+        format = space_format(temporary),
         if_not_exists = true,
     })
     space:create_index("primary", { parts = { "app_id", "key" }, if_not_exists = true })
@@ -43,6 +83,8 @@ local function expire()
 end
 
 function data.initialize()
+    check_space("application_data", false)
+    check_space("application_live", true)
     records = create_space("application_data", false)
     live = create_space("application_live", true)
     live:create_index("deadline", { parts = { "deadline" }, unique = false, if_not_exists = true })
@@ -398,14 +440,19 @@ function data.manage(id, op, input, reject)
     return { key = key, source = row.value }
 end
 
-function data.clear(id, include_records)
-    for _, row in live:pairs({ id }) do
-        live:delete({ id, row.key })
+-- 批量清理交给存储引擎，Lua 侧只发两条语句，大记录量下不会被 fiber slice 截断。
+-- 不缓存预处理语句：清理可能发生在各事务/会话中，会话缓存里的句柄会随模式变化失效。
+local function delete_rows(sql, id)
+    local result, reason = box.execute(sql, { id })
+    if not result then
+        error(reason)
     end
+end
+
+function data.clear(id, include_records)
+    delete_rows('DELETE FROM "application_live" WHERE "app_id" = ?', id)
     if include_records then
-        for _, row in records:pairs({ id }) do
-            records:delete({ id, row.key })
-        end
+        delete_rows('DELETE FROM "application_data" WHERE "app_id" = ?', id)
     end
 end
 

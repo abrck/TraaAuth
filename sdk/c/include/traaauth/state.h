@@ -85,11 +85,13 @@ struct traa_client {
     struct traa_detail_control* controls;
     struct traa_detail_pending* pending;
     traa_detail_error* (*error)(void);
-    int next_id, started;
+    int next_id, started, had_session;
 #ifdef __cplusplus
     std::atomic_llong deadline;
+    std::atomic_int stop_code;
 #else
     atomic_llong deadline;
+    atomic_int stop_code;
 #endif
 #ifdef _WIN32
     HANDLE worker;

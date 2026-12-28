@@ -16,6 +16,77 @@ fn history_is_scoped() {
 }
 
 #[test]
+fn server_argument_ignores_missing_or_empty_address() {
+    fn parse(items: &[&str]) -> Option<String> {
+        crate::server_argument(items.iter().map(|item| (*item).to_owned()))
+    }
+    assert_eq!(
+        parse(&["--server", "http://127.0.0.1:8080"]),
+        Some("http://127.0.0.1:8080".into())
+    );
+    assert_eq!(parse(&["--server", "  "]), None);
+    assert_eq!(parse(&["--server"]), None);
+    assert_eq!(parse(&[]), None);
+    assert_eq!(parse(&["--server", "--other"]), Some("--other".into()));
+    assert_eq!(parse(&["http://127.0.0.1:8080"]), None);
+    assert_eq!(parse(&["--other", "--server", "https://example.org"]), None);
+}
+
+#[test]
+fn history_store_overwrites_only_known_preferences() -> Result<(), String> {
+    let dir = tempfile::tempdir_in(".").map_err(|e| e.to_string())?;
+    let mut list = History::default();
+    list.remember_server("https://example.org");
+    list.server_notes
+        .insert("https://example.org".into(), "机房".into());
+    list.dark = Some(true);
+    list.store(dir.path().to_path_buf())?;
+    let text = std::fs::read_to_string(dir.path().join("start.json")).map_err(|e| e.to_string())?;
+    assert!(!text.contains("token"));
+    let saved: History = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+    assert_eq!(saved.servers, ["https://example.org"]);
+    assert_eq!(saved.server_notes["https://example.org"], "机房");
+    assert_eq!(saved.dark, Some(true));
+    let mut next = History::default();
+    next.remember_server("https://other.example");
+    next.store(dir.path().to_path_buf())?;
+    let saved: History = serde_json::from_str(
+        &std::fs::read_to_string(dir.path().join("start.json")).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    assert_eq!(saved.servers, ["https://other.example"]);
+    assert!(saved.server_notes.is_empty());
+    assert_eq!(saved.dark, None);
+    Ok(())
+}
+
+#[test]
+fn preference_writer_coalesces_to_latest_and_flushes_before_ack() {
+    use std::sync::{Arc, Mutex, mpsc};
+    let (tx, rx) = mpsc::channel();
+    let writes = Arc::new(Mutex::new(Vec::<Vec<String>>::new()));
+    let sink = writes.clone();
+    let writer = std::thread::spawn(move || {
+        crate::run_writer(rx, move |history| {
+            sink.lock().expect("写入记录").push(history.servers.clone());
+        });
+    });
+    let mut old = History::default();
+    old.remember_server("https://old.example");
+    let mut new = History::default();
+    new.remember_server("https://new.example");
+    tx.send(crate::SaveMessage::Snapshot(old)).expect("旧快照");
+    tx.send(crate::SaveMessage::Snapshot(new)).expect("新快照");
+    let (ack, done) = mpsc::channel();
+    tx.send(crate::SaveMessage::Flush(ack)).expect("刷新");
+    done.recv().expect("写入完成");
+    let last = writes.lock().expect("写入记录").last().cloned();
+    assert_eq!(last, Some(vec!["https://new.example".to_owned()]));
+    drop(tx);
+    writer.join().expect("写入线程");
+}
+
+#[test]
 #[ignore = "临时空库的隐藏工作台核对"]
 fn workbench() {
     use crate::{Shared, Studio, settings, size_hidden};
@@ -275,6 +346,22 @@ fn workbench() {
                 cx.update(|cx| {
                     let s = view.read(cx);
                     assert_eq!(s.probe_table("0").expect("卡密列表").0, 0);
+                });
+                // 取消表单对话框后可以再次打开且代次更新；无草稿时关闭请求直接放行。
+                act!(|s, w, c| {
+                    assert!(!s.probe_request_close(w, c));
+                    s.probe_issue(1, w, c);
+                    assert!(s.probe_dialog_open(), "生成对话框");
+                    assert!(!s.probe_dialog_busy());
+                    let id = s.probe_dialog_id().expect("对话框代次");
+                    assert!(s.probe_cancel_dialog(w, c));
+                    assert!(!s.probe_dialog_open(), "取消后关闭对话框");
+                    assert!(s.probe_dialog_id().is_none());
+                    s.probe_issue(1, w, c);
+                    assert!(s.probe_dialog_open(), "取消后可再次打开对话框");
+                    assert_ne!(s.probe_dialog_id().expect("新对话框代次"), id);
+                    assert!(s.probe_cancel_dialog(w, c));
+                    assert!(!s.probe_dialog_open());
                 });
                 act!(|s, w, c| s.probe_issue(21, w, c));
                 cx.update(|cx| {

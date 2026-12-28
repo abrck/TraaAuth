@@ -120,10 +120,12 @@ pub(crate) struct Documents {
     pub(super) access: Option<crate::workspace::MaintenanceAccess>,
     pub(super) files: ResourceTree,
     pub(super) images: HashMap<String, Arc<Image>>,
+    /// 正在读取的页面图片，同一路径不重复请求。
+    pub(super) pending_images: std::collections::HashSet<String>,
     pub(super) dir: String,
     pub(super) drafts: HashMap<String, Draft>,
     /// 正在保存的文档路径，完成前不重复提交同一文件的保存。
-    pub(super) saving: Option<String>,
+    pub(super) saving: std::collections::HashSet<String>,
     pub(super) creating: Option<Creating>,
 }
 
@@ -134,6 +136,13 @@ impl From<Vec<String>> for ResourceTree {
 }
 
 impl Documents {
+    /// 标记文档开始保存；同一文档已在保存时返回 false。
+    pub(super) fn start_saving(&mut self, key: &str) -> bool {
+        self.saving.insert(key.to_owned())
+    }
+    pub(super) fn finish_saving(&mut self, key: &str) {
+        self.saving.remove(key);
+    }
     pub(super) fn writable(&self, path: &str) -> bool {
         self.access
             .as_ref()
@@ -708,6 +717,16 @@ impl Studio {
         self.doc_active = key;
     }
 
+    /// 打开请求对应的标签：总是加入标签栏，只有仍是最新请求或暂无当前标签时才切为当前。
+    fn add_tab_requested(&mut self, key: String, request: u64) {
+        if !self.doc_tabs.contains(&key) {
+            self.doc_tabs.push(key.clone());
+        }
+        if self.doc_seq == request || self.doc_active.is_empty() {
+            self.doc_active = key;
+        }
+    }
+
     pub(super) fn begin_creating(
         &mut self,
         creating: Option<Creating>,
@@ -753,6 +772,10 @@ impl Studio {
                 );
             }
             Creating::Rename(path) => {
+                if self.has_open_tabs(&path) {
+                    self.report_error("请先关闭该资源及其子项的标签".into(), w, cx);
+                    return;
+                }
                 let name = name.trim().to_owned();
                 if name.is_empty() {
                     self.report_error("请填写新名称".into(), w, cx);
@@ -804,11 +827,7 @@ impl Studio {
     }
 
     fn has_open_tabs(&self, path: &str) -> bool {
-        let prefix = format!("/{path}");
-        let dir = path.ends_with('/');
-        self.doc_tabs
-            .iter()
-            .any(|tab| *tab == prefix || (dir && tab.starts_with(&prefix)))
+        tabs_under(&self.doc_tabs, path)
     }
 
     fn delete_resource(&mut self, path: String, w: &mut Window, cx: &mut Context<Self>) {
@@ -1045,6 +1064,8 @@ impl Studio {
         }
         self.documents.dir = parent_dir(&path).to_owned();
         let key = format!("/{path}");
+        self.doc_seq += 1;
+        let request = self.doc_seq;
         if self.documents.drafts.contains_key(&key) || self.documents.images.contains_key(&key) {
             if let Some(draft) = self.documents.drafts.get(&key) {
                 draft.text.update(cx, |editor, cx| {
@@ -1071,10 +1092,12 @@ impl Studio {
                 move || source.read_binary(&file),
                 move |s, result, w, cx| match result {
                     Ok(bytes) => {
-                        s.documents
-                            .images
-                            .insert(key.clone(), Arc::new(Image::from_bytes(format, bytes)));
-                        s.add_tab(key);
+                        if !s.documents.images.contains_key(&key) {
+                            s.documents
+                                .images
+                                .insert(key.clone(), Arc::new(Image::from_bytes(format, bytes)));
+                        }
+                        s.add_tab_requested(key, request);
                         cx.notify();
                     }
                     Err(error) => s.report_error(error, w, cx),
@@ -1088,6 +1111,12 @@ impl Studio {
             move || source.read(&file),
             move |s, result, w, cx| match result {
                 Ok(original) => {
+                    if s.documents.drafts.contains_key(&key) {
+                        // 同一文件的另一读取晚到时保留已打开的草稿，不覆盖用户输入。
+                        s.add_tab_requested(key, request);
+                        cx.notify();
+                        return;
+                    }
                     let saved = SavedText::new(original);
                     let language = match path.rsplit('.').next() {
                         Some("rs") => "rust",
@@ -1125,7 +1154,7 @@ impl Studio {
                             _subscription: subscription,
                         },
                     );
-                    s.add_tab(key.clone());
+                    s.add_tab_requested(key.clone(), request);
                     cx.notify();
                 }
                 Err(error) => s.report_error(error, w, cx),
@@ -1178,10 +1207,7 @@ impl Studio {
 
     pub(super) fn save_document(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let key = self.doc_active.clone();
-        let Some(draft) = self.documents.drafts.get(&key) else {
-            return;
-        };
-        if self.documents.saving.as_deref() == Some(key.as_str()) {
+        if !self.documents.drafts.contains_key(&key) {
             return;
         }
         let file = key.trim_start_matches('/').to_owned();
@@ -1189,20 +1215,27 @@ impl Studio {
             self.report_error("此文件只读".into(), w, cx);
             return;
         }
-        let original = draft.saved.original.clone();
-        let text = draft.text.read(cx).value().to_string();
+        let (original, text) = {
+            let Some(draft) = self.documents.drafts.get(&key) else {
+                return;
+            };
+            (
+                draft.saved.original.clone(),
+                draft.text.read(cx).value().to_string(),
+            )
+        };
+        if !self.documents.start_saving(&key) {
+            return;
+        }
         let source = self.source.clone();
         let path = key.clone();
         let maintenance = matches!(self.source, Workspace::Maintenance(_));
-        self.documents.saving = Some(key);
         self.run_async(
             w,
             cx,
             move || source.save(&file, &original, &text),
             move |s, result, w, cx| {
-                if s.documents.saving.as_deref() == Some(path.as_str()) {
-                    s.documents.saving = None;
-                }
+                s.documents.finish_saving(&path);
                 match result {
                     Ok(saved) => {
                         if let Some(draft) = s.documents.drafts.get_mut(&path) {
@@ -1237,5 +1270,130 @@ impl Studio {
             *existing = app;
         }
         cx.notify();
+    }
+
+    /// 页面声明的图片按需从当前项目 resources 目录读取，读取完成前显示其描述文本。
+    pub(super) fn load_page_images(
+        &mut self,
+        blocks: &[Value],
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        for path in image_paths(blocks) {
+            let key = format!("/{path}");
+            if self.documents.images.contains_key(&key)
+                || self.documents.pending_images.contains(&key)
+            {
+                continue;
+            }
+            let Some(format) = image_format(&path) else {
+                continue;
+            };
+            self.documents.pending_images.insert(key.clone());
+            let source = self.source.clone();
+            let file = path;
+            self.run_async(
+                w,
+                cx,
+                move || source.read_binary(&file),
+                move |s, result, w, cx| {
+                    s.documents.pending_images.remove(&key);
+                    match result {
+                        Ok(bytes) => {
+                            s.documents
+                                .images
+                                .insert(key, Arc::new(Image::from_bytes(format, bytes)));
+                            cx.notify();
+                        }
+                        Err(error) => s.report_error(error, w, cx),
+                    }
+                },
+            );
+        }
+    }
+}
+
+/// 打开标签是否包含该资源，或其子项（目录路径以 `/` 结尾）。
+fn tabs_under(tabs: &[String], path: &str) -> bool {
+    let prefix = format!("/{path}");
+    let dir = path.ends_with('/');
+    tabs.iter()
+        .any(|tab| *tab == prefix || (dir && tab.starts_with(&prefix)))
+}
+
+/// 递归收集页面 image 块声明的资源路径。
+fn image_paths(blocks: &[Value]) -> Vec<String> {
+    fn walk(blocks: &[Value], out: &mut Vec<String>) {
+        for block in blocks {
+            match block["kind"].as_str().unwrap_or_default() {
+                "image" => {
+                    if let Some(path) = block["path"].as_str() {
+                        out.push(path.to_owned());
+                    }
+                }
+                "section" | "row" => {
+                    if let Some(children) = block["blocks"].as_array() {
+                        walk(children, out);
+                    }
+                }
+                "split" => {
+                    for key in ["main", "side"] {
+                        if let Some(children) = block[key].as_array() {
+                            walk(children, out);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut out = Vec::new();
+    walk(blocks, &mut out);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{image_paths, tabs_under};
+    use serde_json::json;
+
+    #[test]
+    fn image_paths_walk_nested_blocks() {
+        let blocks = [
+            json!({"kind": "image", "path": "resources/logo.png"}),
+            json!({"kind": "split", "main": [{"kind": "section", "blocks": [
+                {"kind": "image", "path": "resources/a.svg"},
+                {"kind": "text", "text": "说明"},
+            ]}], "side": [{"kind": "image", "path": "resources/b.webp"}]}),
+        ];
+        assert_eq!(
+            image_paths(&blocks),
+            ["resources/logo.png", "resources/a.svg", "resources/b.webp"]
+        );
+        assert!(image_paths(&[json!({"kind": "text", "text": "无图片"})]).is_empty());
+    }
+
+    #[test]
+    fn open_tabs_match_file_and_directory_prefix() {
+        let tabs = ["/notes.txt".to_owned(), "/src/main.lua".to_owned()];
+        assert!(tabs_under(&tabs, "notes.txt"));
+        assert!(tabs_under(&tabs, "src/"));
+        assert!(tabs_under(&tabs, "src/main.lua"));
+        assert!(!tabs_under(&tabs, "other.txt"));
+        assert!(!tabs_under(&tabs, "src/extra.lua"));
+        assert!(!tabs_under(&tabs, "src"));
+    }
+
+    #[test]
+    fn saving_tracks_each_document_independently() {
+        let mut documents = super::Documents::default();
+        assert!(documents.start_saving("/a"));
+        assert!(documents.start_saving("/b"));
+        assert!(!documents.start_saving("/a"));
+        documents.finish_saving("/a");
+        assert!(documents.start_saving("/a"));
+        assert!(!documents.start_saving("/b"));
+        documents.finish_saving("/b");
+        assert!(documents.start_saving("/b"));
     }
 }

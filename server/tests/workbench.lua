@@ -153,12 +153,16 @@ local function runtime_config()
     assert(file(card) == changed)
     assert(config(b.id).config.navigation[2].label == "卡密管理")
     -- 旧版页面组件不再兼容，保存时直接拒绝。
-    assert(apps.handle({
+    local stale, stale_status, stale_reason = apps.handle({
         op = "save_source",
         path = card,
         expected = changed,
         source = (changed:gsub('"kind": "table"', '"kind": "licenses"')),
-    }, a.id) == nil)
+    }, a.id)
+    assert(
+        stale == nil and stale_status == 422 and type(stale_reason) == "string",
+        tostring(stale_status) .. " " .. tostring(stale_reason)
+    )
     put(card, old)
     local unused = assert(
         apps.handle(
@@ -257,8 +261,6 @@ save(command, updated, (updated:gsub('"f1"', '"ctrl-shift-r"')), 422)
 assert(read(command) == updated and snapshot().commands[1].keys == "ctrl-shift-r")
 save(command, updated, original)
 local first_text = read(entry)
-local new_text = first_text:gsub("Resources.json", "Resources.json")
-assert(new_text == first_text)
 local software_page = read("/workbench/ui/Software.json")
 local software_text = software_page:gsub("管理软件", "主工作台文件")
 save("/workbench/ui/Software.json", software_page, software_text)
@@ -321,12 +323,15 @@ save(
 )
 save(entry, first_text, (first_text:gsub('"Software.json",', "")), 422)
 assert(read(entry) == first_text)
-assert(not apps.handle({ op = "runtime_config" }))
-assert(not apps.handle({ op = "workspace" }, a.id))
-assert(not apps.handle({ op = "read_resource", path = command }))
-assert(
-    not apps.handle({ op = "read_resource", path = "/resources/" .. a.id .. "/backend/main.lua" })
-)
+local _, no_scope = apps.handle({ op = "runtime_config" })
+assert(no_scope == 403, tostring(no_scope))
+local _, unknown_workspace = apps.handle({ op = "workspace" }, a.id)
+assert(unknown_workspace == 403, tostring(unknown_workspace))
+local _, workbench_no_scope = apps.handle({ op = "read_resource", path = command })
+assert(workbench_no_scope == 403, tostring(workbench_no_scope))
+local _, project_no_scope =
+    apps.handle({ op = "read_resource", path = "/resources/" .. a.id .. "/backend/main.lua" })
+assert(project_no_scope == 403, tostring(project_no_scope))
 assert(software(a.id).version == before_a.version and software(b.id).version == before_b.version)
 invoke({ op = "delete_source", path = entry }, 403)
 invoke({ op = "move_source", path = command, parent = "/workbench/", name = "main.lua" }, 403)
@@ -375,11 +380,28 @@ do
             assert(reason == message, tostring(reason))
         end
     end
+    local function decisions(plan)
+        local value = type(plan) == "string" and plan:match("^([01]+):[0-9a-f]+$")
+        assert(value, "计划格式异常: " .. tostring(plan))
+        return value
+    end
+    local function find_card(app, key)
+        local after
+        repeat
+            local page = checked(app, "licenses", { search = key, after = after })
+            for _, item in ipairs(page.items) do
+                if item.key == key then
+                    return item
+                end
+            end
+            after = page.after
+        until not after
+    end
 
     local imports = create("Template Import")
     local csv = "key,note,hours,max_devices,unbinds\nCsv-A,备注A,24,2,3\nCsv-B,,48,1,0"
     local preview = checked(imports, "import_text_preview", { text = csv })
-    assert(preview.count == 2 and preview.skipped == 0 and preview.plan == "11")
+    assert(preview.count == 2 and preview.skipped == 0 and decisions(preview.plan) == "11")
     local imported = checked(imports, "import_text", { text = csv, plan = preview.plan })
     assert(imported.count == 2 and imported.skipped == 0)
     local row = checked(imports, "licenses", { search = "Csv-A" }).items[1]
@@ -393,7 +415,9 @@ do
     )
     local empty = checked(imports, "licenses", { search = "Csv-B" }).items[1]
     assert(empty and empty.key == "Csv-B" and not empty.note and empty.hours == 48)
-    checked(imports, "import_text", { text = "卡密\t备注\nTsv-A\t说明", plan = "1" })
+    local tsv = checked(imports, "import_text_preview", { text = "卡密\t备注\nTsv-A\t说明" })
+    assert(decisions(tsv.plan) == "1")
+    checked(imports, "import_text", { text = "卡密\t备注\nTsv-A\t说明", plan = tsv.plan })
     assert(checked(imports, "licenses", { search = "Tsv-A" }).items[1].note == "说明")
     rejected(
         imports,
@@ -405,25 +429,209 @@ do
     -- 首个非空行是表头，前面只有空白行时也不能把表头当卡密。
     local spaced_text = "   \nkey,note\nCsv-W,备注W"
     local spaced = checked(imports, "import_text_preview", { text = spaced_text })
-    assert(spaced.count == 1 and spaced.plan == "1")
+    assert(spaced.count == 1 and decisions(spaced.plan) == "1")
     checked(imports, "import_text", { text = spaced_text, plan = spaced.plan })
     local spaced_row = checked(imports, "licenses", { search = "Csv-W" }).items[1]
     assert(spaced_row and spaced_row.key == "Csv-W" and spaced_row.note == "备注W")
     local plain = checked(imports, "import_text_preview", { text = "Plain-A\nPlain-B" })
-    assert(plain.count == 2 and plain.plan == "11")
+    assert(plain.count == 2 and decisions(plain.plan) == "11")
+    -- JSON 数组和带顶层选项的对象都按批独立解析。
+    local json_text = '["Json-A","Json-B"]'
+    local json_preview = checked(imports, "import_text_preview", { text = json_text })
+    assert(json_preview.count == 2 and decisions(json_preview.plan) == "11")
+    local json_done =
+        checked(imports, "import_text", { text = json_text, plan = json_preview.plan })
+    assert(json_done.count == 2 and json_done.skipped == 0)
+    assert(checked(imports, "licenses", { search = "Json-A" }).items[1].key == "Json-A")
+    local json_object =
+        '{"items":[{"key":"Json-C"},{"key":"Json-D","days":2}],"hours":3,"note":"批量"}'
+    local object_preview = checked(imports, "import_text_preview", { text = json_object })
+    assert(object_preview.count == 2 and decisions(object_preview.plan) == "11")
+    checked(imports, "import_text", { text = json_object, plan = object_preview.plan })
+    local json_c = checked(imports, "licenses", { search = "Json-C" }).items[1]
+    assert(json_c and json_c.hours == 3 and json_c.note == "批量")
+    local json_d = checked(imports, "licenses", { search = "Json-D" }).items[1]
+    assert(json_d and json_d.days == 2 and not json_d.hours and json_d.note == "批量")
+    for _, bad in ipairs({ '{"items":[', '["\\ud83d"]', '["\\udc00"]', '["ok",]' }) do
+        rejected(imports, "import_text_preview", { text = bad }, 400, "导入 JSON 格式错误")
+    end
+
+    -- 严格导入解析：未知字段、布尔选项、列数、记录号、空值、数字语法与公式还原。
+    local edge = create("Template Edge")
+    rejected(
+        edge,
+        "import_text_preview",
+        { text = '{"items":[{"key":"BadOpt"}],"max_device":2}' },
+        400,
+        "不支持的导入选项：max_device"
+    )
+    rejected(
+        edge,
+        "import_text_preview",
+        { text = '{"items":[{"key":"BadField","expire":1}]}' },
+        400,
+        "第 1 条记录包含不支持的字段：expire"
+    )
+    rejected(
+        edge,
+        "import_text_preview",
+        { text = '{"items":["Bool-A"],"include_expired":"false"}' },
+        400,
+        "包含已过期卡密需为布尔值"
+    )
+    rejected(
+        edge,
+        "import_text_preview",
+        { text = '{"items":["Bool-B"],"infer":0}' },
+        400,
+        "推算激活时间需为布尔值"
+    )
+    rejected(
+        edge,
+        "import_text_preview",
+        { text = '["Null-A",null,"Null-B"]' },
+        400,
+        "第 2 条记录缺少卡密"
+    )
+    rejected(
+        edge,
+        "import_text_preview",
+        { text = '[null,"X"]' },
+        400,
+        "第 1 条记录缺少卡密"
+    )
+    for _, bad in ipairs({
+        '[{"key":"N1","days":01}]',
+        '[{"key":"N2","days":1.}]',
+        '[{"key":"N3","days":1e}]',
+        '[{"key":"N4","days":+1}]',
+    }) do
+        rejected(edge, "import_text_preview", { text = bad }, 400, "导入 JSON 格式错误")
+    end
+    rejected(
+        edge,
+        "import_text_preview",
+        { text = "key,note\nExtra-A,x,y" },
+        400,
+        "第 1 条记录列数多于表头"
+    )
+    rejected(
+        edge,
+        "import_text_preview",
+        { text = "key,hours\n\nGood,24\nBad,abc" },
+        400,
+        "第 2 条记录的 hours 请填非负整数"
+    )
+    rejected(
+        edge,
+        "import_text_preview",
+        { text = "key,hours\nSci,1e2" },
+        400,
+        "第 1 条记录的 hours 请填非负整数"
+    )
+    rejected(
+        edge,
+        "import_text_preview",
+        { text = "key,expires\nHex,0x10" },
+        400,
+        "第 1 条记录的 expires 请填 Unix 秒"
+    )
+    rejected(
+        edge,
+        "import_text_preview",
+        { text = "\255BadUtf8" },
+        400,
+        "导入内容需要为 UTF-8 文本"
+    )
+    -- 单列 TXT 首行恰为表头时跳过；以 {/[ 开头的多行纯文本卡密在 JSON 失败后按文本导入。
+    local headed = checked(edge, "import_text_preview", { text = "key\nHead-A\nHead-B" })
+    assert(headed.count == 2)
+    local brace = checked(edge, "import_text_preview", { text = "{AAA}\n{BBB}" })
+    assert(brace.count == 2 and decisions(brace.plan) == "11")
+    checked(edge, "import_text", { text = "{AAA}\n{BBB}", plan = brace.plan })
+    assert(find_card(edge, "{AAA}") and find_card(edge, "{BBB}"))
+    rejected(edge, "import_text_preview", { text = "{AAA}" }, 400, "导入 JSON 格式错误")
+    -- CSV 公式防护对称还原：''=x -> '=x，'=x -> =x，''普通 -> '普通；普通值不变。
+    local formula = "key,note\n'=2+2,'=note\n''=x,''=xnote\n''普通,''普通note\n普通,普通\n"
+    local formula_preview = checked(edge, "import_text_preview", { text = formula })
+    assert(formula_preview.count == 4)
+    checked(edge, "import_text", { text = formula, plan = formula_preview.plan })
+    for _, pair in ipairs({
+        { "=2+2", "=note" },
+        { "'=x", "'=xnote" },
+        { "'普通", "'普通note" },
+        { "普通", "普通" },
+    }) do
+        local found_row = find_card(edge, pair[1])
+        assert(
+            found_row and found_row.key == pair[1] and found_row.note == pair[2],
+            tostring(pair[1])
+        )
+    end
 
     local plan_app = create("Template Plan")
     local plan_text = "Plan-A\nPlan-B"
-    assert(checked(plan_app, "import_text_preview", { text = plan_text }).plan == "11")
+    local plan_preview = checked(plan_app, "import_text_preview", { text = plan_text })
+    assert(decisions(plan_preview.plan) == "11")
     checked(plan_app, "issue", { key = "Plan-A" })
+    -- 导入时已存在的卡密按跳过处理，不覆盖也不报 409（跨批重复依赖此语义）。
+    local skipped_existing =
+        checked(plan_app, "import_text", { text = plan_text, plan = plan_preview.plan })
+    assert(
+        skipped_existing.count == 1
+            and skipped_existing.skipped == 1
+            and decisions(skipped_existing.plan) == "01"
+    )
+    assert(checked(plan_app, "licenses", { search = "Plan-B" }).items[1].key == "Plan-B")
+    -- 内容变化但决策偶合时，摘要不匹配仍拒绝整批。
+    local change_preview = checked(plan_app, "import_text_preview", { text = "Change-A\nChange-B" })
     rejected(
         plan_app,
         "import_text",
-        { text = plan_text, plan = "11" },
+        { text = "Change-A\nChange-C", plan = change_preview.plan },
         409,
         "可导入的卡密已变化，请重新预估"
     )
-    assert(#checked(plan_app, "licenses", { search = "Plan-B" }).items == 0)
+    assert(#checked(plan_app, "licenses", { search = "Change-C" }).items == 0)
+    -- 单行内容不能套用多行计划，计划末尾多余字符也算不匹配。
+    local one_preview = checked(plan_app, "import_text_preview", { text = "One-A" })
+    rejected(
+        plan_app,
+        "import_text",
+        { text = "One-A", plan = one_preview.plan .. "x" },
+        409,
+        "可导入的卡密已变化，请重新预估"
+    )
+    assert(#checked(plan_app, "licenses", { search = "One-A" }).items == 0)
+    -- 预检时跳过（已存在）的记录若在导入前被删除、变为可导入，则拒绝整批。
+    checked(plan_app, "issue", { key = "Gone-A" })
+    local gone_preview = checked(plan_app, "import_text_preview", { text = "Gone-A\nGone-B" })
+    assert(decisions(gone_preview.plan) == "01")
+    local gone = checked(plan_app, "licenses", { search = "Gone-A" }).items[1]
+    checked(plan_app, "revoke", { id = gone.id })
+    rejected(
+        plan_app,
+        "import_text",
+        { text = "Gone-A\nGone-B", plan = gone_preview.plan },
+        409,
+        "可导入的卡密已变化，请重新预估"
+    )
+    assert(#checked(plan_app, "licenses", { search = "Gone-B" }).items == 0)
+    -- 预览时可导入、导入前到期而跳过的记录不允许按“已存在”放行。
+    local fiber, clock = require("fiber"), require("clock")
+    local expiring =
+        string.format('{"items":[{"key":"Soon-A","expires":%.3f}]}', clock.time() + 0.3)
+    local soon_preview = checked(plan_app, "import_text_preview", { text = expiring })
+    assert(decisions(soon_preview.plan) == "1")
+    fiber.sleep(0.4)
+    rejected(
+        plan_app,
+        "import_text",
+        { text = expiring, plan = soon_preview.plan },
+        409,
+        "可导入的卡密已变化，请重新预估"
+    )
+    assert(#checked(plan_app, "licenses", { search = "Soon-A" }).items == 0)
     local tampered = "Tamper-A\nTamper-B"
     rejected(
         plan_app,
@@ -440,11 +648,13 @@ do
     end
     local batch_text = table.concat(batch_keys, "\n")
     local batch_plan = checked(plan_app, "import_text_preview", { text = batch_text })
-    assert(batch_plan.count == 101 and batch_plan.plan == string.rep("1", 101))
+    assert(batch_plan.count == 101 and #batch_plan.plan > 101)
+    local first_token, second_token = batch_plan.plan:match("^([^|]+)|(.+)$")
+    assert(first_token and second_token and second_token:sub(1, 1) == "1")
     rejected(
         plan_app,
         "import_text",
-        { text = batch_text, plan = batch_plan.plan:sub(1, 100) .. "0" },
+        { text = batch_text, plan = first_token .. "|0" .. second_token:sub(2) },
         409,
         "可导入的卡密已变化，请重新预估"
     )
@@ -464,7 +674,7 @@ do
     end
     local limit_text = table.concat(limit_keys, "\n")
     local limit_plan = checked(plan_app, "import_text_preview", { text = limit_text })
-    assert(limit_plan.count == 1000 and limit_plan.plan == string.rep("1", 1000))
+    assert(limit_plan.count == 1000 and #limit_plan.plan > 1000)
     local limit_done = checked(plan_app, "import_text", {
         text = limit_text,
         plan = limit_plan.plan,
@@ -496,6 +706,53 @@ do
         413,
         "单次导入内容不能超过 24 KiB，请分批导入"
     )
+    -- 同一原始文件跨批：两批都先预检，后批的重复卡密在导入时已存在，按跳过处理。
+    local batch_app = create("Template Batch")
+    local cross_first, cross_second = "Cross-A\nCross-B", "Cross-A\nCross-C"
+    local first_plan = checked(batch_app, "import_text_preview", { text = cross_first })
+    local second_plan = checked(batch_app, "import_text_preview", { text = cross_second })
+    assert(decisions(first_plan.plan) == "11" and decisions(second_plan.plan) == "11")
+    assert(
+        checked(batch_app, "import_text", { text = cross_first, plan = first_plan.plan }).count == 2
+    )
+    local merged =
+        checked(batch_app, "import_text", { text = cross_second, plan = second_plan.plan })
+    assert(merged.count == 1 and merged.skipped == 1 and decisions(merged.plan) == "01")
+    assert(checked(batch_app, "import_text_preview", { text = "Cross-C" }).skipped == 1)
+
+    -- 软件选项的布尔/字符串类型不能被 or/==true 静默改写。
+    local policy_app = create("Template Policy")
+    for _, bad in ipairs({
+        { auto_update = "true", version = "2.0", update_url = "https://example.test/update" },
+        { unbind_policy = false },
+        { unbind_hours = false },
+        { version = false },
+        { update_url = false },
+    }) do
+        local result, status, reason = apps.handle({
+            op = "edit",
+            id = policy_app.id,
+            revision = policy_app.revision,
+            name = policy_app.name,
+            settings = bad,
+        }, policy_app.id)
+        assert(
+            not result and status == 400 and reason == "软件选项无效",
+            tostring(status) .. " " .. tostring(reason)
+        )
+    end
+    local valid_policy = assert(apps.handle({
+        op = "edit",
+        id = policy_app.id,
+        revision = policy_app.revision,
+        name = policy_app.name,
+        settings = {
+            auto_update = true,
+            version = "2.0",
+            update_url = "https://example.test/update",
+        },
+    }, policy_app.id))
+    assert(valid_policy.settings.auto_update == true and valid_policy.settings.version == "2.0")
 
     local paused = create("Template Paused")
     local disabled = apps.handle({
@@ -547,6 +804,13 @@ do
         created = created + day.created
     end
     assert(board.total == 3000 and created == 3000)
+    local daily_items = checked(scale, "dashboard_items", { days = 30 })
+    assert(#daily_items.items == #board.items)
+    local daily_created = 0
+    for _, day in ipairs(daily_items.items) do
+        daily_created = daily_created + day.created
+    end
+    assert(daily_created == 3000)
 
     -- 设备列表在卡内和跨卡共用一种游标，单页不超过 64 KiB。
     local device_app = assert(apps.handle({
@@ -560,10 +824,17 @@ do
             unbind_policy = "reset",
         },
     }))
+    rejected(
+        device_app,
+        "issue",
+        { max_devices = 201 },
+        400,
+        "设备上限需为 1–200 的整数"
+    )
     local long_key = string.rep('"', 128)
     local big = checked(device_app, "issue", {
         key = long_key,
-        max_devices = 500,
+        max_devices = 200,
         max_sessions = 500,
     })
     local small = checked(device_app, "issue", { days = 1 })

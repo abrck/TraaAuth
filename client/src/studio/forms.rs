@@ -14,6 +14,8 @@ use serde_json::Value;
 use std::collections::HashMap;
 
 pub(crate) struct DialogState {
+    /// 打开对话框时分配的代次，用于丢弃旧对话框实例的在途结果。
+    pub(super) id: u64,
     pub(super) cmd: Value,
     pub(super) ctx: CmdContext,
     pub(super) load_result: Option<Value>,
@@ -41,6 +43,508 @@ pub(crate) struct Bindings {
     pub(super) local_search: HashMap<String, String>,
     pub(super) cursor: Option<Value>,
     pub(super) context: Value,
+}
+
+/// 命令声明的文本分批设置；字段名、批次上限与汇总字段都来自页面配置。
+#[derive(Clone)]
+struct BatchSpec {
+    fields: Vec<String>,
+    max_items: usize,
+    max_bytes: usize,
+    max_total: Option<usize>,
+    sum: Vec<String>,
+    join: Vec<String>,
+}
+
+#[derive(Debug)]
+struct BatchPart {
+    text: String,
+    items: usize,
+}
+
+#[derive(Debug)]
+struct BatchForm {
+    form: HashMap<String, Value>,
+    items: usize,
+}
+
+/// 已确认的分批命令：每批自己的表单与预估结果，以及只用于确认/展示的汇总结果。
+#[derive(Clone)]
+struct BatchRun {
+    forms: Vec<HashMap<String, Value>>,
+    items: Vec<usize>,
+    previews: Vec<Value>,
+    aggregate: Value,
+}
+
+#[derive(Clone)]
+enum ResultCtx {
+    Plain(Value),
+    Batch(BatchRun),
+}
+
+impl ResultCtx {
+    fn value(&self) -> &Value {
+        match self {
+            Self::Plain(value) => value,
+            Self::Batch(run) => &run.aggregate,
+        }
+    }
+}
+
+/// 命令的发起来源：普通页面命令、页内表单或某个具体的对话框实例。
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Origin {
+    Command,
+    Inline,
+    Dialog(u64),
+}
+
+impl Origin {
+    fn is_dialog(self) -> bool {
+        matches!(self, Self::Dialog(_))
+    }
+
+    /// 对话框来源的命令只有在同一个对话框实例仍打开时才提交结果。
+    fn live(self, dialog: Option<&DialogState>) -> bool {
+        match self {
+            Self::Dialog(id) => dialog.is_some_and(|dialog| dialog.id == id),
+            _ => true,
+        }
+    }
+}
+
+/// 在途守卫键：chunk 命令忽略本次勾选的 ids，换勾选后仍视为同一个在途操作。
+fn pending_key(prepared: &Prepared, chunked: bool) -> String {
+    if !chunked {
+        return prepared.key();
+    }
+    let mut guard = prepared.clone();
+    if let Some(object) = guard.input.as_mut().and_then(Value::as_object_mut) {
+        object.remove("ids");
+    }
+    guard.key()
+}
+
+fn batch_spec(cmd: &Value) -> Result<Option<BatchSpec>, String> {
+    let Some(batch) = cmd.get("batch") else {
+        return Ok(None);
+    };
+    let invalid = || "命令批处理设置无效".to_owned();
+    let batch = batch.as_object().ok_or_else(invalid)?;
+    let fields = batch
+        .get("fields")
+        .and_then(Value::as_array)
+        .ok_or_else(invalid)?
+        .iter()
+        .map(|name| {
+            name.as_str()
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned)
+                .ok_or_else(invalid)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    if fields.is_empty() {
+        return Err(invalid());
+    }
+    let limit = |key: &str| {
+        batch
+            .get(key)
+            .and_then(Value::as_u64)
+            .and_then(|value| usize::try_from(value).ok())
+            .filter(|value| *value > 0)
+    };
+    let names = |key: &str| -> Result<Vec<String>, String> {
+        let Some(value) = batch.get(key) else {
+            return Ok(Vec::new());
+        };
+        value
+            .as_array()
+            .ok_or_else(invalid)?
+            .iter()
+            .map(|name| {
+                name.as_str()
+                    .filter(|name| !name.is_empty())
+                    .map(str::to_owned)
+                    .ok_or_else(invalid)
+            })
+            .collect()
+    };
+    Ok(Some(BatchSpec {
+        fields,
+        max_items: limit("max_items").ok_or_else(invalid)?,
+        max_bytes: limit("max_bytes").ok_or_else(invalid)?,
+        max_total: match batch.get("max_total") {
+            Some(_) => Some(limit("max_total").ok_or_else(invalid)?),
+            None => None,
+        },
+        sum: names("sum")?,
+        join: names("join")?,
+    }))
+}
+
+/// 在表单中按声明顺序取第一个非空内容字段并切批；没有内容时返回 None，由服务端校验提示。
+fn batch_forms(
+    spec: &BatchSpec,
+    form: Option<&HashMap<String, Value>>,
+) -> Result<Option<Vec<BatchForm>>, String> {
+    let Some(form) = form else {
+        return Ok(None);
+    };
+    let Some((field, content)) = spec.fields.iter().find_map(|name| {
+        form.get(name)
+            .and_then(Value::as_str)
+            .filter(|text| !text.is_empty())
+            .map(|text| (name.clone(), text.to_owned()))
+    }) else {
+        return Ok(None);
+    };
+    if let Some(limit) = spec.max_total
+        && content.len() > limit
+    {
+        return Err(format!(
+            "内容共 {} 字节，超过每次 {} 字节的上限，请分批导入",
+            content.len(),
+            limit
+        ));
+    }
+    let parts = split_content(&content, spec.max_items, spec.max_bytes)?;
+    // 每批要么装满条数要么放不下下一条，因此批次数由总量与每批上限推导有界。
+    let budget = spec.max_total.unwrap_or(content.len());
+    let max_batches = (budget / spec.max_items)
+        .saturating_add((budget / spec.max_bytes).saturating_mul(2))
+        .saturating_add(4);
+    if parts.len() > max_batches {
+        return Err(format!(
+            "内容需要 {} 批，超过单次 {} 批的分批上限，请缩小内容后导入",
+            parts.len(),
+            max_batches
+        ));
+    }
+    let mut forms = Vec::with_capacity(parts.len());
+    for part in parts {
+        let mut batch = form.clone();
+        for name in &spec.fields {
+            batch.remove(name);
+        }
+        batch.insert(field.clone(), Value::String(part.text));
+        forms.push(BatchForm {
+            form: batch,
+            items: part.items,
+        });
+    }
+    Ok(Some(forms))
+}
+
+/// 按条数与字节上限切分导入内容；每批都是可独立解析的完整文本。
+fn split_content(text: &str, max_items: usize, max_bytes: usize) -> Result<Vec<BatchPart>, String> {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let trimmed = text.trim_start();
+    if trimmed.starts_with('[') || trimmed.starts_with('{') {
+        split_json(text, max_items, max_bytes)
+    } else {
+        split_records(text, max_items, max_bytes)
+    }
+}
+
+fn render_json_batch(
+    wrapper: &Option<serde_json::Map<String, Value>>,
+    batch: &[Value],
+) -> Result<String, String> {
+    match wrapper {
+        Some(wrapper) => {
+            let mut object = wrapper.clone();
+            object.insert("items".into(), Value::Array(batch.to_vec()));
+            serde_json::to_string(&Value::Object(object)).map_err(|e| e.to_string())
+        }
+        None => serde_json::to_string(&Value::Array(batch.to_vec())).map_err(|e| e.to_string()),
+    }
+}
+
+/// JSON 顶层数组或带 items 数组的对象按条目切批；对象保留全部顶层默认参数。
+fn split_json(text: &str, max_items: usize, max_bytes: usize) -> Result<Vec<BatchPart>, String> {
+    let Ok(doc) = serde_json::from_str::<Value>(text) else {
+        // 无法解析时不能安全切分，交给服务端给出格式或大小错误。
+        return Ok(vec![BatchPart {
+            text: text.to_owned(),
+            items: 0,
+        }]);
+    };
+    let (items, wrapper) = match doc {
+        Value::Array(items) => (items, None),
+        Value::Object(mut object) => match object.remove("items") {
+            Some(Value::Array(items)) => (items, Some(object)),
+            _ => {
+                return Ok(vec![BatchPart {
+                    text: text.to_owned(),
+                    items: 0,
+                }]);
+            }
+        },
+        _ => {
+            return Ok(vec![BatchPart {
+                text: text.to_owned(),
+                items: 0,
+            }]);
+        }
+    };
+    if items.is_empty() {
+        return Ok(vec![BatchPart {
+            text: text.to_owned(),
+            items: 0,
+        }]);
+    }
+    if text.len() <= max_bytes && items.len() <= max_items {
+        return Ok(vec![BatchPart {
+            text: text.to_owned(),
+            items: items.len(),
+        }]);
+    }
+    let overhead = render_json_batch(&wrapper, &[])?.len();
+    let mut lengths = Vec::with_capacity(items.len());
+    for item in &items {
+        lengths.push(
+            serde_json::to_string(item)
+                .map_err(|e| e.to_string())?
+                .len(),
+        );
+    }
+    let mut chunks: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0usize;
+    let mut count = 0usize;
+    let mut used = overhead;
+    for (index, length) in lengths.iter().enumerate() {
+        if count > 0 && (count >= max_items || used + 1 + length > max_bytes) {
+            chunks.push((start, index));
+            start = index;
+            count = 0;
+            used = overhead;
+        }
+        if count == 0 {
+            if overhead + length > max_bytes {
+                return Err(format!(
+                    "第 {} 条记录超过单批 {} 字节上限，无法分批",
+                    index + 1,
+                    max_bytes
+                ));
+            }
+            used = overhead + length;
+        } else {
+            used += 1 + length;
+        }
+        count += 1;
+    }
+    if count > 0 {
+        chunks.push((start, items.len()));
+    }
+    let mut parts = Vec::with_capacity(chunks.len());
+    for (start, end) in chunks {
+        let batch = &items[start..end];
+        parts.push(BatchPart {
+            text: render_json_batch(&wrapper, batch)?,
+            items: batch.len(),
+        });
+    }
+    Ok(parts)
+}
+
+/// 按行切分并保留每行的原始换行符。
+fn line_segments(text: &str) -> Vec<(&str, &str)> {
+    let mut out = Vec::new();
+    let bytes = text.as_bytes();
+    let mut start = 0usize;
+    let mut index = 0usize;
+    while index < bytes.len() {
+        if bytes[index] == b'\r' || bytes[index] == b'\n' {
+            let end = index;
+            if bytes[index] == b'\r' && bytes.get(index + 1) == Some(&b'\n') {
+                index += 2;
+            } else {
+                index += 1;
+            }
+            out.push((&text[start..end], &text[end..index]));
+            start = index;
+        } else {
+            index += 1;
+        }
+    }
+    if start < text.len() {
+        out.push((&text[start..], ""));
+    }
+    out
+}
+
+/// CSV/TSV 记录按引号规则切成原始文本（含换行），引号字段内的换行不拆。
+fn delimited_records(text: &str, delimiter: char) -> Vec<String> {
+    let chars: Vec<(usize, char)> = text.char_indices().collect();
+    let mut records = Vec::new();
+    let mut start = 0usize;
+    let mut position = 0usize;
+    let mut field_empty = true;
+    let mut quoted = false;
+    while position < chars.len() {
+        let (byte, ch) = chars[position];
+        if quoted {
+            if ch == '"' {
+                if chars
+                    .get(position + 1)
+                    .is_some_and(|(_, next)| *next == '"')
+                {
+                    position += 2;
+                    continue;
+                }
+                quoted = false;
+            }
+            position += 1;
+            continue;
+        }
+        match ch {
+            '"' if field_empty => {
+                quoted = true;
+                field_empty = false;
+            }
+            c if c == delimiter => field_empty = true,
+            '\r' | '\n' => {
+                let mut end = byte + ch.len_utf8();
+                if ch == '\r' && text[end..].starts_with('\n') {
+                    end += 1;
+                }
+                records.push(text[start..end].to_owned());
+                start = end;
+                field_empty = true;
+                while position < chars.len() && chars[position].0 < end {
+                    position += 1;
+                }
+                continue;
+            }
+            _ => field_empty = false,
+        }
+        position += 1;
+    }
+    if start < text.len() {
+        records.push(text[start..].to_owned());
+    }
+    records
+}
+
+/// 单列文本按行、多列文本按带表头的记录切批，表头在每批重复。
+fn split_records(text: &str, max_items: usize, max_bytes: usize) -> Result<Vec<BatchPart>, String> {
+    let head = text
+        .split(['\n', '\r'])
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or_default();
+    let delimited = head.contains(',') || head.contains('\t');
+    let raw: Vec<String> = if delimited {
+        delimited_records(text, if head.contains('\t') { '\t' } else { ',' })
+    } else {
+        line_segments(text)
+            .into_iter()
+            .map(|(line, ending)| format!("{line}{ending}"))
+            .collect()
+    };
+    let mut header: Option<String> = None;
+    let mut data = Vec::new();
+    for record in raw {
+        if record.trim().is_empty() {
+            continue;
+        }
+        if delimited && header.is_none() {
+            header = Some(record);
+        } else {
+            data.push(record);
+        }
+    }
+    let total = data.len();
+    if total == 0 {
+        return Ok(vec![BatchPart {
+            text: text.to_owned(),
+            items: 0,
+        }]);
+    }
+    if total <= max_items && text.len() <= max_bytes {
+        return Ok(vec![BatchPart {
+            text: text.to_owned(),
+            items: total,
+        }]);
+    }
+    if header
+        .as_ref()
+        .is_some_and(|header| header.len() > max_bytes)
+    {
+        return Err(format!("表头超过单批 {max_bytes} 字节上限，无法分批"));
+    }
+    let mut parts = Vec::new();
+    let mut current = String::new();
+    let mut count = 0usize;
+    for (index, record) in data.iter().enumerate() {
+        if count > 0 && (count >= max_items || current.len() + record.len() > max_bytes) {
+            parts.push(BatchPart {
+                text: std::mem::take(&mut current),
+                items: count,
+            });
+            count = 0;
+        }
+        if count == 0
+            && let Some(header) = &header
+        {
+            current.push_str(header);
+        }
+        if current.len() + record.len() > max_bytes {
+            return Err(format!(
+                "第 {} 条记录超过单批 {} 字节上限，无法分批",
+                index + 1,
+                max_bytes
+            ));
+        }
+        current.push_str(record);
+        count += 1;
+    }
+    if count > 0 {
+        parts.push(BatchPart {
+            text: current,
+            items: count,
+        });
+    }
+    Ok(parts)
+}
+
+/// 只用于确认框等展示的汇总：声明的数字字段求和，字符串字段按批拼接。
+fn aggregate_previews(results: &[Value], sum: &[String], join: &[String]) -> Value {
+    let mut out = serde_json::Map::new();
+    for name in sum {
+        let mut integer = 0i128;
+        let mut float = 0.0f64;
+        let mut only_integers = true;
+        for result in results {
+            match result.get(name) {
+                None => {}
+                Some(value) => match value.as_i64() {
+                    Some(value) => {
+                        integer += i128::from(value);
+                        float += value as f64;
+                    }
+                    None => {
+                        only_integers = false;
+                        float += value.as_f64().unwrap_or(0.0);
+                    }
+                },
+            }
+        }
+        let value = if only_integers {
+            i64::try_from(integer).map_or_else(|_| json!(float), |value| json!(value))
+        } else {
+            json!(float)
+        };
+        out.insert(name.clone(), value);
+    }
+    for name in join {
+        let text = results
+            .iter()
+            .filter_map(|result| result.get(name).and_then(Value::as_str))
+            .collect::<String>();
+        out.insert(name.clone(), Value::String(text));
+    }
+    Value::Object(out)
 }
 
 #[derive(Clone)]
@@ -456,7 +960,10 @@ impl Studio {
                 }
             }
         }
+        self.dialog_seq += 1;
+        let id = self.dialog_seq;
         self.dialog = Some(DialogState {
+            id,
             cmd: cmd.clone(),
             ctx,
             load_result,
@@ -487,8 +994,11 @@ impl Studio {
                 .on_close(move |_, _, cx| {
                     if let Some(view) = weak.upgrade() {
                         view.update(cx, |s, cx| {
-                            s.dialog = None;
-                            cx.notify();
+                            if s.dialog.as_ref().is_some_and(|dialog| dialog.id == id) {
+                                s.dialog = None;
+                                s.dialog_seq += 1;
+                                cx.notify();
+                            }
                         });
                     }
                 })
@@ -520,34 +1030,64 @@ impl Studio {
         };
         dialog.error = None;
         dialog.busy = true;
+        let origin = Origin::Dialog(dialog.id);
         let cmd = dialog.cmd.clone();
         let ctx = dialog.ctx.clone();
         let loaded = dialog.load_result.clone();
         cx.notify();
-        self.proceed_command(cmd, ctx, Some(form), loaded, Some(true), w, cx);
+        self.proceed_command(cmd, ctx, Some(form), loaded, origin, w, cx);
     }
 
-    /// 弹窗流程中的错误保留在对话框中；命令结束后关闭弹窗。
-    pub(super) fn dialog_finished(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        self.dialog = None;
-        w.close_dialog(cx);
-        cx.notify();
+    /// 取消对话框：立即作废在途命令并关闭窗口上的对话框。
+    pub(super) fn dismiss_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog.take().is_some() {
+            self.dialog_seq += 1;
+            w.close_dialog(cx);
+            cx.notify();
+        }
     }
 
-    pub(super) fn dialog_failed(&mut self, error: String, w: &mut Window, cx: &mut Context<Self>) {
+    /// 弹窗流程成功结束：只关闭仍属于本次提交的对话框，不关闭后来打开的新对话框。
+    pub(super) fn dialog_finished(
+        &mut self,
+        origin: Origin,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Origin::Dialog(id) = origin
+            && self.dialog.as_ref().is_some_and(|dialog| dialog.id == id)
+        {
+            self.dialog = None;
+            self.dialog_seq += 1;
+            w.close_dialog(cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn dialog_failed(
+        &mut self,
+        origin: Origin,
+        error: String,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if self
             .source
             .connection()
             .is_some_and(|conn| !conn.api.signed_in())
         {
             // 凭据失效时关闭对话框并进入重新验证，错误不能只留在弹窗里。
-            if self.dialog.is_some() {
-                self.dialog_finished(w, cx);
+            if let Origin::Dialog(id) = origin
+                && self.dialog.as_ref().is_some_and(|dialog| dialog.id == id)
+            {
+                self.dialog_finished(origin, w, cx);
             }
             login::unauthorized(self, w, cx);
             return;
         }
-        if let Some(dialog) = &mut self.dialog {
+        if let Origin::Dialog(id) = origin
+            && let Some(dialog) = self.dialog.as_mut().filter(|dialog| dialog.id == id)
+        {
             dialog.busy = false;
             dialog.error = Some(error);
             cx.notify();
@@ -586,7 +1126,7 @@ impl Studio {
             table: None,
             row: None,
         };
-        self.proceed_command(submit.clone(), ctx, Some(form), None, Some(false), w, cx);
+        self.proceed_command(submit.clone(), ctx, Some(form), None, Origin::Inline, w, cx);
     }
 
     pub(super) fn trigger_command(
@@ -622,17 +1162,24 @@ impl Studio {
                 w,
                 cx,
                 move || call_prepared(&source, &app, &prepared),
-                move |s, result, w, cx| match result {
-                    Ok(value) => s.proceed_command(cmd, ctx, None, Some(value), None, w, cx),
-                    Err(error) => s.report_error(error, w, cx),
+                move |s, result, w, cx| {
+                    if s.page != ctx.page {
+                        return;
+                    }
+                    match result {
+                        Ok(value) => {
+                            s.proceed_command(cmd, ctx, None, Some(value), Origin::Command, w, cx)
+                        }
+                        Err(error) => s.report_error(error, w, cx),
+                    }
                 },
             );
             return;
         }
-        self.proceed_command(cmd.clone(), ctx, None, None, None, w, cx);
+        self.proceed_command(cmd.clone(), ctx, None, None, Origin::Command, w, cx);
     }
 
-    /// from_dialog: None 表示普通命令，Some(true) 来自对话框提交，Some(false) 来自页内表单。
+    /// origin: None 表示普通命令，Some(true) 来自对话框提交，Some(false) 来自页内表单。
     #[expect(
         clippy::too_many_arguments,
         reason = "命令执行携带上下文、表单、加载结果和对话框状态"
@@ -643,24 +1190,110 @@ impl Studio {
         ctx: CmdContext,
         form: Option<HashMap<String, Value>>,
         loaded: Option<Value>,
-        from_dialog: Option<bool>,
+        origin: Origin,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if from_dialog.is_none() && cmd["form"].is_object() {
+        if origin == Origin::Command && cmd["form"].is_object() {
             self.open_dialog(cmd, ctx, loaded, w, cx);
             return;
         }
         let bindings = self.bindings_for(&ctx, form.as_ref(), loaded.as_ref());
         if let Some(preflight) = cmd.get("preflight").filter(|value| !value.is_null()) {
+            let spec = match batch_spec(&cmd) {
+                Ok(spec) => spec,
+                Err(error) => {
+                    self.fail_command(error, origin, w, cx);
+                    return;
+                }
+            };
+            let batches = match spec.as_ref() {
+                Some(spec) => match batch_forms(spec, form.as_ref()) {
+                    Ok(batches) => batches,
+                    Err(error) => {
+                        self.fail_command(error, origin, w, cx);
+                        return;
+                    }
+                },
+                None => None,
+            };
+            if let (Some(spec), Some(batches)) = (spec, batches) {
+                let mut prepared = Vec::with_capacity(batches.len());
+                for batch in &batches {
+                    let batch_bindings =
+                        self.bindings_for(&ctx, Some(&batch.form), loaded.as_ref());
+                    match self.prepare_request(preflight, &batch_bindings) {
+                        Ok(request) => prepared.push(request),
+                        Err(error) => {
+                            self.fail_command(error, origin, w, cx);
+                            return;
+                        }
+                    }
+                }
+                let (batch_forms_values, batch_items): (Vec<_>, Vec<_>) = batches
+                    .into_iter()
+                    .map(|batch| (batch.form, batch.items))
+                    .unzip();
+                let (source, app) = (self.source.clone(), self.app.clone());
+                self.run_async(
+                    w,
+                    cx,
+                    move || {
+                        let mut results = Vec::with_capacity(prepared.len());
+                        for (index, request) in prepared.iter().enumerate() {
+                            match call_prepared(&source, &app, request) {
+                                Ok(value) => results.push(value),
+                                Err(error) => {
+                                    return Err(format!(
+                                        "第 {} 批预估失败（前 {} 批已通过）：{error}",
+                                        index + 1,
+                                        index
+                                    ));
+                                }
+                            }
+                        }
+                        Ok(results)
+                    },
+                    move |s, result, w, cx| {
+                        if !origin.live(s.dialog.as_ref()) {
+                            return;
+                        }
+                        if s.page != ctx.page {
+                            if origin.is_dialog() {
+                                s.dialog_failed(origin, "页面已切换，请重新操作".into(), w, cx);
+                            }
+                            return;
+                        }
+                        match result {
+                            Ok(previews) => {
+                                let aggregate =
+                                    aggregate_previews(&previews, &spec.sum, &spec.join);
+                                let run = BatchRun {
+                                    forms: batch_forms_values,
+                                    items: batch_items,
+                                    previews,
+                                    aggregate,
+                                };
+                                s.confirm_or_execute(
+                                    cmd,
+                                    ctx,
+                                    form,
+                                    Some(ResultCtx::Batch(run)),
+                                    origin,
+                                    w,
+                                    cx,
+                                );
+                            }
+                            Err(error) => s.fail_command(error, origin, w, cx),
+                        }
+                    },
+                );
+                return;
+            }
             let prepared = match self.prepare_request(preflight, &bindings) {
                 Ok(prepared) => prepared,
                 Err(error) => {
-                    if from_dialog == Some(true) {
-                        self.dialog_failed(error, w, cx);
-                    } else {
-                        self.report_error(error, w, cx);
-                    }
+                    self.fail_command(error, origin, w, cx);
                     return;
                 }
             };
@@ -669,22 +1302,49 @@ impl Studio {
                 w,
                 cx,
                 move || call_prepared(&source, &app, &prepared),
-                move |s, result, w, cx| match result {
-                    Ok(preflight) => {
-                        s.confirm_or_execute(cmd, ctx, form, Some(preflight), from_dialog, w, cx)
+                move |s, result, w, cx| {
+                    if !origin.live(s.dialog.as_ref()) {
+                        return;
                     }
-                    Err(error) => {
-                        if from_dialog == Some(true) {
-                            s.dialog_failed(error, w, cx);
-                        } else {
-                            s.report_error(error, w, cx);
+                    if s.page != ctx.page {
+                        if origin.is_dialog() {
+                            s.dialog_failed(origin, "页面已切换，请重新操作".into(), w, cx);
+                        }
+                        return;
+                    }
+                    match result {
+                        Ok(preflight) => s.confirm_or_execute(
+                            cmd,
+                            ctx,
+                            form,
+                            Some(ResultCtx::Plain(preflight)),
+                            origin,
+                            w,
+                            cx,
+                        ),
+                        Err(error) => {
+                            s.fail_command(error, origin, w, cx);
                         }
                     }
                 },
             );
             return;
         }
-        self.confirm_or_execute(cmd, ctx, form, loaded, from_dialog, w, cx);
+        self.confirm_or_execute(cmd, ctx, form, loaded.map(ResultCtx::Plain), origin, w, cx);
+    }
+
+    fn fail_command(
+        &mut self,
+        error: String,
+        origin: Origin,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if origin.is_dialog() {
+            self.dialog_failed(origin, error, w, cx);
+        } else {
+            self.report_error(error, w, cx);
+        }
     }
 
     #[expect(
@@ -696,13 +1356,17 @@ impl Studio {
         cmd: Value,
         ctx: CmdContext,
         form: Option<HashMap<String, Value>>,
-        result_ctx: Option<Value>,
-        from_dialog: Option<bool>,
+        result_ctx: Option<ResultCtx>,
+        origin: Origin,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if let Some(confirm) = cmd["confirm"].as_str() {
-            let bindings = self.bindings_for(&ctx, form.as_ref(), result_ctx.as_ref());
+            let bindings = self.bindings_for(
+                &ctx,
+                form.as_ref(),
+                result_ctx.as_ref().map(ResultCtx::value),
+            );
             let text = interpolate(confirm, &bindings);
             let studio = cx.entity();
             let danger = cmd["tone"].as_str() == Some("danger");
@@ -726,15 +1390,17 @@ impl Studio {
                         let form = form.clone();
                         let result_ctx = result_ctx.clone();
                         studio.update(cx, |s, cx| {
-                            s.execute(cmd, ctx, form, result_ctx, from_dialog, w, cx);
+                            s.execute(cmd, ctx, form, result_ctx, origin, w, cx);
                         });
                         true
                     })
                     .on_cancel(move |_, _, cx| {
                         // 取消确认后回到对话框继续编辑，提交按钮要恢复可用。
-                        if from_dialog == Some(true) {
+                        if let Origin::Dialog(id) = origin {
                             cancel_studio.update(cx, |s, cx| {
-                                if let Some(dialog) = &mut s.dialog {
+                                if let Some(dialog) =
+                                    s.dialog.as_mut().filter(|dialog| dialog.id == id)
+                                {
                                     dialog.busy = false;
                                     cx.notify();
                                 }
@@ -745,7 +1411,7 @@ impl Studio {
             });
             return;
         }
-        self.execute(cmd, ctx, form, result_ctx, from_dialog, w, cx);
+        self.execute(cmd, ctx, form, result_ctx, origin, w, cx);
     }
 
     #[expect(
@@ -757,26 +1423,29 @@ impl Studio {
         cmd: Value,
         ctx: CmdContext,
         form: Option<HashMap<String, Value>>,
-        result_ctx: Option<Value>,
-        from_dialog: Option<bool>,
+        result_ctx: Option<ResultCtx>,
+        origin: Origin,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let bindings = self.bindings_for(&ctx, form.as_ref(), result_ctx.as_ref());
+        if !origin.live(self.dialog.as_ref()) {
+            return;
+        }
+        let bindings = self.bindings_for(
+            &ctx,
+            form.as_ref(),
+            result_ctx.as_ref().map(ResultCtx::value),
+        );
         let prepared = match self.prepare_request(&cmd["request"], &bindings) {
             Ok(prepared) => prepared,
             Err(error) => {
-                if from_dialog == Some(true) {
-                    self.dialog_failed(error, w, cx);
-                } else {
-                    self.report_error(error, w, cx);
-                }
+                self.fail_command(error, origin, w, cx);
                 return;
             }
         };
         if is_host_op(&prepared.op) {
-            if from_dialog == Some(true) {
-                self.dialog_finished(w, cx);
+            if origin.is_dialog() {
+                self.dialog_finished(origin, w, cx);
             }
             if let Err(error) = self.run_host_op(&prepared, w, cx) {
                 self.report_error(error, w, cx);
@@ -799,7 +1468,7 @@ impl Studio {
                     .collect::<Option<Vec<_>>>()
             });
         let (source, app) = (self.source.clone(), self.app.clone());
-        if from_dialog == Some(true)
+        if origin.is_dialog()
             && let Some(dialog) = &mut self.dialog
         {
             dialog.busy = true;
@@ -810,8 +1479,8 @@ impl Studio {
             (Some(size), Some(ids)) if ids.len() > size => Some((ids, size)),
             (Some(_), Some(ids)) if ids.is_empty() => {
                 let error = "请先选择要操作的项".to_owned();
-                if from_dialog == Some(true) {
-                    self.dialog_failed(error, w, cx);
+                if origin.is_dialog() {
+                    self.dialog_failed(origin, error, w, cx);
                 } else {
                     self.report_error(error, w, cx);
                 }
@@ -819,9 +1488,9 @@ impl Studio {
             }
             _ => None,
         };
-        let key = prepared.key();
+        let key = pending_key(&prepared, chunk.is_some());
         if !self.pending.insert(key.clone()) {
-            if from_dialog == Some(true)
+            if origin.is_dialog()
                 && let Some(dialog) = &mut self.dialog
             {
                 dialog.busy = false;
@@ -829,8 +1498,84 @@ impl Studio {
             }
             return;
         }
+        if let Some(ResultCtx::Batch(run)) = result_ctx {
+            let mut prepared_batches = Vec::with_capacity(run.previews.len());
+            for (batch_form, preview) in run.forms.iter().zip(&run.previews) {
+                let bindings = self.bindings_for(&ctx, Some(batch_form), Some(preview));
+                match self.prepare_request(&cmd["request"], &bindings) {
+                    Ok(request) => prepared_batches.push(request),
+                    Err(error) => {
+                        self.pending.remove(&key);
+                        self.fail_command(error, origin, w, cx);
+                        return;
+                    }
+                }
+            }
+            let (sum, join) = batch_spec(&cmd)
+                .ok()
+                .flatten()
+                .map(|spec| (spec.sum, spec.join))
+                .unwrap_or_default();
+            let total = prepared_batches.len();
+            let items = run.items;
+            self.run_async(
+                w,
+                cx,
+                move || {
+                    let mut responses = Vec::with_capacity(prepared_batches.len());
+                    let mut done_batches = 0usize;
+                    let mut done_items = 0usize;
+                    for (index, request) in prepared_batches.iter().enumerate() {
+                        match call_prepared(&source, &app, request) {
+                            Ok(value) => {
+                                done_batches += 1;
+                                done_items += items.get(index).copied().unwrap_or(0);
+                                responses.push(value);
+                            }
+                            Err(error) => {
+                                return Ok(Err(format!(
+                                    "已处理 {done_batches}/{total} 批、{done_items} 条，第 {} 批失败：{error}",
+                                    index + 1
+                                )));
+                            }
+                        }
+                    }
+                    Ok(Ok(responses))
+                },
+                move |s, result, w, cx| {
+                    s.pending.remove(&key);
+                    match result {
+                        Ok(Ok(responses)) => {
+                            if origin.is_dialog() {
+                                s.dialog_finished(origin, w, cx);
+                            }
+                            let value = aggregate_previews(&responses, &sum, &join);
+                            match result_mode.as_str() {
+                                "sheet" => s.open_result_sheet(title.clone(), value, w, cx),
+                                "none" => {}
+                                _ => {
+                                    let message =
+                                        success.clone().unwrap_or_else(|| "操作已完成".into());
+                                    s.toast(message, w, cx);
+                                }
+                            }
+                            s.after_op_success(&op, &ctx, w, cx);
+                        }
+                        Ok(Err(error)) => {
+                            // 已导入的批次已落库，刷新数据保留未完成状态；对话框保留错误可修改后重试。
+                            s.load_page_data(w, cx);
+                            s.dialog_failed(origin, error, w, cx);
+                        }
+                        Err(error) => s.dialog_failed(origin, error, w, cx),
+                    }
+                },
+            );
+            return;
+        }
         match chunked {
             Some((ids, size)) => {
+                let processed = ids.clone();
+                let table = ctx.table.clone();
                 self.run_async(
                     w,
                     cx,
@@ -844,19 +1589,19 @@ impl Studio {
                                 object.insert("ids".into(), json!(part));
                             }
                             if let Err(error) = call_prepared(&source, &app, &part_prepared) {
-                                return Err(format!("已处理 {done} 项，随后失败：{error}"));
+                                return Ok(Err((done, error)));
                             }
                             done += part.len();
                         }
-                        Ok(done)
+                        Ok(Ok(done))
                     },
                     move |s, result, w, cx| {
                         s.pending.remove(&key);
-                        if from_dialog == Some(true) {
-                            s.dialog_finished(w, cx);
-                        }
                         match result {
-                            Ok(done) => {
+                            Ok(Ok(done)) => {
+                                if origin.is_dialog() {
+                                    s.dialog_finished(origin, w, cx);
+                                }
                                 let text = format!(
                                     "{} {done} 项",
                                     success.clone().unwrap_or_else(|| "已处理".into())
@@ -864,7 +1609,24 @@ impl Studio {
                                 s.toast(text, w, cx);
                                 s.after_op_success(&op, &ctx, w, cx);
                             }
-                            Err(error) => s.report_error(error, w, cx),
+                            Ok(Err((done, error))) => {
+                                // 已成功的批次取消勾选，失败后保持勾选的只是未完成的项。
+                                if let Some(at) = &table
+                                    && let Some(state) = s.tables.get_mut(at)
+                                {
+                                    for id in &processed[..done] {
+                                        state.unselect(id);
+                                    }
+                                }
+                                s.load_page_data(w, cx);
+                                s.dialog_failed(
+                                    origin,
+                                    format!("已处理 {done} 项，随后失败：{error}"),
+                                    w,
+                                    cx,
+                                );
+                            }
+                            Err(error) => s.dialog_failed(origin, error, w, cx),
                         }
                     },
                 );
@@ -878,10 +1640,10 @@ impl Studio {
                         s.pending.remove(&key);
                         match result {
                             Ok(value) => {
-                                if from_dialog == Some(true) {
-                                    s.dialog_finished(w, cx);
+                                if origin.is_dialog() {
+                                    s.dialog_finished(origin, w, cx);
                                 }
-                                if let Err(error) = s.check_app_result(&op, &value, &ctx) {
+                                if let Err(error) = s.check_app_result(&op, &value, cx) {
                                     s.report_error(error, w, cx);
                                     return;
                                 }
@@ -899,11 +1661,7 @@ impl Studio {
                                 s.after_op_success(&op, &ctx, w, cx);
                             }
                             Err(error) => {
-                                if from_dialog == Some(true) {
-                                    s.dialog_failed(error, w, cx);
-                                } else {
-                                    s.report_error(error, w, cx);
-                                }
+                                s.dialog_failed(origin, error, w, cx);
                             }
                         }
                     },
@@ -916,7 +1674,7 @@ impl Studio {
         &mut self,
         op: &str,
         value: &Value,
-        _ctx: &CmdContext,
+        cx: &mut Context<Self>,
     ) -> Result<(), String> {
         match op {
             "create" => crate::remote::check_summary(value, &value["id"])
@@ -924,7 +1682,7 @@ impl Studio {
             "edit" | "enable" if matches!(self.source, Workspace::Cloud(..)) => {
                 let expected = self.app["id"].clone();
                 crate::remote::check_summary(value, &expected)?;
-                self.app = value.clone();
+                self.apply_summary(value.clone(), cx);
                 Ok(())
             }
             "edit" | "enable" => crate::remote::check_summary(value, &value["id"]),
@@ -944,7 +1702,7 @@ impl Studio {
             return;
         }
         if self.page == ctx.page {
-            self.refresh_page(w, cx);
+            self.refresh_page_data(w, cx);
         }
     }
 
@@ -1182,7 +1940,11 @@ pub(super) fn field_element(
     let kind = def["type"].as_str().unwrap_or("text").to_owned();
     let label = def["label"].as_str().unwrap_or_default().to_owned();
     let readonly = def["readonly"].as_bool() == Some(true);
-    let mut wrapper = field().label(label.clone());
+    // 复选框自带可见标签，字段容器不再重复显示同一名称。
+    let mut wrapper = field();
+    if kind != "toggle" {
+        wrapper = wrapper.label(label.clone());
+    }
     if let Some(help) = def["help"].as_str() {
         wrapper = wrapper.description(help.to_owned());
     }
@@ -1308,6 +2070,10 @@ impl Studio {
         cx: &mut Context<Self>,
     ) {
         let origin = self.source.clone();
+        let origin_kind = self
+            .dialog
+            .as_ref()
+            .map_or(Origin::Inline, |dialog| Origin::Dialog(dialog.id));
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -1327,14 +2093,14 @@ impl Studio {
                             .spawn(async move { read_upload(&path) });
                         let outcome = task.await;
                         Studio::settle(weak, cx, &origin, |s, w, cx| {
-                            s.apply_dialog_file(&target, &name, outcome, w, cx)
+                            s.apply_dialog_file(&target, &name, outcome, origin_kind, w, cx)
                         });
                     }
                 }
                 Ok(None) => {}
-                Err(error) => {
-                    Studio::settle(weak, cx, &origin, |s, w, cx| s.dialog_failed(error, w, cx))
-                }
+                Err(error) => Studio::settle(weak, cx, &origin, |s, w, cx| {
+                    s.dialog_failed(origin_kind, error, w, cx)
+                }),
             }
         })
         .detach();
@@ -1345,19 +2111,25 @@ impl Studio {
         target: &FieldTarget,
         name: &str,
         outcome: Result<(String, String), String>,
+        origin: Origin,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if !origin.live(self.dialog.as_ref()) {
+            return;
+        }
         match outcome {
             Ok((file_name, text)) => {
                 self.set_field_value(target, name, Value::String(text));
-                if let Some(dialog) = &mut self.dialog {
+                if let Origin::Dialog(id) = origin
+                    && let Some(dialog) = self.dialog.as_mut().filter(|dialog| dialog.id == id)
+                {
                     dialog.file_names.insert(name.to_owned(), file_name);
                     dialog.error = None;
                 }
                 cx.notify();
             }
-            Err(error) => self.dialog_failed(error, w, cx),
+            Err(error) => self.dialog_failed(origin, error, w, cx),
         }
     }
 }
@@ -1438,12 +2210,15 @@ impl Render for DialogFooterButtons {
             )
         };
         let studio = self.studio.clone();
+        let cancel_studio = studio.clone();
         h_flex()
             .gap_2()
             .child(
                 Button::new("dialog-cancel")
                     .label("取消")
-                    .on_click(|_, w, cx| w.close_dialog(cx)),
+                    .on_click(move |_, w, cx| {
+                        cancel_studio.update(cx, |s, cx| s.dismiss_dialog(w, cx));
+                    }),
             )
             .child(
                 Button::new("dialog-submit")
@@ -1519,5 +2294,195 @@ impl Render for SheetView {
                     .into_any_element()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{aggregate_previews, batch_forms, batch_spec, render_json_batch, split_content};
+    use serde_json::{Value, json};
+    use std::collections::HashMap;
+
+    fn ids(parts: &[super::BatchPart]) -> Vec<usize> {
+        parts.iter().map(|part| part.items).collect()
+    }
+
+    #[test]
+    fn plain_lines_split_on_bytes_items_crlf_and_bom() {
+        let parts = split_content("\u{feff}a\r\nb\r\nc\r\n", 10, 6).expect("切批");
+        assert_eq!(ids(&parts), [2, 1]);
+        assert_eq!(parts[0].text, "a\r\nb\r\n");
+        assert_eq!(parts[1].text, "c\r\n");
+        // 字节上限按 UTF-8 计算，多字节字符不被拆开。
+        let text = "卡密一\n卡密二\n卡密三\n";
+        let parts = split_content(text, 10, 22).expect("切批");
+        assert_eq!(ids(&parts), [2, 1]);
+        assert_eq!(
+            parts
+                .iter()
+                .map(|part| part.text.as_str())
+                .collect::<String>(),
+            text
+        );
+        // 条数上限：5 行按每批 2 条切分。
+        let parts = split_content("1\n2\n3\n4\n5\n", 2, 1024).expect("切批");
+        assert_eq!(ids(&parts), [2, 2, 1]);
+        assert_eq!(
+            format!("{}{}{}", parts[0].text, parts[1].text, parts[2].text),
+            "1\n2\n3\n4\n5\n"
+        );
+        // 单条记录超过单批字节上限时直接报错，不拆坏记录。
+        let error = split_content("123456\n7\n", 10, 5).expect_err("超限");
+        assert!(error.contains("第 1 条记录"), "{error}");
+        // 空白内容交给服务端校验。
+        let parts = split_content(" \n\n", 10, 1024).expect("空白");
+        assert_eq!(ids(&parts), [0]);
+    }
+
+    #[test]
+    fn csv_split_repeats_header_and_keeps_quoted_newlines() {
+        let csv = "\u{feff}key,note\r\nA,\"x\r\ny\"\r\nB,\"z\"\r\nC,plain\r\n";
+        let parts = split_content(csv, 2, 1024).expect("切批");
+        assert_eq!(ids(&parts), [2, 1]);
+        assert_eq!(parts[0].text, "key,note\r\nA,\"x\r\ny\"\r\nB,\"z\"\r\n");
+        assert_eq!(parts[1].text, "key,note\r\nC,plain\r\n");
+        for part in &parts {
+            assert!(part.text.starts_with("key,note\r\n"));
+            assert!(part.text.len() <= 1024);
+        }
+        // TSV 同样保留表头；未超限时保持原文不变。
+        let tsv = "key\tnote\nA\t1\nB\t2\n";
+        let parts = split_content(tsv, 10, 1024).expect("切批");
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].text, tsv);
+        assert_eq!(ids(&parts), [2]);
+        // 多字节记录按字节切批且不截断字符。
+        let text = "key,note\n之一,甲\n之二,乙\n之三,丙\n";
+        let parts = split_content(text, 10, 20).expect("切批");
+        for part in &parts {
+            assert!(part.text.starts_with("key,note\n"));
+            assert!(part.text.len() <= 20);
+        }
+    }
+
+    #[test]
+    fn json_split_keeps_wrapper_defaults_and_item_bytes() {
+        let content = r#"{"items":[{"key":"a"},{"key":"b"},{"key":"c"}],"days":7,"hours":2,"note":"n","include_expired":true,"infer":false}"#;
+        let doc: Value = serde_json::from_str(content).expect("JSON");
+        let mut wrapper = doc.as_object().cloned().expect("对象");
+        let items = match wrapper.remove("items") {
+            Some(Value::Array(items)) => items,
+            _ => panic!("items"),
+        };
+        let parts = split_content(content, 2, 1024).expect("切批");
+        assert_eq!(ids(&parts), [2, 1]);
+        for part in &parts {
+            let batch: Value = serde_json::from_str(&part.text).expect("批次 JSON");
+            assert_eq!(batch["days"], json!(7));
+            assert_eq!(batch["hours"], json!(2));
+            assert_eq!(batch["note"], json!("n"));
+            assert_eq!(batch["include_expired"], json!(true));
+            assert_eq!(batch["infer"], json!(false));
+        }
+        let first: Value = serde_json::from_str(&parts[0].text).expect("批次 JSON");
+        assert_eq!(first["items"], json!([{"key":"a"},{"key":"b"}]));
+        let second: Value = serde_json::from_str(&parts[1].text).expect("批次 JSON");
+        assert_eq!(second["items"], json!([{"key":"c"}]));
+        // 顶层数组按条目序列化切批，字节计算含包装括号与分隔逗号。
+        let array = r#"[{"key":"a"},{"key":"b"},{"key":"c"}]"#;
+        let single = render_json_batch(&None, &[items[0].clone()])
+            .expect("条目")
+            .len();
+        let parts = split_content(array, 10, single + 1).expect("切批");
+        assert_eq!(ids(&parts), [1, 1, 1]);
+        for part in &parts {
+            assert!(part.text.len() <= single + 1);
+        }
+        // 单批不超限时保留原文格式；空数组交给服务端处理。
+        let parts = split_content(array, 10, 1024).expect("切批");
+        assert_eq!(parts.len(), 1);
+        assert_eq!(parts[0].text, array);
+        let parts = split_content("[]", 10, 1024).expect("切批");
+        assert_eq!(ids(&parts), [0]);
+        assert_eq!(parts[0].text, "[]");
+        // 对象顶层选项经 JSON 往返后仍逐批保留。
+        let rendered = render_json_batch(&Some(wrapper), &items[..1]).expect("渲染");
+        let batch: Value = serde_json::from_str(&rendered).expect("批次 JSON");
+        assert_eq!(batch["items"], json!([{"key":"a"}]));
+        assert_eq!(batch["days"], json!(7));
+    }
+
+    #[test]
+    fn batch_forms_takes_first_content_field_and_sets_total_limit() {
+        let command = json!({"batch": {
+            "fields": ["file", "text"],
+            "max_items": 2,
+            "max_bytes": 1024,
+            "max_total": 4096,
+            "sum": ["count", "skipped"],
+            "join": ["plan"]
+        }});
+        let spec = batch_spec(&command).expect("解析").expect("声明");
+        let mut form = HashMap::new();
+        form.insert("file".to_owned(), json!("A\nB\nC\n"));
+        form.insert("text".to_owned(), json!("忽略的粘贴内容"));
+        let forms = batch_forms(&spec, Some(&form))
+            .expect("切批")
+            .expect("内容");
+        assert_eq!(forms.len(), 2);
+        assert_eq!(forms[0].items, 2);
+        assert_eq!(forms[0].form["file"], json!("A\nB\n"));
+        assert_eq!(forms[1].form["file"], json!("C\n"));
+        assert!(!forms[0].form.contains_key("text"));
+        // 只有粘贴内容时使用 text 字段，其他声明字段被移除。
+        let mut form = HashMap::new();
+        form.insert("text".to_owned(), json!("X\n"));
+        let forms = batch_forms(&spec, Some(&form))
+            .expect("切批")
+            .expect("内容");
+        assert_eq!(forms.len(), 1);
+        assert_eq!(forms[0].form["text"], json!("X\n"));
+        assert!(!forms[0].form.contains_key("file"));
+        // 没有内容时不做分批，由服务端返回「请选择文件或粘贴导入内容」。
+        let mut form = HashMap::new();
+        form.insert("file".to_owned(), json!(""));
+        assert!(batch_forms(&spec, Some(&form)).expect("切批").is_none());
+        assert!(batch_forms(&spec, None).expect("切批").is_none());
+        // 总量上限在切批前拦截。
+        let mut form = HashMap::new();
+        form.insert("file".to_owned(), json!("A\nB\nC\n"));
+        let error = batch_forms(&spec, Some(&form));
+        assert!(error.is_ok());
+        let mut small = command;
+        small["batch"]["max_total"] = json!(3);
+        let small = batch_spec(&small).expect("解析").expect("声明");
+        let mut form = HashMap::new();
+        form.insert("file".to_owned(), json!("A\nB\nC\n"));
+        let error = batch_forms(&small, Some(&form)).expect_err("超限");
+        assert!(error.contains("超过每次 3 字节"), "{error}");
+        // 声明不完整时客户端拒绝执行，不按单次提交。
+        assert!(batch_spec(&json!({"batch": {"fields": []}})).is_err());
+        assert!(batch_spec(&json!({"batch": {"fields": ["file"], "max_items": 1}})).is_err());
+    }
+
+    #[test]
+    fn preview_aggregate_sums_and_joins_declared_fields() {
+        let results = [
+            json!({"count": 2, "skipped": 1, "plan": "10", "total": 3}),
+            json!({"count": 3, "skipped": 0, "plan": "1"}),
+        ];
+        let aggregate = aggregate_previews(
+            &results,
+            &["count".to_owned(), "skipped".to_owned()],
+            &["plan".to_owned()],
+        );
+        assert_eq!(aggregate, json!({"count": 5, "skipped": 1, "plan": "101"}));
+        // 非整数按小数汇总；缺失字段不贡献。
+        let aggregate = aggregate_previews(
+            &[json!({"count": 1.5}), json!({}), json!({"count": 2})],
+            &["count".to_owned()],
+            &[],
+        );
+        assert_eq!(aggregate, json!({"count": 3.5}));
     }
 }

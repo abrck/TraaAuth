@@ -145,6 +145,34 @@ jobs:
       - name: 构建桌面端
         if: runner.os == 'Linux'
         run: make build
+      - name: 打包 Linux 便携包
+        if: runner.os == 'Linux'
+        run: python3 scripts/package_desktop.py
+
+  platform-smoke:
+    name: 平台冒烟（${{ matrix.os }}）
+    needs: changes
+    if: github.event_name == 'pull_request' && needs.changes.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: "1.100"
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: client
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: 编译检查
+        working-directory: client
+        run: cargo check --locked --workspace --all-targets
 
   audit:
     name: 安全审计（cargo audit）
@@ -251,6 +279,12 @@ jobs:
           bash server/tests/live.sh
           data activity diagnostics hpke sandbox limits sdk-call
           workbench maintenance manage management projects online duplex encrypted sdk-timing
+      - name: 运行安装与恢复部署测试
+        run: bash server/tests/live.sh deployment
+      - name: 校验服务端发布包
+        run: |
+          bash scripts/package_server.sh "$(git rev-parse HEAD)" build/server-release
+          (cd build/server-release && sha256sum -c SHA256SUMS)
 
   typos:
     name: 拼写检查（typos）
@@ -284,6 +318,7 @@ jobs:
       - workflows
       - dependency-review
       - test
+      - platform-smoke
       - audit
       - deny
       - lua-lint

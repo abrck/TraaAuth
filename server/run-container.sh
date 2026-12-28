@@ -6,8 +6,27 @@ if [ "${1:-}" = --built ]; then
     shift
     if [ "${TRAAUTH_MAINTENANCE:-}" = 1 ]; then set -- "$@" -e TRAAUTH_REBUILD=1; fi
 else
-    [ -d .rocks ] || { echo '请先运行 tt rocks install http==1.9.1' >&2; exit 1; }
-    image=tarantool/tarantool:3.9.0
+    if [ ! -d .rocks ]; then
+        for tool in tt curl sha256sum tar; do
+            command -v "$tool" >/dev/null || {
+                echo "直接挂载源码需要 $tool、C 编译器和 Tarantool 开发头文件。" >&2
+                exit 1
+            }
+        done
+        here=$(pwd -P)
+        rock=$(mktemp -d)
+        trap 'rm -rf -- "$rock"' EXIT
+        echo '正在从固定标签源码构建 http rock 到 server/.rocks…'
+        curl -fsSL --retry 3 -o "$rock/http.tar.gz" \
+            https://github.com/tarantool/http/archive/refs/tags/1.9.1.tar.gz
+        echo "121aaa4c5b54ace041c0f537586f514b635b17af485efaac81cf0bb26ae072de  $rock/http.tar.gz" |
+            sha256sum -c -
+        tar -xzf "$rock/http.tar.gz" -C "$rock"
+        (cd "$rock/http-1.9.1" && tt rocks make --tree="$here/.rocks")
+        rm -rf -- "$rock"
+        trap - EXIT
+    fi
+    image=tarantool/tarantool:3.9.0@sha256:e65502842723a7bad0c7a4c233ba2fed24cd94f90428a0d9882e170bec16fb5e
     set -- -v "$PWD/src/core:/work/core:ro" -v "$PWD/src/init.lua:/work/init.lua:ro" \
         -v "$PWD/src/apps.lua:/work/apps.lua:ro" -v "$PWD/.rocks:/work/.rocks:ro" -v "${PWD%/*}/sdk:/work/sdk:ro"
 fi

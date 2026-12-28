@@ -12,6 +12,11 @@ local function settings(value, previous)
         type(value) ~= "table"
         or type(value.description) ~= "string"
         or (value.verify_device ~= nil and type(value.verify_device) ~= "boolean")
+        or (value.auto_update ~= nil and type(value.auto_update) ~= "boolean")
+        or (value.unbind_policy ~= nil and type(value.unbind_policy) ~= "string")
+        or (value.unbind_hours ~= nil and type(value.unbind_hours) ~= "number")
+        or (value.version ~= nil and type(value.version) ~= "string")
+        or (value.update_url ~= nil and type(value.update_url) ~= "string")
         or type(value.free_mode) ~= "boolean"
     then
         return nil, "软件选项无效"

@@ -103,14 +103,11 @@ static inline OSSL_HPKE_CTX* traa_detail_seal_login(const unsigned char key[32],
             OSSL_HPKE_seal(ctx, cipher, &size, NULL, 0,
                            (const unsigned char*)text, len) == 1;
     if (ok) {
-        json_object_object_add(envelope, "key", traa_detail_encoded(key, 32));
-        json_object_object_add(envelope, "enc",
-                               traa_detail_encoded(enc, enclen));
-        json_object_object_add(envelope, "body",
-                               traa_detail_encoded(cipher, size));
-        ok= traa_detail_field(envelope, "key") &&
-            traa_detail_field(envelope, "enc") &&
-            traa_detail_field(envelope, "body");
+        ok= traa_detail_add(envelope, "key", traa_detail_encoded(key, 32)) &&
+            traa_detail_add(envelope, "enc",
+                            traa_detail_encoded(enc, enclen)) &&
+            traa_detail_add(envelope, "body",
+                            traa_detail_encoded(cipher, size));
     }
     free(cipher);
     if (ok)

@@ -1,4 +1,5 @@
-FROM tarantool/tarantool:3.9.0 AS deps
+# 基础镜像固定到同一 RepoDigest；升级时同步 run-container.sh 与 docs/RELEASE.md。
+FROM tarantool/tarantool:3.9.0@sha256:e65502842723a7bad0c7a4c233ba2fed24cd94f90428a0d9882e170bec16fb5e AS deps
 WORKDIR /build
 # 编译依赖都在 Ubuntu main，保留系统更新与安全更新源。
 RUN sed -i -n -E 's/^(deb [^ ]+ [^ ]+) main .*/\1 main/p' /etc/apt/sources.list \
@@ -11,7 +12,7 @@ RUN curl -fsSL --retry 3 -o /tmp/http.tar.gz https://github.com/tarantool/http/a
     && cd /tmp/http-1.9.1 \
     && tt rocks make --tree=/build/.rocks
 
-FROM tarantool/tarantool:3.9.0
+FROM tarantool/tarantool:3.9.0@sha256:e65502842723a7bad0c7a4c233ba2fed24cd94f90428a0d9882e170bec16fb5e
 WORKDIR /work
 COPY --from=deps /build/.rocks/ .rocks/
 COPY server/src/ ./

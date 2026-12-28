@@ -17,7 +17,13 @@ case "${1:-}" in
             echo '请先停止服务，再创建一致的备份。' >&2
             exit 1
         fi
-        [ -d "$server/data" ] && [ -d "$server/resources" ] && [ -s "$server/image.id" ] && [ -s "$server/image.tar" ] || {
+        for directory in "$server/data" "$server/resources"; do
+            [ ! -L "$directory" ] && [ -d "$directory" ] || {
+                echo '数据目录和资源目录必须是真实目录，不能是符号链接。' >&2
+                exit 1
+            }
+        done
+        [ -s "$server/image.id" ] && [ -s "$server/image.tar" ] || {
             echo '请在已初始化且保存本地镜像的服务目录使用本工具。' >&2
             exit 1
         }
@@ -41,6 +47,17 @@ case "${1:-}" in
         case "$(realpath -m -- "$3")" in
             "$server"/*|"${server%/*}/client"/*|"${server%/*}/sdk"/*) echo '请在当前部署源码目录外恢复。' >&2; exit 2 ;;
         esac
+        listing=$(tar -tzf "$2") || { echo '备份归档无法读取。' >&2; exit 2; }
+        for directory in server/data server/resources; do
+            printf '%s\n' "$listing" | grep -Fxq "$directory/" || {
+                echo "备份中的 $directory 不是目录，已拒绝恢复。" >&2
+                exit 2
+            }
+            if printf '%s\n' "$listing" | grep -Fxq "$directory"; then
+                echo "备份中的 $directory 是符号链接或非目录，已拒绝恢复。" >&2
+                exit 2
+            fi
+        done
         tar -tzf "$2" server/image.id server/image.tar server/resources server/data \
             server/src/init.lua server/workbench/ui/App.json server/workbench/ui/Login.json \
             server/workbench/ui/Maintenance.json server/templates/backend/main.lua \
@@ -49,7 +66,9 @@ case "${1:-}" in
             client/examples/ai_recipes/Cargo.toml \
             scripts/package_desktop.py scripts/TraaAuth.sh docs/NATIVE.md LICENSE rust-toolchain.toml >/dev/null
         mkdir -m 700 -- "$3"
+        trap 'rm -rf -- "$3"' EXIT
         tar -C "$3" -xzf "$2" --keep-old-files
+        trap - EXIT
         echo "已解包到 $3，未启动副本或切换服务。"
         echo '请检查数据和项目归属，按服务端手册在隔离环境核对软件 ID、签名公钥和卡密。'
         ;;

@@ -34,7 +34,11 @@ TRAAUTH_TEST_INSTALLER="$PWD/build/server-release/install.sh" \
 
 [打包脚本](../scripts/package_server.sh)生成固定提交的安装器和按清单收集的 SDK 包。上面的联调会从该提交取源码，检查临时空库发卡、重启和独立恢复。省略 `TRAAUTH_TEST_INSTALLER` 则测试当前工作树。
 
+服务端镜像的基础镜像固定为 `tarantool/tarantool:3.9.0` 的 RepoDigest：`server/Dockerfile` 两处 `FROM` 与 `server/run-container.sh` 的手动挂载路径使用同一值。升级基础镜像时先 `docker pull tarantool/tarantool:3.9.0`，用 `docker image inspect --format '{{index .RepoDigests 0}}' tarantool/tarantool:3.9.0` 取得 `@sha256:` 后的 digest，同步替换三处并重建镜像、运行相关套件后再发布。不要只改标签。
+
 联调不安装系统服务。系统服务安装、开机启动和证书签发需要在独立测试服务器上验证。
+
+CI 的 `server-test` 会在合并前运行同一部署测试，并校验 `package_server.sh` 生成的安装器与 `SHA256SUMS`。
 
 ## 构建原生桌面包
 

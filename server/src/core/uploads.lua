@@ -78,17 +78,22 @@ function transfer.receive(request, id)
             parts = {},
         }
         uploads[id] = item
+    else
+        transfer.cancel(id)
+        item = nil
+    end
+    if item then
+        -- 空闲超时按最近一次接受的块重新计时，慢速大文件不会在上传中途突然过期。
+        if item.timer then
+            item.timer:cancel()
+        end
+        local token = item.token
         item.timer = fiber.create(function()
             fiber.sleep(180)
             if uploads[id] and uploads[id].token == token then
                 uploads[id] = nil
             end
         end)
-    else
-        transfer.cancel(id)
-        item = nil
-    end
-    if item then
         table.insert(item.parts, chunk)
         item.offset = offset + #chunk
         if item.offset < size then

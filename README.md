@@ -29,13 +29,16 @@ Windows 客户端只分发 `TraaAuth.exe`。连接后从服务器获取导航、
 
 在运行 systemd 的 Linux 服务器上，以 root 或有 sudo 权限的账户安装。已有源码时，在仓库根目录执行 `bash server/install.sh`。
 
-安装最新发布版时，在没有同名 `install.sh` 的目录中执行以下命令。
+安装最新发布版时，在没有同名 `install.sh` 的目录中下载脚本和校验和，核对后运行：
 
 ```bash
-curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.sh && bash install.sh
+curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.sh
+curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+bash install.sh
 ```
 
-按提示填写服务器公网 IPv4，保存安装器显示的 HTTPS 管理地址和令牌。桌面端默认直连，无需 SSH 转发。详见[安装条件](docs/QUICK-START.md#安装服务端)。没有 systemd 时可[用 Docker 手动部署](server/README.md#手动部署)。
+按提示填写服务器公网 IPv4，保存安装器显示的 HTTPS 管理地址和令牌。安装前请准备 Docker Engine 28+；公网管理还需预先安装 Certbot 5.4+ 和续期定时器。桌面端默认直连，无需 SSH 转发。详见[安装条件](docs/QUICK-START.md#安装服务端)。没有 systemd 时可[用 Docker 手动部署](server/README.md#手动部署)。
 
 ## 接入你的软件
 
@@ -43,6 +46,6 @@ curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.s
 2. 用授权地址、软件 ID 和签名公钥[接入 C11 或 Lua SDK](docs/QUICK-START.md#接入你的程序)，在执行受保护的操作前检查授权状态。
 3. [验证登录、续验和断开会话](docs/QUICK-START.md#验证授权)，再配置 [HTTPS 授权域名](server/README.md#公网授权)。
 
-Windows 桌面端只需一个 `TraaAuth.exe`。在同一窗口填写管理地址和管理令牌，点「连接」。验证成功后，原窗口展开为工作台。可同时连接多台服务器。桌面端按服务端配置组合内置组件，管理令牌只留在当前进程。关闭桌面管理端后，服务器仍可独立提供授权。
+Windows 桌面端只需一个 `TraaAuth.exe`。在同一窗口填写管理地址和管理令牌，点「连接」。验证成功后，原窗口展开为工作台。一个窗口一次连接一台服务器，切换服务器会替换当前连接；需要并行连接时另开程序实例。桌面端按服务端配置组合内置组件，管理令牌只留在当前进程。关闭桌面管理端后，服务器仍可独立提供授权。
 
 [桌面手册](docs/NATIVE.md) · [自定义业务](server/API.md#自定义业务) · [全项目架构](docs/ARCHITECTURE.md) · [开发指南](docs/DEVELOPING.md) · [参与贡献](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [AGPL-3.0](LICENSE)

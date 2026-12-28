@@ -87,6 +87,139 @@ stdlib.table.concat = function(list, sep, first, last)
     return raw_concat(list, sep, first, last)
 end
 
+local raw_gsub = stdlib.string.gsub
+
+-- gsub 的输出长度取决于匹配次数和每次替换的结果。字符串替换不改写模式：
+-- 先用实际匹配数、被删长度和捕获长度算出精确输出，放得进预算才走原生 raw_gsub；
+-- 表/函数替换逐次核对替换增量，超限在返回片段前中止。
+local function gsub_string_fits(value, pattern, replacement)
+    local stripped, matches = raw_gsub(value, pattern, "")
+    local budget = (ceiling - collectgarbage("count")) * 1024
+    -- 用原生 C 匹配统计 %% 转义、静态字符和 %0..%9 引用次数，避免在 Lua 里逐字扫描长替换串。
+    local pairs = select(2, raw_gsub(replacement, "%%%%", ""))
+    local scrubbed = raw_gsub(replacement, "%%%%", "")
+    local refs = {}
+    local digits = 0
+    for index = 0, 9 do
+        local count = select(2, raw_gsub(scrubbed, "%%" .. index, ""))
+        if count > 0 then
+            refs[index] = count
+            digits = digits + count
+        end
+    end
+    local percents = select(2, raw_gsub(scrubbed, "%%", ""))
+    local trailing = scrubbed:sub(-1) == "%" and 1 or 0
+    local literal = #scrubbed - 2 * digits - (percents - digits - trailing) + pairs
+    local removed = #value - #stripped
+    local total = #stripped + matches * literal
+    if refs[0] then
+        total = total + refs[0] * removed
+    end
+    if total > budget then
+        return false
+    end
+    local needed, any = {}, false
+    for index = 1, 9 do
+        if refs[index] then
+            needed[index] = refs[index]
+            any = true
+        end
+    end
+    if not any or matches == 0 then
+        return true
+    end
+    -- 捕获个数由第一次匹配确定；%n 引用超过捕获数时原生 raw_gsub 也会报错。
+    local captures = select("#", string.find(value, pattern)) - 2
+    local sums = {}
+    raw_gsub(value, pattern, function(...)
+        local count = select("#", ...)
+        for index = 1, count do
+            local captured = select(index, ...)
+            local kind = type(captured)
+            if kind == "string" then
+                sums[index] = (sums[index] or 0) + #captured
+            elseif kind == "number" then
+                sums[index] = (sums[index] or 0) + #tostring(captured)
+            end
+        end
+        return nil
+    end)
+    for index = 1, 9 do
+        if needed[index] then
+            if index > captures then
+                return true
+            end
+            total = total + needed[index] * (sums[index] or 0)
+            if total > budget then
+                return false
+            end
+        end
+    end
+    return true
+end
+
+local function gsub_guarded(value, pattern, replacement, limit)
+    local budget = (ceiling - collectgarbage("count")) * 1024
+    local kind = type(replacement)
+    if kind == "string" then
+        if not gsub_string_fits(value, pattern, replacement) then
+            abort("main.lua 超出内存上限")
+        end
+        return raw_gsub(value, pattern, replacement, limit)
+    end
+    local used = #value
+    local function count_piece(kind_name, item)
+        if kind_name == "string" then
+            used = used + #item
+        elseif kind_name == "number" then
+            used = used + 24
+        end
+        if used > budget then
+            abort("main.lua 超出内存上限")
+        end
+    end
+    if kind == "table" then
+        local proxy = setmetatable({}, {
+            __index = function(_, key)
+                local item = replacement[key]
+                count_piece(type(item), item)
+                return item
+            end,
+        })
+        return raw_gsub(value, pattern, proxy, limit)
+    end
+    local wrapper = function(...)
+        local item = replacement(...)
+        count_piece(type(item), item)
+        return item
+    end
+    return raw_gsub(value, pattern, wrapper, limit)
+end
+
+stdlib.string.gsub = function(value, pattern, replacement, limit)
+    if not ceiling then
+        return raw_gsub(value, pattern, replacement, limit)
+    end
+    -- 原生 gsub 会把数字参数转成字符串，这里先统一形态，避免绕过下面的检查。
+    if type(value) == "number" then
+        value = tostring(value)
+    end
+    if type(pattern) == "number" then
+        pattern = tostring(pattern)
+    end
+    if type(replacement) == "number" then
+        replacement = tostring(replacement)
+    end
+    if type(value) ~= "string" or type(pattern) ~= "string" then
+        return raw_gsub(value, pattern, replacement, limit)
+    end
+    local kind = type(replacement)
+    if kind ~= "string" and kind ~= "table" and kind ~= "function" then
+        return raw_gsub(value, pattern, replacement, limit)
+    end
+    return gsub_guarded(value, pattern, replacement, limit)
+end
+
 local function compile(source, filename)
     if type(source) ~= "string" or #source > 65536 or not utf8.len(source) then
         return nil, (filename or "main.lua") .. " 必须是 64 KiB 以内的 UTF-8 文本"

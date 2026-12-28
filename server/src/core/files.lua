@@ -114,9 +114,15 @@ local function create(request, paths)
             return nil, 422, "无法创建文件夹"
         end
     else
-        local valid, issue, install = validate_change(path, "")
-        if not valid then
-            return nil, 422, issue
+        -- 新建空文件尚未被任何入口引用：普通文件与页面不跑整页引用校验，只有模板脚本需要
+        -- 加入模板候选以便后续保存/试装能解析它。
+        local install
+        if script(path) then
+            local issue
+            install, issue = runtime.prepare({ [path] = "" })
+            if not install then
+                return nil, 422, issue
+            end
         end
         local handle = fio.open(file, { "O_WRONLY", "O_CREAT", "O_EXCL" }, tonumber("644", 8))
         if not handle then
@@ -226,10 +232,13 @@ local function change(request, paths, maintenance)
         end
         if key:sub(-1) == "/" then
             for _, name in ipairs(assert(fio.listdir(entry))) do
-                local child = key .. name
-                local ok, issue = inspect(paths[child] and child or child .. "/")
-                if not ok then
-                    return nil, issue
+                -- 外部写入的不可见项不发布也无需校验；目录移动/删除时随 fio.rmtree/rename 一并处理。
+                if tree.visible(name) then
+                    local child = key .. name
+                    local ok, issue = inspect(paths[child] and child or child .. "/")
+                    if not ok then
+                        return nil, issue
+                    end
                 end
             end
         else
@@ -288,7 +297,8 @@ local function replace(file, path, source)
     if not valid then
         return nil, 422, reason
     end
-    local temp = file .. "." .. uuid.str() .. ".tmp"
+    -- 隐藏前缀让崩溃遗留的临时文件不进入资源树；仍与目标同目录，rename 原子替换。
+    local temp = fio.dirname(file) .. "/." .. fio.basename(file) .. "." .. uuid.str() .. ".tmp"
     local out = io.open(temp, "wb")
     if not out then
         return nil, 422, "无法写入目录"

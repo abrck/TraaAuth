@@ -2,6 +2,7 @@
 #define TRAAAUTH_JSON_H
 
 #include <json-c/json.h>
+#include <math.h>
 #include <string.h>
 
 static inline json_object* traa_detail_field(json_object* obj,
@@ -32,6 +33,41 @@ static inline int traa_detail_true_field(json_object* obj, const char* name) {
            json_object_get_boolean(v);
 }
 
+/* 分配失败时释放值并返回 0；成功把值交给对象并返回 1。 */
+static inline int traa_detail_add(json_object* obj, const char* name,
+                                  json_object* value) {
+    if (!obj || !value) {
+        if (value)
+            json_object_put(value);
+        return 0;
+    }
+    if (json_object_object_add(obj, name, value)) {
+        json_object_put(value);
+        return 0;
+    }
+    return 1;
+}
+
+static inline int traa_detail_finite(json_object* value) {
+    if (json_object_is_type(value, json_type_double))
+        return isfinite(json_object_get_double(value)) != 0;
+    if (json_object_is_type(value, json_type_object)) {
+        json_object_object_foreach(value, key, child) {
+            (void)key;
+            if (!traa_detail_finite(child))
+                return 0;
+        }
+    } else if (json_object_is_type(value, json_type_array)) {
+        size_t n= json_object_array_length(value);
+        for (size_t i= 0; i < n; i++)
+            if (!traa_detail_finite(json_object_array_get_idx(value, i)))
+                return 0;
+    }
+    return 1;
+}
+
+/* 只接受一个完整 JSON 对象：尾部仅允许 JSON 空白（NUL
+ * 截断会被拒绝），数字必须有限。 json-c 对重复键取最后一个值。 */
 static inline json_object* traa_detail_parse_object(const char* s, size_t len) {
     if (!s || !len || len > 98304)
         return NULL;
@@ -40,8 +76,20 @@ static inline json_object* traa_detail_parse_object(const char* s, size_t len) {
         return NULL;
     json_tokener_set_flags(t, JSON_TOKENER_STRICT | JSON_TOKENER_VALIDATE_UTF8);
     json_object* obj= json_tokener_parse_ex(t, s, (int)len);
-    if (!json_object_is_type(obj, json_type_object) ||
-        json_tokener_get_error(t) != json_tokener_success) {
+    int ok= obj && json_object_is_type(obj, json_type_object) &&
+            json_tokener_get_error(t) == json_tokener_success;
+    if (ok) {
+        for (size_t i= json_tokener_get_parse_end(t); i < len; i++) {
+            char ch= s[i];
+            if (ch != ' ' && ch != '\t' && ch != '\n' && ch != '\r') {
+                ok= 0;
+                break;
+            }
+        }
+    }
+    if (ok && !traa_detail_finite(obj))
+        ok= 0;
+    if (!ok) {
         json_object_put(obj);
         obj= NULL;
     }

@@ -16,12 +16,20 @@ static inline int traa_logout(traa_client* c) {
         return TRAA_INVALID;
     int rc= TRAA_OK;
     if (traa_authorized(c)) {
-        json_object *input= json_object_new_object(), *out= NULL;
-        rc= traa_detail_exchange(c, "logout", input, &out);
+        json_object* input= json_object_new_object();
+        json_object* out= NULL;
+        rc= input ? traa_detail_exchange(c, "logout", input, &out)
+                  : TRAA_SYSTEM;
         if (!rc && !traa_detail_true_field(out, "logged_out"))
             rc= TRAA_VERIFY;
         json_object_put(out);
         json_object_put(input);
+    } else if (atomic_load(&c->deadline)) {
+        /* 租约已过期但接收线程尚未停止：按会话结束处理并记录原因。 */
+        rc= TRAA_SESSION;
+    } else if (c->had_session) {
+        /* 会话已由接收线程或前台结束：沿用当时的终止原因，正常结束为 0。 */
+        rc= atomic_load(&c->stop_code);
     }
     traa_detail_stop(c, rc);
     traa_detail_join_worker(c);
@@ -99,6 +107,7 @@ static inline int traa_create(const traa_config* cfg, traa_client** out) {
     char* url= traa_detail_copy_string(cfg->url);
     c->cfg.url= url;
     atomic_init(&c->deadline, 0LL);
+    atomic_init(&c->stop_code, 0);
     if (!url || !c->cfg.app_id) {
         traa_destroy(c);
         return TRAA_SYSTEM;
@@ -115,6 +124,8 @@ static inline int traa_login(traa_client* c, const char* card,
     if (!c || !card || !device || traa_authorized(c))
         return traa_detail_finish_front(c, TRAA_INVALID);
     traa_detail_join_worker(c);
+    c->had_session= 0;
+    atomic_store(&c->stop_code, 0);
     json_object *input= json_object_new_object(), *out= NULL;
     json_object_object_add(input, "key", json_object_new_string(card));
     json_object_object_add(input, "device", json_object_new_string(device));
@@ -147,6 +158,8 @@ static inline int traa_login(traa_client* c, const char* card,
         traa_detail_stop(c, TRAA_SYSTEM);
         traa_detail_close(&c->wire);
         rc= TRAA_SYSTEM;
+    } else {
+        c->had_session= 1;
     }
     json_object_put(out);
     return traa_detail_finish_front(c, rc);
@@ -189,17 +202,11 @@ static inline void traa_free(void* result) { free(result); }
 static inline int traa_unbind(traa_client* c, unsigned* remaining) {
     if (!c)
         return TRAA_INVALID;
-    json_object *in= json_object_new_object(), *out= NULL;
-    int rc= traa_detail_exchange(c, "unbind", in, &out);
-    if (!rc) {
-        json_object* left= traa_detail_field(out, "remaining");
-        if (!traa_detail_true_field(out, "unbound") ||
-            !json_object_is_type(left, json_type_int) ||
-            json_object_get_int(left) < 0)
-            rc= TRAA_VERIFY;
-        else if (remaining)
-            *remaining= (unsigned)json_object_get_int(left);
-    }
+    json_object* in= json_object_new_object();
+    json_object* out= NULL;
+    int rc= in ? traa_detail_exchange(c, "unbind", in, &out) : TRAA_SYSTEM;
+    if (!rc && !traa_detail_unbind_ok(out, remaining))
+        rc= TRAA_VERIFY;
     if (rc <= 0 || rc == 401) {
         traa_detail_stop(c, rc);
         traa_detail_join_worker(c);

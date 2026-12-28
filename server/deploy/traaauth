@@ -3,6 +3,11 @@
 set -eu
 home=/opt/traaauth
 deploy=$home/server/deploy
+container=$(sed -n 's/^TRAAUTH_CONTAINER=//p' "$home/service.env" 2>/dev/null || true)
+container=${container:-traaauth}
+TRAAUTH_CONTAINER=$container
+TRAAUTH_DATA=$(sed -n 's/^TRAAUTH_DATA=//p' "$home/service.env" 2>/dev/null || true)
+export TRAAUTH_CONTAINER TRAAUTH_DATA
 usage() {
     cat <<'HELP'
 sudo traaauth status                 查看服务状态和连接方式
@@ -17,7 +22,7 @@ HELP
 }
 healthy() {
     systemctl is-active --quiet traaauth.service &&
-        [ "$(docker inspect --format '{{.State.Health.Status}}' traaauth)" = healthy ]
+        [ "$(docker inspect --format '{{.State.Health.Status}}' "$container")" = healthy ]
 }
 resume_service() {
     result=$?
@@ -54,7 +59,7 @@ case ${1:-status} in
             ip=$(awk '/^[[:space:]]*server_name / {sub(/;$/, "", $2); print $2; exit}' "$site")
             echo "已配置管理地址 https://$ip:18080"
         else
-            echo "本机管理地址 http://$(docker port traaauth 8080/tcp)"
+            echo "本机管理地址 http://$(docker port "$container" 8080/tcp)"
             echo '需要公网管理时运行 sudo traaauth https --manage-ip 公网IPv4。'
         fi
         echo '查看令牌请运行 sudo traaauth token。'
@@ -81,8 +86,9 @@ case ${1:-status} in
             printf '备份期间会暂停服务，完成后自动启动。继续？[y/N] '
             read -r reply
             case $reply in y|Y|yes|YES) ;; *) echo '已取消。'; exit ;; esac
-            systemctl stop traaauth.service
             trap resume_service EXIT
+            trap 'exit 130' HUP INT TERM
+            systemctl stop traaauth.service
         fi
         if ! sh "$deploy/backup.sh" create "$file"; then
             echo '备份未完成，请核对文件路径、权限和可用空间。' >&2

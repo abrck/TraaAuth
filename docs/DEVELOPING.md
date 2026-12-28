@@ -48,7 +48,7 @@ cargo run --release --locked
 | 原生界面、菜单、快捷键 | 桌面测试和构建，再运行无参数 `live.sh` | 首次启动与登录、管理软件、管理服务器、软件全部页面渲染、发卡与批量、导入预览、表单与内联设置、资源草稿、401 原地重新验证、切换服务器与断开。保存命令后同一操作只触发一次 |
 | 软件项目、资源、诊断 | `workbench projects maintenance diagnostics` | 修改只影响目标项目，试加载失败保留可用实例 |
 | 业务 Lua 沙箱 | `sandbox` | 指令和内存超限被拒绝，正常分配不受影响 |
-| 范围与规模限额 | `limits` | public 输入 16 KiB、管理 32 KiB；public 20 万条指令、管理 600 万条指令的预算生效且超限回滚 |
+| 范围与规模限额 | `limits` | public 输入 16 KiB、管理 256 KiB；public 20 万条指令、管理 600 万条指令的预算生效且超限回滚 |
 | 数据、授权策略、管理操作 | `data activity manage management` | 原文冲突、分页、有效期、设备和并发上限 |
 | 公开协议、Lua SDK | `hpke encrypted online duplex sdk-call sdk-timing` | 登录、自动确认、错误、回调、断线与重登 |
 | C11、协议互通 | [构建示例、CTest 和 sdk-c](../sdk/c/README.md#开发验证) | 生命周期、跨文件注册、线程并发和回调替换 |
@@ -72,6 +72,8 @@ TRAAUTH_TEST_HIDDEN=1 bash client/tests/live.sh
 ## 本地检查
 
 根目录的 [Makefile](../Makefile) 和 CI 共用检查命令。工具版本以[工作流](../.github/workflows/ci.yml)为准。
+
+CI 的 `server-test` 还会运行 `bash server/tests/live.sh deployment`，并校验 `scripts/package_server.sh` 生成的安装器和 `SHA256SUMS`，安装、备份恢复与发布打包回归在合并前即可发现。
 
 | 命令 | 覆盖范围 |
 | --- | --- |

@@ -110,7 +110,15 @@ done
 cd client
 if command -v cargo.exe >/dev/null && [[ $PWD == /mnt/* ]]; then
     export WSLENV="${WSLENV:+$WSLENV:}TRAAUTH_TEST_TOKEN:TRAAUTH_TEST_PORT:TRAAUTH_PEER_TOKEN:TRAAUTH_PEER_PORT:TRAAUTH_TEST_HIDDEN:RUSTUP_HOME:RUSTUP_TOOLCHAIN"
-    cargo.exe test --release --locked live::workbench -- --ignored --exact --nocapture
+    log=$(mktemp)
+    cargo.exe test --release --locked live::workbench -- --ignored --exact --nocapture 2>&1 | tee "$log"
 else
-    cargo test --release --locked live::workbench -- --ignored --exact --nocapture
+    log=$(mktemp)
+    cargo test --release --locked live::workbench -- --ignored --exact --nocapture 2>&1 | tee "$log"
 fi
+grep -q 'test result: ok. 1 passed;' "$log" || {
+    rm -f "$log"
+    echo "live::workbench 未实际运行 1 个测试，请检查测试名与过滤条件" >&2
+    exit 1
+}
+rm -f "$log"

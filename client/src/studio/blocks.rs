@@ -455,7 +455,7 @@ fn render_filter(
                             let (entity, name) = (entity.clone(), name.clone());
                             entity.update(cx, |s, cx| {
                                 s.filters.insert(name.clone(), value);
-                                s.refresh_page(w, cx);
+                                s.refresh_page_data(w, cx);
                             });
                         },
                     ));

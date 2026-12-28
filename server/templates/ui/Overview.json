@@ -76,7 +76,7 @@
           "id": "daily",
           "data": {
             "op": "invoke",
-            "action": "dashboard",
+            "action": "dashboard_items",
             "input": { "offset": "$context.offset", "days": "$filter.days" }
           },
           "rows": "/items",

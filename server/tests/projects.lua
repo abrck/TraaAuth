@@ -467,4 +467,229 @@ do
     assert(execute(app.id, "read_resource", { path = base .. "good.txt" }).text == "x")
     execute(app.id, "delete", { id = app.id, revision = app.revision })
 end
+-- 命令的客户端分批声明：合法 batch 通过，非法结构在保存页面时被拒绝。
+do
+    local json = require("json")
+    local app = execute(nil, "create", { name = "Batch page" })
+    local form = {
+        fields = {
+            { name = "file", label = "文件", type = "file" },
+            { name = "text", label = "文本", type = "textarea" },
+        },
+    }
+    local button = {
+        label = "导入卡密",
+        form = form,
+        preflight = { op = "invoke", action = "import_text_preview", input = {} },
+        request = { op = "invoke", action = "import_text", input = {} },
+        batch = {
+            fields = { "file", "text" },
+            max_items = 1000,
+            max_bytes = 24576,
+            max_total = 2097152,
+            sum = { "count", "skipped" },
+            join = { "plan" },
+        },
+    }
+    local batch_entry = root(app) .. "ui/App.json"
+    local original = execute(app.id, "read_resource", { path = batch_entry }).text
+    local manifest = json.decode(original)
+    manifest.pages[#manifest.pages + 1] = {
+        id = "batch-page",
+        group = "测试",
+        label = "分批",
+        blocks = {
+            {
+                kind = "button",
+                label = button.label,
+                form = button.form,
+                preflight = button.preflight,
+                request = button.request,
+                batch = button.batch,
+            },
+        },
+    }
+    local page = json.encode(manifest)
+    execute(app.id, "save_source", { path = batch_entry, expected = original, source = page })
+    local function reject(edit, fragment)
+        local copy = json.decode(page)
+        edit(copy.pages[#copy.pages].blocks[1])
+        local result, code, message = apps.handle({
+            op = "save_source",
+            path = batch_entry,
+            expected = page,
+            source = json.encode(copy),
+        }, app.id)
+        assert(not result and code == 422, tostring(code) .. " " .. tostring(message))
+        assert(tostring(message):find(fragment, 1, true), tostring(message))
+        assert(execute(app.id, "read_resource", { path = batch_entry }).text == page)
+    end
+    reject(function(target)
+        target.batch = "x"
+    end, "批处理格式无效")
+    reject(function(target)
+        target.batch.extra = true
+    end, "批处理包含未知字段")
+    reject(function(target)
+        target.batch.fields = {}
+    end, "批处理字段无效")
+    reject(function(target)
+        target.batch.fields = { "missing" }
+    end, "批处理字段无效")
+    reject(function(target)
+        target.batch.fields = { "file", "file" }
+    end, "批处理字段无效")
+    reject(function(target)
+        target.batch.fields = { 1 }
+    end, "批处理字段无效")
+    reject(function(target)
+        target.batch.max_items = 0
+    end, "批处理大小无效")
+    reject(function(target)
+        target.batch.max_items = nil
+    end, "批处理大小无效")
+    reject(function(target)
+        target.batch.max_bytes = 1.5
+    end, "批处理大小无效")
+    reject(function(target)
+        target.batch.max_total = 0
+    end, "批处理总量无效")
+    reject(function(target)
+        target.batch.sum = {}
+    end, "批处理字段无效")
+    reject(function(target)
+        target.batch.sum = { "count", 1 }
+    end, "批处理字段无效")
+    reject(function(target)
+        target.batch.join = { "" }
+    end, "批处理字段无效")
+    reject(function(target)
+        target.preflight = nil
+    end, "批处理需要表单和预检请求")
+    reject(function(target)
+        target.form = nil
+        target.preflight = nil
+    end, "批处理需要表单和预检请求")
+    reject(function(target)
+        target.chunk = 20
+    end, "批处理不能与分批提交同时使用")
+    execute(app.id, "delete", { id = app.id, revision = app.revision })
+end
+-- 保存的临时文件使用隐藏前缀且与目标同目录；崩溃遗留的临时文件不进入资源树。
+do
+    local app = execute(nil, "create", { name = "Temp files" })
+    local base = root(app) .. "resources/"
+    execute(app.id, "create_source", { parent = base, name = "notes.txt", folder = false })
+    local path = base .. "notes.txt"
+    local rename = rawget(os, "rename")
+    local captured
+    rawset(os, "rename", function(from, to)
+        captured = { from = from, to = to }
+        return rename(from, to)
+    end)
+    local ok, result =
+        pcall(execute, app.id, "save_source", { path = path, expected = "", source = "first" })
+    rawset(os, "rename", rename)
+    assert(ok, tostring(result))
+    assert(captured and captured.to == path:sub(2), "rename 应直接替换目标文件")
+    local from_dir, from_name = captured.from:match("^(.*)/([^/]+)$")
+    local to_dir = captured.to:match("^(.*)/([^/]+)$")
+    assert(from_dir == to_dir and from_name:sub(1, 1) == ".", "临时文件应隐藏且同目录")
+    assert(execute(app.id, "read_resource", { path = path }).text == "first")
+    local name = ".notes.txt.00000000-0000-0000-0000-000000000000.tmp"
+    local temp_handle = assert(io.open(base:sub(2) .. name, "wb"))
+    assert(temp_handle:write("partial") and temp_handle:close())
+    local temp_path = base .. name
+    local _, entries, stamps = require("core.tree").scan("resources/" .. app.id)
+    assert(not stamps[temp_path], "遗留临时文件不应进入索引")
+    for _, listed in ipairs(entries) do
+        assert(listed ~= temp_path, listed)
+    end
+    local _, missing = apps.handle({ op = "read_resource", path = temp_path }, app.id)
+    assert(missing == 404, tostring(missing))
+    execute(app.id, "delete", { id = app.id, revision = app.revision })
+end
+-- 列/字段的 JSON 指针：与桌面端一致，除根指针 "/" 外不接受尾斜杠。
+do
+    local json = require("json")
+    local app = execute(nil, "create", { name = "Pointer page" })
+    local pointer_entry = root(app) .. "ui/App.json"
+    local original = execute(app.id, "read_resource", { path = pointer_entry }).text
+    local manifest = json.decode(original)
+    manifest.pages[#manifest.pages + 1] = {
+        id = "pointer-page",
+        group = "测试",
+        label = "指针",
+        blocks = {
+            {
+                kind = "table",
+                id = "rows",
+                data = { op = "list" },
+                columns = { { label = "名称", path = "/name" } },
+            },
+        },
+    }
+    local valid = json.encode(manifest)
+    execute(app.id, "save_source", { path = pointer_entry, expected = original, source = valid })
+    local function variant(path_value)
+        local copy = json.decode(valid)
+        copy.pages[#copy.pages].blocks[1].columns[1].path = path_value
+        return json.encode(copy)
+    end
+    for _, bad in ipairs({ "/name/", "//name", "/a//b" }) do
+        local result, code, message = apps.handle({
+            op = "save_source",
+            path = pointer_entry,
+            expected = valid,
+            source = variant(bad),
+        }, app.id)
+        assert(not result and code == 422, bad .. " " .. tostring(code) .. " " .. tostring(message))
+        assert(tostring(message):find("路径无效", 1, true), tostring(message))
+        assert(execute(app.id, "read_resource", { path = pointer_entry }).text == valid)
+    end
+    -- 根指针 "/" 合法；空路径列（行本身）也合法。
+    local root_source = variant("/")
+    execute(app.id, "save_source", { path = pointer_entry, expected = valid, source = root_source })
+    assert(execute(app.id, "read_resource", { path = pointer_entry }).text == root_source)
+    local empty_source = variant("")
+    execute(
+        app.id,
+        "save_source",
+        { path = pointer_entry, expected = root_source, source = empty_source }
+    )
+    execute(app.id, "delete", { id = app.id, revision = app.revision })
+end
+-- 外部不可见项不妨碍目录删除/移动；页面引用暂时缺失时仍可新建普通文件与新页面。
+do
+    local fio = require("fio")
+    local app = execute(nil, "create", { name = "Hidden entries" })
+    local base = root(app)
+    local folder =
+        execute(app.id, "create_source", { parent = base, name = "custom", folder = true })
+    local hidden = assert(io.open(base:sub(2) .. "custom/.DS_Store", "wb"))
+    assert(hidden:write("x") and hidden:close())
+    execute(app.id, "delete_source", { path = folder.path })
+    assert(not fio.lstat(base:sub(2) .. "custom"), "删除目录应连同不可见项一并清理")
+    local other =
+        execute(app.id, "create_source", { parent = base, name = "custom2", folder = true })
+    local hidden2 = assert(io.open(base:sub(2) .. "custom2/.hidden", "wb"))
+    assert(hidden2:write("x") and hidden2:close())
+    execute(app.id, "move_source", { path = other.path, parent = base, name = "custom3" })
+    assert(
+        fio.lstat(base:sub(2) .. "custom3/.hidden"),
+        "移动目录应连同不可见项一并移动"
+    )
+    -- 删掉被引用的页面文件，制造“找不到桌面页面”的坏项目状态。
+    local overview = base:sub(2) .. "ui/Overview.json"
+    assert(os.remove(overview))
+    require("core.workspace").load(app.id)
+    execute(
+        app.id,
+        "create_source",
+        { parent = base .. "ui/", name = "Draft.json", folder = false }
+    )
+    execute(app.id, "create_source", { parent = base .. "ui/", name = "Notes.txt", folder = false })
+    print("Hidden directory entries and creation during broken page references OK")
+    execute(app.id, "delete", { id = app.id, revision = app.revision })
+end
 print("Invalid modules rejected, project reload, scoped resources and single main.lua verified")

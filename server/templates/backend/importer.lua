@@ -34,10 +34,30 @@ local escapes = {
     t = "\t",
 }
 
+local JSON_NULL = {}
+
+local function valid_number(token)
+    local body = token
+    if body:sub(1, 1) == "-" then
+        body = body:sub(2)
+    end
+    local mantissa, exponent = body:match("^([^eE]+)(.*)$")
+    if not mantissa then
+        return false
+    end
+    if exponent ~= "" and not exponent:match("^[eE][+-]?%d+$") then
+        return false
+    end
+    return mantissa:match("^0$") ~= nil
+        or mantissa:match("^[1-9]%d*$") ~= nil
+        or mantissa:match("^0%.%d+$") ~= nil
+        or mantissa:match("^[1-9]%d*%.%d+$") ~= nil
+end
+
 local function decode_json(text)
-    local pos = 1
+    local pos, failed = 1, false
     local function fail()
-        error("JSON 格式错误", 0)
+        failed = true
     end
     local function skip()
         pos = text:find("[^ \t\r\n]", pos) or #text + 1
@@ -50,6 +70,7 @@ local function decode_json(text)
             local char = text:sub(pos, pos)
             if char == "" then
                 fail()
+                return nil
             elseif char == '"' then
                 pos = pos + 1
                 return table.concat(out)
@@ -62,6 +83,7 @@ local function decode_json(text)
                     local hex = text:sub(pos + 2, pos + 5)
                     if not hex:match("^%x%x%x%x$") then
                         fail()
+                        return nil
                     end
                     local value = tonumber(hex, 16)
                     pos = pos + 6
@@ -69,17 +91,23 @@ local function decode_json(text)
                         local low = text:sub(pos, pos + 5):match("^\\u(%x%x%x%x)$")
                         if not low then
                             fail()
+                            return nil
                         end
                         local second = tonumber(low, 16)
                         if second < 0xDC00 or second > 0xDFFF then
                             fail()
+                            return nil
                         end
                         value = 0x10000 + (value - 0xD800) * 0x400 + second - 0xDC00
                         pos = pos + 6
+                    elseif value >= 0xDC00 and value <= 0xDFFF then
+                        fail()
+                        return nil
                     end
                     out[#out + 1] = utf8_char(value)
                 else
                     fail()
+                    return nil
                 end
             else
                 out[#out + 1] = char
@@ -88,6 +116,9 @@ local function decode_json(text)
         end
     end
     function parse()
+        if failed then
+            return nil
+        end
         skip()
         local char = text:sub(pos, pos)
         if char == "{" then
@@ -102,14 +133,23 @@ local function decode_json(text)
                 skip()
                 if text:sub(pos, pos) ~= '"' then
                     fail()
+                    return nil
                 end
                 local key = parse_string()
+                if failed then
+                    return nil
+                end
                 skip()
                 if text:sub(pos, pos) ~= ":" then
                     fail()
+                    return nil
                 end
                 pos = pos + 1
-                object[key] = parse()
+                local value = parse()
+                if failed then
+                    return nil
+                end
+                object[key] = value
                 skip()
                 local separator = text:sub(pos, pos)
                 if separator == "}" then
@@ -117,6 +157,7 @@ local function decode_json(text)
                     return object
                 elseif separator ~= "," then
                     fail()
+                    return nil
                 end
                 pos = pos + 1
             end
@@ -129,7 +170,11 @@ local function decode_json(text)
                 return array
             end
             while true do
-                array[#array + 1] = parse()
+                local value = parse()
+                if failed then
+                    return nil
+                end
+                array[#array + 1] = value == nil and JSON_NULL or value
                 skip()
                 local separator = text:sub(pos, pos)
                 if separator == "]" then
@@ -137,6 +182,7 @@ local function decode_json(text)
                     return array
                 elseif separator ~= "," then
                     fail()
+                    return nil
                 end
                 pos = pos + 1
             end
@@ -155,20 +201,34 @@ local function decode_json(text)
         local start, finish = text:find("^-?%d+%.?%d*[eE]?[+-]?%d*", pos)
         if not start then
             fail()
+            return nil
         end
-        local number = tonumber(text:sub(start, finish))
+        local token = text:sub(start, finish)
+        local number = valid_number(token) and tonumber(token)
         if not number or number ~= number then
             fail()
+            return nil
         end
         pos = finish + 1
         return number
     end
     local result = parse()
+    if failed then
+        return nil
+    end
     skip()
     if pos <= #text then
-        fail()
+        return nil
     end
     return result
+end
+
+local function has_entries(value)
+    local count = 0
+    for _ in pairs(value) do
+        count = count + 1
+    end
+    return count > 0
 end
 
 local BATCH = 100
@@ -279,6 +339,13 @@ local function parse_csv(text, delimiter)
     return rows
 end
 
+local function restore_text(value)
+    if #value > 1 and value:sub(1, 1) == "'" and ("=+-@\t\r'"):find(value:sub(2, 2), 1, true) then
+        return value:sub(2)
+    end
+    return value
+end
+
 local function parse_text(ctx, text, csv_file)
     local first
     for line in text:gmatch("[^\r\n]+") do
@@ -292,12 +359,19 @@ local function parse_text(ctx, text, csv_file)
     end
     local tab = first:find("\t", 1, true) ~= nil
     if not csv_file and not tab and not first:find(",", 1, true) then
-        local items = {}
+        local lines = {}
         for line in text:gmatch("[^\r\n]+") do
             local value = trim(line)
             if value ~= "" then
-                items[#items + 1] = { key = value }
+                lines[#lines + 1] = value
             end
+        end
+        if #lines > 1 and column(lines[1]) == "key" then
+            table.remove(lines, 1)
+        end
+        local items = {}
+        for _, value in ipairs(lines) do
+            items[#items + 1] = { key = value }
         end
         return items
     end
@@ -305,8 +379,8 @@ local function parse_text(ctx, text, csv_file)
     if not rows then
         ctx.reject(400, issue)
     end
-    local headers, items, first_row = nil, {}, true
-    for index, cells in ipairs(rows) do
+    local headers, items, first_row, record = nil, {}, true, 0
+    for _, cells in ipairs(rows) do
         local empty = true
         for _, cell in ipairs(cells) do
             if cell:find("%S") then
@@ -349,6 +423,10 @@ local function parse_text(ctx, text, csv_file)
                 if not headers then
                     headers = { "key" }
                 end
+                record = record + 1
+                if #cells > #headers then
+                    ctx.reject(400, string.format("第 %d 条记录列数多于表头", record))
+                end
                 local item = {}
                 for position, name in ipairs(headers) do
                     local raw = cells[position]
@@ -356,24 +434,9 @@ local function parse_text(ctx, text, csv_file)
                         local value = trim(raw)
                         if value ~= "" and name ~= "id" then
                             if name == "key" then
-                                local key = value
-                                if #headers == 2 and headers[1] == "id" and headers[2] == "key" then
-                                    local stripped = key:match("^'(.*)$")
-                                    if
-                                        stripped
-                                        and (
-                                            stripped:find("^%+")
-                                            or stripped:find("^%-")
-                                            or stripped:find("^=")
-                                            or stripped:find("^@")
-                                        )
-                                    then
-                                        key = stripped
-                                    end
-                                end
-                                item.key = key
+                                item.key = restore_text(value)
                             elseif name == "note" then
-                                item.note = raw
+                                item.note = restore_text(raw)
                             elseif name == "permanent" or name == "fixed" then
                                 if value == "1" or value == "true" or value == "是" then
                                     item[name] = true
@@ -384,19 +447,19 @@ local function parse_text(ctx, text, csv_file)
                                         400,
                                         string.format(
                                             "第 %d 条记录的 %s 请填 true 或 false",
-                                            index,
+                                            record,
                                             name
                                         )
                                     )
                                 end
                             elseif name == "activated" or name == "expires" then
-                                local number = tonumber(value)
-                                if not number or number ~= number then
+                                local number = value:match("^%d+$") and tonumber(value)
+                                if not number then
                                     ctx.reject(
                                         400,
                                         string.format(
                                             "第 %d 条记录的 %s 请填 Unix 秒",
-                                            index,
+                                            record,
                                             name
                                         )
                                     )
@@ -408,7 +471,7 @@ local function parse_text(ctx, text, csv_file)
                                         400,
                                         string.format(
                                             "第 %d 条记录的 %s 请填非负整数",
-                                            index,
+                                            record,
                                             name
                                         )
                                     )
@@ -425,6 +488,33 @@ local function parse_text(ctx, text, csv_file)
     return items
 end
 
+local top_fields = {
+    items = true,
+    days = true,
+    hours = true,
+    max_devices = true,
+    max_sessions = true,
+    unbinds = true,
+    note = true,
+    include_expired = true,
+    infer = true,
+}
+
+local function key_lines(text)
+    local count, all = 0, true
+    for line in text:gmatch("[^\r\n]+") do
+        local value = trim(line)
+        if value ~= "" then
+            count = count + 1
+            if not value:match("^[%[%{].*[%]%}]$") then
+                all = false
+                break
+            end
+        end
+    end
+    return count > 1 and all
+end
+
 local function prepare(ctx)
     local input = ctx.input
     local text = input.file
@@ -434,6 +524,9 @@ local function prepare(ctx)
     if type(text) ~= "string" or not text:find("%S") then
         ctx.reject(400, "请选择文件或粘贴导入内容")
     end
+    if not utf8.len(text) then
+        ctx.reject(400, "导入内容需要为 UTF-8 文本")
+    end
     if #text > MAX_BYTES then
         ctx.reject(413, "单次导入内容不能超过 " .. MAX_KIB .. " KiB，请分批导入")
     end
@@ -441,30 +534,38 @@ local function prepare(ctx)
     local trimmed = trim(text)
     local items
     if trimmed:sub(1, 1) == "[" or trimmed:sub(1, 1) == "{" then
-        local ok, doc = pcall(decode_json, text)
-        if not ok or type(doc) ~= "table" then
-            ctx.reject(400, "导入 JSON 格式错误")
-        end
-        if doc[1] == nil and next(doc) ~= nil then
-            if doc.days ~= nil then
-                input.hours = nil
-            end
-            for _, name in ipairs(options) do
-                if doc[name] ~= nil then
-                    input[name] = doc[name]
+        local doc = decode_json(text)
+        if type(doc) == "table" then
+            if doc[1] == nil and has_entries(doc) then
+                for name in pairs(doc) do
+                    if not top_fields[name] then
+                        ctx.reject(400, "不支持的导入选项：" .. tostring(name))
+                    end
+                end
+                if doc.days ~= nil then
+                    input.hours = nil
+                end
+                for _, name in ipairs(options) do
+                    if doc[name] ~= nil then
+                        input[name] = doc[name]
+                    end
+                end
+                doc = doc.items
+                if type(doc) ~= "table" or (doc[1] == nil and has_entries(doc)) then
+                    ctx.reject(400, "请选择 JSON 数组，或带 items 数组的对象")
                 end
             end
-            doc = doc.items
-            if type(doc) ~= "table" or (next(doc) ~= nil and doc[1] == nil) then
-                ctx.reject(400, "请选择 JSON 数组，或带 items 数组的对象")
+            items = {}
+            for i, row in ipairs(doc) do
+                if type(row) == "string" then
+                    row = { key = row }
+                end
+                items[i] = row
             end
-        end
-        items = {}
-        for i, row in ipairs(doc) do
-            if type(row) == "string" then
-                row = { key = row }
-            end
-            items[i] = row
+        elseif key_lines(text) then
+            items = parse_text(ctx, text, false)
+        else
+            ctx.reject(400, "导入 JSON 格式错误")
         end
     else
         items = parse_text(ctx, text, false)
@@ -472,11 +573,18 @@ local function prepare(ctx)
     if #items == 0 then
         ctx.reject(400, "没有可导入的卡密")
     end
+    if input.include_expired ~= nil and type(input.include_expired) ~= "boolean" then
+        ctx.reject(400, "包含已过期卡密需为布尔值")
+    end
+    if input.infer ~= nil and type(input.infer) ~= "boolean" then
+        ctx.reject(400, "推算激活时间需为布尔值")
+    end
     local seen, unique = {}, {}
     for index, row in ipairs(items) do
         if type(row) ~= "table" or type(row.key) ~= "string" or row.key == "" then
             ctx.reject(400, string.format("第 %d 条记录缺少卡密", index))
         end
+        issuance.check_fields(ctx, row, index)
         if not seen[row.key] then
             seen[row.key] = true
             unique[#unique + 1] = row
@@ -488,25 +596,39 @@ local function prepare(ctx)
     return unique, #items - #unique
 end
 
+local function plan_tokens(ctx, plan, count)
+    local tokens = {}
+    for token in (plan .. "|"):gmatch("(.-)|") do
+        tokens[#tokens + 1] = token
+    end
+    if #tokens ~= count then
+        ctx.reject(409, "可导入的卡密已变化，请重新预估")
+    end
+    return tokens
+end
+
 local function run(ctx, preview)
     local items, duplicates = prepare(ctx)
-    local expected = preview and nil or ctx.input.plan
-    local plan, count, skipped = {}, 0, duplicates
+    local chunks = {}
     for offset = 1, #items, BATCH do
         local last = math.min(offset + BATCH - 1, #items)
         local chunk = {}
         for i = offset, last do
             chunk[#chunk + 1] = items[i]
         end
+        chunks[#chunks + 1] = chunk
+    end
+    local expected = not preview and plan_tokens(ctx, ctx.input.plan, #chunks) or nil
+    local plan, count, skipped = {}, 0, duplicates
+    for index, chunk in ipairs(chunks) do
         ctx.input.items = chunk
-        -- 预订计划按原批次长度切给每批，避免输入表复用上一个批次的计划。
-        ctx.input.plan = expected and expected:sub(offset, last)
-        local result = issuance.generate(ctx, #chunk, true, preview)
+        ctx.input.plan = expected and expected[index] or nil
+        local result = issuance.generate(ctx, #chunk, true, preview, true)
         count = count + result.count
         skipped = skipped + result.skipped
         plan[#plan + 1] = result.plan
     end
-    return { count = count, skipped = skipped, plan = table.concat(plan) }
+    return { count = count, skipped = skipped, plan = table.concat(plan, "|") }
 end
 
 function importer.preview(ctx)

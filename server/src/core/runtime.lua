@@ -12,11 +12,11 @@ local channel = require("core.channel")
 local limited, limited_with, compile, reject =
     sandbox.limited, sandbox.limited_with, sandbox.compile, sandbox.reject
 local templates, resources = {}, {}
--- 终端业务输入 16 KiB；管理 invoke 沿用 32 KiB 信封。管理侧批量动作（导入、概览、批量会话失效）
--- 在同类 16 MiB 堆限制下允许最多 600 万条指令，并放宽 Tarantool 默认 1 秒的 fiber slice 错误时限；
--- 两者都是有界预算，结果仍在单次响应 64 KiB 以内。
+-- 终端业务输入 16 KiB；管理 invoke 最多 256 KiB JSON 信封。管理侧批量动作（导入、概览、批量会话失效）
+-- 在同类 16 MiB 堆限制下允许最多 600 万条指令，并把 Tarantool 默认 1 秒的 fiber slice 错误时限
+-- 设为单次请求固定 4 秒（set_slice 重置而非 extend 累积）；两者都是有界预算，结果仍在 64 KiB 以内。
 local public_input_limit = 16 * 1024
-local manage_input_limit = 32 * 1024
+local manage_input_limit = 256 * 1024
 local manage_instructions = 6000000
 local manage_slice = 4
 
@@ -325,8 +325,21 @@ local function transaction(scope, fn, ...)
     return nil, 500, "软件处理失败"
 end
 
+local function is_object(input)
+    if type(input) ~= "table" then
+        return false
+    end
+    -- JSON 数组解码后只有整数键；对象键都是字符串（空数组与空对象都为空表，按空对象处理）。
+    for key in pairs(input) do
+        if type(key) ~= "string" then
+            return false
+        end
+    end
+    return true
+end
+
 function runtime.invoke(app, scope, action, input, client, session)
-    if type(action) ~= "string" or type(input) ~= "table" then
+    if type(action) ~= "string" or not is_object(input) then
         return nil, 400, "请提供操作名和 JSON 对象参数"
     end
     local limited_bytes = scope == "manage" and manage_input_limit or public_input_limit
@@ -334,7 +347,7 @@ function runtime.invoke(app, scope, action, input, client, session)
         return nil,
             400,
             "请提供操作名和 "
-                .. (scope == "manage" and "32 KiB" or "16 KiB")
+                .. (scope == "manage" and "256 KiB" or "16 KiB")
                 .. " 以内的 JSON 参数"
     end
     local issue = scope ~= "manage" and {}
@@ -369,8 +382,9 @@ function runtime.invoke(app, scope, action, input, client, session)
     }
     local result, status, reason
     if scope == "manage" then
-        -- 指令钩子只在 Lua 中逐条计数；存储与索引调用检查的是 fiber slice，批量管理动作需要先延长。
-        fiber.extend_slice(manage_slice)
+        -- 指令钩子只在 Lua 中逐条计数；存储与索引调用检查的是 fiber slice。每次请求显式设为固定上限，
+        -- 不沿用 extend_slice（同一 fiber 连续不让出时会累积，跨请求叠加会放大单次阻塞）。
+        fiber.set_slice({ warn = manage_slice, err = manage_slice })
         result, status, reason = transaction(
             scope,
             limited_with,

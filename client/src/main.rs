@@ -12,7 +12,14 @@ use gpui_kit::{
     *,
 };
 use serde::{Deserialize, Serialize};
-use std::{cell::RefCell, collections::HashMap, fs, path::PathBuf, rc::Rc};
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    fs,
+    path::PathBuf,
+    rc::Rc,
+    sync::mpsc::{self, Receiver, Sender},
+};
 use studio::Studio;
 
 #[derive(Clone, Default, Serialize, Deserialize)]
@@ -42,11 +49,92 @@ impl History {
         Ok(())
     }
 }
+
+enum SaveMessage {
+    Snapshot(History),
+    Flush(Sender<()>),
+}
+
+// 单个写线程串行落盘，合并连续快照为最新一份；Flush 在写完此前快照后应答。
+fn run_writer(rx: Receiver<SaveMessage>, mut write: impl FnMut(&History)) {
+    while let Ok(first) = rx.recv() {
+        let mut latest = None;
+        let mut flushed = Vec::new();
+        let mut next = Some(first);
+        while let Some(message) = next {
+            match message {
+                SaveMessage::Snapshot(history) => latest = Some(history),
+                SaveMessage::Flush(ack) => flushed.push(ack),
+            }
+            next = rx.try_recv().ok();
+        }
+        if let Some(history) = latest {
+            write(&history);
+        }
+        for ack in flushed {
+            let _delivered = ack.send(());
+        }
+    }
+}
+
+#[derive(Default)]
+struct Saver {
+    tx: Option<Sender<SaveMessage>>,
+}
+
+impl Saver {
+    fn send(&mut self, history: History) {
+        let tx = self.tx.get_or_insert_with(|| {
+            let (tx, rx) = mpsc::channel();
+            std::thread::Builder::new()
+                .name("traaauth-save".into())
+                .spawn(move || {
+                    run_writer(rx, |history| {
+                        if let Err(e) = data_dir()
+                            .map_err(|e| e.to_string())
+                            .and_then(|dir| history.store(dir))
+                        {
+                            eprintln!("偏好保存失败，{e}");
+                        }
+                    });
+                })
+                .expect("启动偏好保存线程");
+            tx
+        });
+        if tx.send(SaveMessage::Snapshot(history)).is_err() {
+            self.tx = None;
+        }
+    }
+
+    fn flush(&mut self, history: History) {
+        self.send(history);
+        let Some(tx) = &self.tx else {
+            return;
+        };
+        let (ack, done) = mpsc::channel();
+        let sent = tx.send(SaveMessage::Flush(ack)).is_ok();
+        if !sent || done.recv().is_err() {
+            self.tx = None;
+        }
+    }
+}
+
 // 每个服务器地址一个窗口；软件和服务器资源都在该窗口内就地切换。
 #[derive(Default)]
 struct Desktop {
     history: History,
     windows: HashMap<String, (AnyWindowHandle, WeakEntity<Studio>)>,
+    saver: Saver,
+}
+
+impl Desktop {
+    fn save_now(&mut self) {
+        if self.saver.tx.is_none() {
+            return;
+        }
+        let history = self.history.clone();
+        self.saver.flush(history);
+    }
 }
 type Shared = Rc<RefCell<Desktop>>;
 
@@ -79,21 +167,12 @@ fn data_dir() -> std::io::Result<PathBuf> {
         .ok_or_else(|| std::io::Error::other("无法确定当前用户的偏好目录"))
 }
 
-fn persist(desk: &Shared, cx: &mut App) {
+fn persist(desk: &Shared, _cx: &mut App) {
     if cfg!(test) {
         return;
     }
     let data = desk.borrow().history.clone();
-    cx.background_executor()
-        .spawn(async move {
-            if let Err(e) = data_dir()
-                .map_err(|e| e.to_string())
-                .and_then(|dir| data.store(dir))
-            {
-                eprintln!("偏好保存失败，{e}");
-            }
-        })
-        .detach();
+    desk.borrow_mut().saver.send(data);
 }
 fn settings(cx: &App) -> WindowOptions {
     let window_bounds = cx.primary_display().map(|screen| {
@@ -189,6 +268,7 @@ fn track_windows(desk: &Shared, cx: &mut App) {
             .windows
             .retain(|_, (h, _)| h.window_id() != id);
         if cx.windows().is_empty() {
+            session.borrow_mut().save_now();
             cx.quit()
         }
     })
@@ -209,6 +289,13 @@ const LICENSES: &str = concat!(
     include_str!(concat!(env!("OUT_DIR"), "/dependencies.txt"))
 );
 
+fn server_argument(mut args: impl Iterator<Item = String>) -> Option<String> {
+    match args.next().as_deref() {
+        Some("--server") => args.next().filter(|address| !address.trim().is_empty()),
+        _ => None,
+    }
+}
+
 fn main() {
     if std::env::args_os()
         .nth(1)
@@ -221,11 +308,7 @@ fn main() {
         .with_assets(gpui_kit::assets::Assets)
         .run(|cx| {
             let desk = boot(cx);
-            let mut args = std::env::args().skip(1);
-            let address = match args.next().as_deref() {
-                Some("--server") => Some(args.next().unwrap_or_default()),
-                _ => None,
-            };
+            let address = server_argument(std::env::args().skip(1));
             start(desk, address, cx);
         });
 }

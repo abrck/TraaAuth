@@ -95,8 +95,11 @@ impl Remote {
 
     fn endpoint(url: &str) -> Result<Uri, String> {
         let url = url.trim().trim_end_matches('/');
-        if url.contains('#') || url.is_empty() {
+        if url.is_empty() {
             return Err("请填写管理地址".into());
+        }
+        if url.contains('#') {
+            return Err("请填写服务器地址和端口，不要携带凭据或其他路径".into());
         }
         let url = if url.contains("://") {
             url.to_owned()
@@ -107,7 +110,13 @@ impl Remote {
                 || host.parse::<IpAddr>().is_ok_and(|v| v.is_loopback());
             format!("{}://{url}", if local { "http" } else { "https" })
         };
-        let endpoint: Uri = url.parse().map_err(|_| "服务器地址无效")?;
+        let endpoint: Uri = url.parse().map_err(|_| {
+            if url.is_ascii() {
+                "服务器地址无效"
+            } else {
+                "服务器地址请填写英文域名或 punycode（xn-- 开头）地址"
+            }
+        })?;
         let authority = endpoint.authority().ok_or("缺少主机名")?;
         let host = authority.host().trim_matches(['[', ']']);
         if authority
@@ -271,7 +280,7 @@ impl Remote {
             req = req.header("x-traaauth-software", id);
         }
         let bytes = serde_json::to_vec(&args).map_err(|e| e.to_string())?;
-        if bytes.len() > 512 * 1024 {
+        if bytes.len() > MAX_REQUEST_BYTES {
             return Err("管理请求超过 512 KiB，请缩减文件或分批提交".into());
         }
         let req = req
@@ -286,15 +295,12 @@ impl Remote {
         action: &str,
         auth: Option<(&Self, &HeaderValue)>,
     ) -> Result<Value, String> {
-        let action = match action {
-            "list" => "读取软件列表",
-            "runtime_config" => "加载工作台",
-            _ => action,
-        };
+        let action = action_label(action);
+        let mutating = auth.is_some();
         runtime()?.block_on(async {
             timeout(Duration::from_secs(20), Self::transmit(endpoint, req, auth))
                 .await
-                .map_err(|_| format!("{action} 请求超时，请刷新确认操作结果"))?
+                .map_err(|_| timeout_message(action, mutating))?
                 .map_err(|e| format!("{action}失败，{e}"))
         })
     }
@@ -369,6 +375,59 @@ impl Remote {
     }
 }
 
+pub(crate) const MAX_REQUEST_BYTES: usize = 512 * 1024;
+
+// 与 request 同一口径：插入 op 后按实际序列化字节数判断请求是否超限。
+pub(crate) fn request_fits(action: &str, args: &Value) -> bool {
+    let mut body = args.clone();
+    let Some(object) = body.as_object_mut() else {
+        return false;
+    };
+    object.insert("op".into(), Value::from(action));
+    serde_json::to_vec(&body).is_ok_and(|bytes| bytes.len() <= MAX_REQUEST_BYTES)
+}
+
+// 用户界面不展示内部操作名；未列出的业务操作使用通用标签。
+fn action_label(action: &str) -> &str {
+    match action {
+        "连接" => "连接",
+        "list" => "读取软件列表",
+        "runtime_config" => "加载工作台",
+        "read_resource" => "读取资源",
+        "create_source" => "创建资源",
+        "save_source" => "保存资源",
+        "move_source" => "移动资源",
+        "delete_source" => "删除资源",
+        "import_resource" => "导入文件",
+        "create" => "创建软件",
+        "delete" => "删除软件",
+        "edit" => "修改软件",
+        "enable" => "修改软件状态",
+        "invoke" => "执行操作",
+        "run" => "运行业务模块",
+        "actions" => "读取管理动作",
+        "signing_key" => "读取签名公钥",
+        "diagnostics_list" => "读取运行诊断",
+        "database_schema" => "读取数据库结构",
+        "server_logs" => "读取运行日志",
+        "data_list" | "data_read" => "读取业务数据",
+        "data_create" => "新建业务数据",
+        "data_save" => "保存业务数据",
+        "data_delete" => "删除业务数据",
+        _ => "操作",
+    }
+}
+
+// 只有写操作超时后需要人工确认结果；登录描述是只读请求，可直接重试。
+fn timeout_message(action: &str, mutating: bool) -> String {
+    let hint = if mutating {
+        "请刷新确认操作结果"
+    } else {
+        "请检查网络和管理地址后重试"
+    };
+    format!("{action}请求超时，{hint}")
+}
+
 // 返回结果和连接是否可复用；未读完响应体或连接被要求关闭时不能放回连接池。
 async fn exchange(
     sender: &mut http1::SendRequest<Full<Bytes>>,
@@ -383,26 +442,35 @@ async fn exchange(
         Err(e) => return (Err(e.to_string()), false),
     };
     let status = response.status();
-    let reusable = response.version() == http::Version::HTTP_11
-        && !response
-            .headers()
-            .get(header::CONNECTION)
-            .and_then(|value| value.to_str().ok())
-            .is_some_and(|value| {
-                value
+    // 多个 Connection 头合并判断；无法解析的头按关闭处理。
+    let connection_open = response
+        .headers()
+        .get_all(header::CONNECTION)
+        .iter()
+        .all(|value| {
+            value.to_str().is_ok_and(|value| {
+                !value
                     .split(',')
                     .any(|token| token.trim().eq_ignore_ascii_case("close"))
-            });
+            })
+        });
+    let reusable = response.version() == http::Version::HTTP_11 && connection_open;
     if status == http::StatusCode::UNAUTHORIZED
         && let Some((remote, sent)) = auth
     {
-        // 不能让旧请求的 401 清除刚刚重新验证的令牌。
-        if let Ok(mut current) = remote.auth.lock()
-            && current.as_ref() == Some(sent)
-        {
-            current.take();
-        }
-        return (Err("管理令牌被拒绝（HTTP 401）".into()), false);
+        // 旧请求的 401 只清除发它时的凭据，也不得再触发重新验证，避免把刚验证成功的窗口踢回登录页。
+        let rejected = remote
+            .auth
+            .lock()
+            .is_ok_and(|mut current| retire_rejected(&mut current, sent));
+        return (
+            Err(if rejected {
+                "管理令牌被拒绝（HTTP 401）".into()
+            } else {
+                "请求已过期，请重试".into()
+            }),
+            false,
+        );
     }
     if auth.is_none() && !status.is_success() {
         return (
@@ -435,6 +503,15 @@ async fn exchange(
         );
     }
     (decode(doc), reusable)
+}
+
+// 只有当前凭据正是被拒绝的那个才作废；返回是否命中。
+fn retire_rejected(current: &mut Option<HeaderValue>, sent: &HeaderValue) -> bool {
+    if current.as_ref() != Some(sent) {
+        return false;
+    }
+    current.take();
+    true
 }
 
 pub(crate) fn check_summary(app: &Value, id: &Value) -> Result<(), String> {
@@ -688,6 +765,83 @@ mod tests {
         );
     }
 
+    #[test]
+    fn failure_messages_are_specific_and_hide_internal_operations() {
+        assert_eq!(
+            Remote::origin("").expect_err("空地址应被拒绝"),
+            "请填写管理地址"
+        );
+        assert_eq!(
+            Remote::origin("   ").expect_err("空白地址应被拒绝"),
+            "请填写管理地址"
+        );
+        let error = Remote::origin("example.org#token").expect_err("片段应被拒绝");
+        assert!(error.contains("不要携带凭据或其他路径"), "{error}");
+        let error = Remote::origin("例子.测试").expect_err("非 ASCII 域名应被拒绝");
+        assert!(
+            error.contains("英文域名") && error.contains("punycode"),
+            "{error}"
+        );
+        let large = "x".repeat(260 * 1024);
+        assert!(!request_fits(
+            "save_source",
+            &json!({"path": "/resources/a/x.txt", "expected": large, "source": large})
+        ));
+        let small = "x".repeat(1024);
+        assert!(request_fits(
+            "save_source",
+            &json!({"path": "/resources/a/x.txt", "expected": small, "source": small})
+        ));
+        let crlf = "a\r\n".repeat(60 * 1024);
+        assert!(!request_fits(
+            "save_source",
+            &json!({"path": "/resources/a/x.txt", "expected": crlf, "source": crlf})
+        ));
+        for op in [
+            "list",
+            "runtime_config",
+            "read_resource",
+            "create_source",
+            "save_source",
+            "move_source",
+            "delete_source",
+            "import_resource",
+            "create",
+            "delete",
+            "edit",
+            "enable",
+            "invoke",
+            "run",
+            "actions",
+            "signing_key",
+            "diagnostics_list",
+            "database_schema",
+            "server_logs",
+            "data_list",
+            "data_read",
+            "data_create",
+            "data_save",
+            "data_delete",
+        ] {
+            let label = action_label(op);
+            assert_ne!(label, "操作", "{op}");
+            assert!(
+                !label.chars().any(|c| c.is_ascii_alphanumeric() || c == '_'),
+                "{op} -> {label}"
+            );
+        }
+        assert_eq!(action_label("custom_business_op"), "操作");
+        assert_eq!(action_label("连接"), "连接");
+        assert_eq!(
+            timeout_message("读取软件列表", true),
+            "读取软件列表请求超时，请刷新确认操作结果"
+        );
+        assert_eq!(
+            timeout_message("连接", false),
+            "连接请求超时，请检查网络和管理地址后重试"
+        );
+    }
+
     fn reply(body: &str, keep_alive: bool) -> String {
         format!(
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: {}\r\nContent-Length: {}\r\n\r\n{body}",
@@ -789,6 +943,26 @@ mod tests {
     }
 
     #[test]
+    fn closes_connection_when_any_connection_header_says_close() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let accepted = Arc::new(AtomicUsize::new(0));
+        let body = r#"{"protocol":"traaauth/2","data":{"apps":[]}}"#;
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: keep-alive\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let port = serve(response, true, accepted.clone());
+        let remote = Remote::new(&format!("127.0.0.1:{port}"), "test-token").expect("构建管理连接");
+        for _ in 0..2 {
+            assert_eq!(
+                remote.list_apps(None).expect("读取软件列表"),
+                Vec::<Value>::new()
+            );
+        }
+        assert_eq!(accepted.load(Ordering::SeqCst), 2);
+    }
+
+    #[test]
     fn rejected_token_is_revoked_after_401() {
         let body = r#"{"error":"管理令牌无效"}"#;
         let response = format!(
@@ -806,5 +980,20 @@ mod tests {
         assert!(!remote.signed_in());
         let error = remote.list_apps(None).expect_err("凭据已清除");
         assert!(error.contains("重新验证"), "{error}");
+    }
+
+    #[test]
+    fn stale_401_keeps_the_new_credential() {
+        let old = HeaderValue::from_static("Bearer old");
+        let new = HeaderValue::from_static("Bearer new");
+        let mut current = Some(new.clone());
+        assert!(!retire_rejected(&mut current, &old));
+        assert_eq!(current, Some(new));
+        let mut current = None;
+        assert!(!retire_rejected(&mut current, &old));
+        assert!(current.is_none());
+        let mut current = Some(old.clone());
+        assert!(retire_rejected(&mut current, &old));
+        assert!(current.is_none());
     }
 }

@@ -28,9 +28,9 @@ TRAAUTH_PORT=19080 TRAAUTH_PUBLIC_PORT=19081 bash server/install.sh
 
 发布版将上面的 `server/install.sh` 换成 `install.sh`。按提示填写服务器公网 IPv4。仅在本机使用或已有管理代理时可加 `--local`，跳过公网配置。
 
-公网管理需要 Nginx、curl、[Certbot 5.4+](https://letsencrypt.org/2026/03/11/shorter-certs-certbot) 和自动续期定时器。允许外部访问 TCP 80 完成签发和续期，TCP 18080 建议只允许管理电脑的公网 IP。不要开放 8080、8081。安装器不修改防火墙。
+自动安装要求本机已安装并启动 Docker Engine 28 或更高版本；缺少 Git 且系统有 APT 时由安装器补装，Docker 渠道不满足会被直接拒绝并给出官方安装指引，安装器不会改动系统上的 Docker。公网管理需要 Nginx、curl、[Certbot 5.4+](https://letsencrypt.org/2026/03/11/shorter-certs-certbot) 和自动续期定时器；Certbot 5.4+ 需预先按官方方式安装，Nginx 和 curl 可由安装器按需通过 APT 补装。允许外部访问 TCP 80 完成签发和续期，TCP 18080 建议只允许管理电脑的公网 IP。不要开放 8080、8081。安装器不修改防火墙。
 
-如系统软件源的 Certbot 版本过低，请先升级。安装器在创建服务账户前检查版本和续期定时器。安装器验证本机 HTTPS 登录接口后显示管理地址。用 `sudo traaauth status` 查看配置，公网可达性需从管理电脑验证。要撤销公网管理，先关闭 18080 的外部访问，把 `/etc/nginx/conf.d/traaauth-manage.conf` 移到配置目录外，检查 `sudo nginx -t` 后重载 Nginx。单独处理该站点的证书，保留授权站点。
+安装器在创建服务账户前检查 Certbot 版本和续期定时器，版本过低或缺少定时器会直接中止且不安装软件包。安装器验证本机 HTTPS 登录接口后显示管理地址。用 `sudo traaauth status` 查看配置，公网可达性需从管理电脑验证。要撤销公网管理，先关闭 18080 的外部访问，把 `/etc/nginx/conf.d/traaauth-manage.conf` 移到配置目录外，检查 `sudo nginx -t` 后重载 Nginx。单独处理该站点的证书，保留授权站点。
 
 看到「服务已就绪」后保存管理令牌，按[接入指南](../docs/QUICK-START.md#连接并创建软件)创建软件并验证授权。
 
@@ -60,7 +60,7 @@ TRAAUTH_PORT=19080 TRAAUTH_PUBLIC_PORT=19081 bash server/install.sh
 | 停在哪一步 | 处理办法 |
 | --- | --- |
 | 下载或构建失败 | 检查 GitHub、Docker Hub、容器内的系统软件源和 Tarantool 软件源。已安装的软件包会保留 |
-| 提示账户或目录已存在 | 用 `getent passwd traaauth` 核对账户，检查 `/opt/traaauth` 和现有服务。保留已有数据，先确认安装阶段 |
+| 提示账户或目录已存在 | 部署完成前失败时安装器会删除本次创建的 `traaauth` 账户和用户组；仍提示账户已存在说明该账户不是本次安装创建的，用 `getent passwd traaauth` 核对用途。检查 `/opt/traaauth` 和现有服务，保留已有数据，先确认安装阶段 |
 | 本机服务已启动，公网管理失败 | 检查 TCP 80 和 18080、证书与代理。若站点配置已撤回，修复后执行 `sudo traaauth https --manage-ip 公网IPv4`，用 `sudo traaauth token` 查看令牌。已有其他代理时用 `--preview` 核对并手工合并，勿重装 |
 | systemd 连续启动失败 | 查 `sudo traaauth logs`。修复端口或权限问题后运行 `sudo systemctl reset-failed traaauth` 和 `sudo traaauth start` |
 
@@ -110,11 +110,11 @@ sudo certbot renew --cert-name traaauth-api.example.com --dry-run
 | 在前台查看错误 | 在上述启动命令末尾加 `--foreground` |
 | 停止默认容器 | `docker stop traaauth`，宿主机上的数据和项目保留 |
 
-主机重启后用原账户和配置再次启动。需要直接挂载源码时，在 `server/` 下用 `tt rocks install http 1.9.1` 安装依赖，再运行 `sh run-container.sh`。此方式还需 C 编译器和 Tarantool 开发头文件。
+主机重启后用原账户和配置再次启动。需要直接挂载源码时，在 `server/` 下运行 `sh run-container.sh`；缺少 `server/.rocks` 时会像镜像构建一样，先校验 SHA-256，再从固定标签的 `tarantool/http` 1.9.1 源码构建 http rock（需要访问 GitHub）。此方式需要 `tt`、`curl`、`tar`、`sha256sum`、C 编译器和 Tarantool 开发头文件。
 
 ### 启动参数
 
-启动前设置。更改后重新创建容器。自动安装的服务从 `/opt/traaauth/service.env` 读取环境变量。
+启动前设置。更改后重新创建容器。自动安装的服务从 `/opt/traaauth/service.env` 读取环境变量；`sudo traaauth` 的 `status`、`backup` 和 `https` 也会读取其中的 `TRAAUTH_CONTAINER`、`TRAAUTH_DATA` 与端口设置。
 
 | 变量 | 默认值 | 影响 |
 | --- | --- | --- |
@@ -144,13 +144,15 @@ sudo sha256sum /opt/traaauth-backup.tar.gz
 
 运行中的服务会请求确认并短暂停服。即使归档失败，命令也会尝试恢复原服务。分别检查归档结果和服务状态。原先已停服的实例会保持停止。
 
+在 `service.env` 设置 `TRAAUTH_DATA` 时，`traaauth backup` 会拒绝并提示另行备份外部数据目录，避免生成缺少数据库和签名身份的归档。
+
 | 归档包含 | 需要另存 |
 | --- | --- |
-| `server/`（含镜像、数据库、签名身份、主工作台、模板及软件项目）、`sdk/`、`client/` 构建输入、`.dockerignore`、`LICENSE`、`rust-toolchain.toml` | `service.env`、系统服务、TLS 配置与证书、外部数据目录和桌面端用户偏好 |
+| `server/`（含镜像、数据库、签名身份、主工作台、模板及软件项目）、`sdk/`、`client/` 构建输入、`.dockerignore`、`LICENSE`、`rust-toolchain.toml`、`scripts/package_desktop.py`、`scripts/TraaAuth.sh`、`docs/NATIVE.md` | `service.env`、系统服务、TLS 配置与证书、外部数据目录和桌面端用户偏好 |
 
 ### 在空目录演练同版恢复
 
-恢复只接受可信归档。指定一个**尚不存在**的目录。下列命令只解包，不启动副本，也不切换原服务。
+恢复只接受可信归档。指定一个**尚不存在**的目录。下列命令只解包，不启动副本，也不切换原服务。解包失败时脚本会删除本次创建的新目录，不保留半成品。
 
 ```sh
 sudo traaauth restore /opt/traaauth-backup.tar.gz /opt/traaauth-check
@@ -183,8 +185,8 @@ sudo traaauth status
 
 | 检查对象 | 切换条件 |
 | --- | --- |
-| 数据库 | 空库，或同版 `applications` 依次包含 `id, name, enabled, revision, settings`，字段类型为 `string, string, boolean, unsigned, map`。格式不匹配时拒绝启动，不进行转换 |
-| 软件项目 | 检查 `ui/App.json`、全部页面引用、`backend/main.lua` 操作表、`config/policy.lua`、`config/settings.lua` 与[概览字段](API.md#软件与卡密)。各模块使用项目根目录下的完整名称 |
+| 数据库 | 空库，或同版 `applications`（`id, name, enabled, revision, settings`，类型 `string, string, boolean, unsigned, map`）、`application_data`、`application_live`、`service_identity` 的字段格式与索引。格式或索引不匹配时拒绝启动，不进行转换 |
+| 软件项目 | 启动时检查每个已登记软件的 `ui/App.json`、`backend/main.lua`、`config/policy.lua`、`config/settings.lua` 是否存在，缺失时拒绝启动。切换前检查 `ui/App.json`、全部页面引用、`backend/main.lua` 操作表、`config/policy.lua`、`config/settings.lua` 与[概览字段](API.md#软件与卡密)。各模块使用项目根目录下的完整名称 |
 | 授权链路 | 服务端、代理、Lua 和 C11 终端同步使用 TraaAuth/3。验证登录、续验、下发、回执、退出和重新登录 |
 | 桌面端 | 管理接口使用 `traaauth/2`。按[升级与修复](../docs/NATIVE.md#升级与修复)在独立目录验证配套客户端和服务端后切换 |
 
@@ -202,7 +204,7 @@ sudo traaauth status
 
 `server/workbench/` 持久挂载到 `/work/workbench`。普通管理连接可以编辑该服务器的主页面和命令。服务账户需要读写权限。备份时保留 `ui/App.json`、引用的页面、`commands/main.lua` 和工作台资源。
 
-维护权限允许修改下次以服务身份执行的代码。默认关闭。先停服备份，只在可信维护时段设置 `TRAAUTH_MAINTENANCE=1` 并重启。主窗口从「服务器工具」打开「服务器资源」。
+维护权限允许修改下次以服务身份执行的代码。默认关闭。先停服备份，只在可信维护时段设置 `TRAAUTH_MAINTENANCE=1` 并重启。主工作台在「管理服务器」页点「服务器资源」进入维护页面（页面标题为「服务器资源」）。
 
 | 路径 | 修改何时生效 |
 | --- | --- |
@@ -221,7 +223,7 @@ sudo traaauth status
 | --- | --- |
 | 自动安装的服务无法启动 | `sudo traaauth logs`，检查端口、目录权限和镜像 |
 | 手动启动失败 | `docker logs --tail 100 traaauth`。容器已移除时用 `--foreground` 重现 |
-| 要查监听、保存或进程错误 | 主窗口「服务器日志」，当前进程最近 512 条 |
+| 要查监听、保存或进程错误 | 主工作台「运行日志」页，当前进程最近 512 条 |
 | 终端提示「软件处理失败」 | 软件工作区「运行诊断」，按操作和时间定位。每款软件最多 50 组，重启清空 |
 | 要查表、字段和索引 | 主窗口「数据库结构」，只显示结构 |
 | 要查登录、退出或解绑 | 软件工作区「操作记录」。默认业务保留最近 500 条 |

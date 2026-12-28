@@ -74,9 +74,20 @@ impl TableState {
                 self.selected_rows.push((id, row));
             }
         } else {
-            self.selected.remove(&id);
-            self.selected_rows.retain(|(other, _)| other != &id);
+            self.unselect(&id);
         }
+    }
+
+    /// 取消勾选，同时丢弃保留的行值。
+    pub(super) fn unselect(&mut self, id: &str) {
+        self.selected.remove(id);
+        self.selected_rows.retain(|(other, _)| other != id);
+    }
+
+    /// 翻页请求失败时回到请求前的游标位置。
+    pub(super) fn rollback_page(&mut self, cursor: Option<Value>, previous: Vec<Option<Value>>) {
+        self.cursor = cursor;
+        self.previous = previous;
     }
 }
 
@@ -136,10 +147,14 @@ pub(super) struct Studio {
     pub(super) scope_busy: bool,
     pub(super) dialog: Option<forms::DialogState>,
     pub(super) sheet: Option<forms::SheetState>,
+    /// 每次打开或关闭对话框都递增，用于丢弃旧对话框实例的结果。
+    pub(super) dialog_seq: u64,
     pub(super) server_note_input: Entity<InputState>,
     pub(super) documents: explorer::Documents,
     pub(super) doc_tabs: Vec<String>,
     pub(super) doc_active: String,
+    /// 每次打开文档都递增，只有最新一次请求完成后才切换当前标签。
+    pub(super) doc_seq: u64,
     pub(super) explorer_inputs: explorer::ExplorerInputs,
 }
 
@@ -181,10 +196,12 @@ impl Studio {
             scope_busy: false,
             dialog: None,
             sheet: None,
+            dialog_seq: 0,
             server_note_input,
             documents: Default::default(),
             doc_tabs: vec![],
             doc_active: String::new(),
+            doc_seq: 0,
             explorer_inputs,
         };
         desk.borrow_mut()
@@ -392,16 +409,32 @@ impl Studio {
         cx.notify();
     }
 
-    pub(super) fn refresh_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.page.is_empty() || self.source.connection().is_none() {
-            return;
-        }
+    fn reset_tables(&mut self) {
         for table in self.tables.values_mut() {
             table.cursor = None;
             table.previous.clear();
             table.selected.clear();
             table.selected_rows.clear();
         }
+    }
+
+    /// 刷新当前页面数据并重置分页与勾选；保留页内表单已输入的内容。
+    pub(super) fn refresh_page_data(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page.is_empty() || self.source.connection().is_none() {
+            return;
+        }
+        self.reset_tables();
+        self.load_page_data(w, cx);
+        cx.notify();
+    }
+
+    /// 仅测试用：刷新页面并把页内表单重置为默认值。
+    #[cfg(test)]
+    pub(super) fn refresh_page(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page.is_empty() || self.source.connection().is_none() {
+            return;
+        }
+        self.reset_tables();
         self.refresh_inline_defaults(w, cx);
         self.load_page_data(w, cx);
         cx.notify();
@@ -418,6 +451,7 @@ impl Studio {
         self.prepare_blocks(&page, "", false, w, cx);
     }
 
+    #[cfg(test)]
     fn refresh_inline_defaults(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(blocks) = self
             .catalog
@@ -467,7 +501,7 @@ impl Studio {
                                     .placeholder(placeholder)
                                     .default_value(default)
                             });
-                            Self::watch_filter_input(cx, w, &entity, name.clone(), key.clone());
+                            Self::watch_filter_input(cx, w, &entity, name.clone());
                             self.inputs.insert(key, entity);
                         }
                     } else {
@@ -514,15 +548,13 @@ impl Studio {
             if !refresh {
                 let key = format!("filter:{name}");
                 let default = self.filter_default(&name, None, false);
-                if let std::collections::hash_map::Entry::Vacant(slot) =
-                    self.inputs.entry(key.clone())
-                {
+                if let std::collections::hash_map::Entry::Vacant(slot) = self.inputs.entry(key) {
                     let entity = cx.new(|cx| {
                         InputState::new(w, cx)
                             .placeholder(placeholder)
                             .default_value(default)
                     });
-                    Self::watch_filter_input(cx, w, &entity, name.clone(), key);
+                    Self::watch_filter_input(cx, w, &entity, name.clone());
                     slot.insert(entity);
                 }
             }
@@ -536,12 +568,9 @@ impl Studio {
                         .default_value(value)
                 });
                 let clean = at.to_owned();
-                cx.subscribe_in(&entity, w, move |s, _, event: &InputEvent, _, cx| {
+                cx.subscribe_in(&entity, w, move |s, input, event: &InputEvent, _, cx| {
                     if let InputEvent::Change = event {
-                        let value = s.inputs[&format!("search:{clean}")]
-                            .read(cx)
-                            .value()
-                            .to_string();
+                        let value = input.read(cx).value().to_string();
                         s.local_search.insert(clean.clone(), value);
                         cx.notify();
                     }
@@ -581,26 +610,26 @@ impl Studio {
         w: &mut Window,
         entity: &Entity<InputState>,
         name: String,
-        key: String,
     ) {
         cx.subscribe_in(
             entity,
             w,
-            move |s, _, event: &InputEvent, w, cx| match event {
+            move |s, input, event: &InputEvent, w, cx| match event {
                 InputEvent::Change => {
-                    let value = s
-                        .inputs
-                        .get(&key)
-                        .map(|input| input.read(cx).value().to_string())
-                        .unwrap_or_default();
+                    let value = input.read(cx).value().to_string();
                     let cleared =
                         value.is_empty() && s.filters.get(&name).is_some_and(|old| !old.is_empty());
-                    s.filters.insert(name.clone(), value);
+                    // 非空输入先留在输入框里，按 Enter 才提交筛选，避免每键切换数据槽造成闪烁。
                     if cleared {
-                        s.refresh_page(w, cx);
+                        s.filters.insert(name.clone(), value);
+                        s.refresh_page_data(w, cx);
                     }
                 }
-                InputEvent::PressEnter { .. } => s.refresh_page(w, cx),
+                InputEvent::PressEnter { .. } => {
+                    let value = input.read(cx).value().to_string();
+                    s.filters.insert(name.clone(), value);
+                    s.refresh_page_data(w, cx);
+                }
                 _ => {}
             },
         )
@@ -732,6 +761,7 @@ impl Studio {
             cx.notify();
             return;
         };
+        self.load_page_images(&blocks, w, cx);
         let requests = table::collect_requests(self, &blocks);
         let mut jobs: Vec<(String, Prepared, u64)> = Vec::new();
         let mut seen = std::collections::HashSet::new();
@@ -861,15 +891,7 @@ pub(super) fn call_prepared(
                     )
                 }
                 "edit" | "enable" | "delete" => {
-                    let mut params = match prepared.input.clone() {
-                        Some(value) if value.is_object() => value,
-                        None => json!({}),
-                        Some(_) => return Err("操作参数应为 JSON 对象".into()),
-                    };
-                    if let Some(object) = params.as_object_mut() {
-                        object.entry("id").or_insert_with(|| json!(id));
-                        object.entry("revision").or_insert(revision);
-                    }
+                    let params = software_params(prepared.input.as_ref(), id, &revision)?;
                     conn.api.call(&prepared.op, params)
                 }
                 "list" => conn.api.call("list", json!({"id": id})),
@@ -891,6 +913,20 @@ pub(super) fn call_prepared(
     }
 }
 
+/// 软件范围的 edit/enable/delete 只能作用于当前软件与当前修订号，不能由页面输入改写。
+fn software_params(input: Option<&Value>, id: &str, revision: &Value) -> Result<Value, String> {
+    let mut params = match input {
+        Some(value) if value.is_object() => value.clone(),
+        None => json!({}),
+        Some(_) => return Err("操作参数应为 JSON 对象".into()),
+    };
+    if let Some(object) = params.as_object_mut() {
+        object.insert("id".into(), json!(id));
+        object.insert("revision".into(), revision.clone());
+    }
+    Ok(params)
+}
+
 #[cfg(test)]
 impl Studio {
     pub fn ready(&self) -> bool {
@@ -909,7 +945,7 @@ impl Render for Studio {
 
 #[cfg(test)]
 mod tests {
-    use super::{DataSlot, Prepared, TableState};
+    use super::{DataSlot, Prepared, TableState, software_params};
     use serde_json::json;
 
     #[test]
@@ -981,5 +1017,31 @@ mod tests {
         assert_eq!(table.selected_rows, [("b".to_owned(), b.clone())]);
         table.mark("b".into(), b, false);
         assert!(table.selected.is_empty() && table.selected_rows.is_empty());
+    }
+
+    #[test]
+    fn cloud_operations_are_bound_to_the_current_software() {
+        let revision = json!(7);
+        let params = software_params(
+            Some(&json!({"id": "other", "revision": 1, "name": "x"})),
+            "current",
+            &revision,
+        )
+        .expect("参数");
+        assert_eq!(params, json!({"id": "current", "revision": 7, "name": "x"}));
+        assert_eq!(
+            software_params(None, "current", &revision).expect("参数"),
+            json!({"id": "current", "revision": 7})
+        );
+        assert!(software_params(Some(&json!([1])), "current", &revision).is_err());
+    }
+
+    #[test]
+    fn probe_helpers_are_linked() {
+        let _ = super::Studio::probe_trigger_command;
+        let _ = super::Studio::probe_dialog_busy;
+        let _ = super::Studio::probe_dialog_id;
+        let _ = super::Studio::probe_cancel_dialog;
+        let _ = super::Studio::probe_request_close;
     }
 }

@@ -21,8 +21,13 @@ impl Studio {
         self.message.clear();
         self.catalog = Arc::default();
         self.commands = Rc::default();
-        self.dialog = None;
-        self.sheet = None;
+        // 切换工作区时关闭窗口上的弹层，避免留下没有内容的空对话框/抽屉。
+        if self.dialog.take().is_some() {
+            w.close_dialog(cx);
+        }
+        if self.sheet.take().is_some() {
+            w.close_sheet(cx);
+        }
         self.documents = Default::default();
         self.doc_tabs.clear();
         self.doc_active.clear();
@@ -127,9 +132,17 @@ impl Studio {
                     }
                 }
                 Err(error) => {
-                    issue = Some(error);
-                    self.page.clear();
-                    self.catalog = Arc::default();
+                    if !keeps_previous_catalog(&self.catalog) {
+                        // 配置首次加载失败时保留资源入口，管理员可从资源树修复后重新加载。
+                        self.catalog = Arc::new(repair_catalog());
+                        let home = self.catalog.home.clone();
+                        self.navigate(home, None, w, cx);
+                        self.message = error;
+                        cx.notify();
+                    } else {
+                        // 重新加载失败时保留上一次可用的页面和标题，继续在原页面修复资源。
+                        issue = Some(error);
+                    }
                 }
             }
         }
@@ -402,7 +415,7 @@ impl Studio {
                     }
                     s.apps = apps;
                 }
-                s.refresh_page(w, cx);
+                s.refresh_page_data(w, cx);
             },
         );
     }
@@ -468,7 +481,7 @@ impl Studio {
                     // 先取最新软件摘要，再刷新当前页面。
                     self.reload_apps(w, cx);
                 } else {
-                    self.refresh_page(w, cx);
+                    self.refresh_page_data(w, cx);
                 }
             }
             "preferences" | "manual" => {
@@ -501,5 +514,50 @@ impl Studio {
             w,
             cx,
         );
+    }
+}
+
+/// 配置加载失败时是否保留上一版目录：已加载过页面才保留，首次加载使用资源修复页。
+fn keeps_previous_catalog(catalog: &Catalog) -> bool {
+    !catalog.pages.is_empty()
+}
+
+/// 页面配置无法加载时使用的最小资源页，用于从当前工作区资源树修复入口和引用。
+fn repair_catalog() -> Catalog {
+    Catalog {
+        version: String::new(),
+        home: "resources".into(),
+        groups: vec![("开发".into(), vec![0])],
+        pages: vec![catalog::Page {
+            id: "resources".into(),
+            label: "资源".into(),
+            group: "开发".into(),
+            icon: Some("folder-open".into()),
+            description: Some("页面配置加载失败，修复资源后重新加载".into()),
+            blocks: Arc::from([json!({"kind": "explorer"})]),
+            path: String::new(),
+        }],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{keeps_previous_catalog, repair_catalog};
+    use crate::catalog::Catalog;
+    use serde_json::json;
+
+    #[test]
+    fn failed_reload_keeps_a_loaded_catalog_and_first_load_gets_the_resource_page() {
+        assert!(!keeps_previous_catalog(&Catalog::default()));
+        let repair = repair_catalog();
+        assert!(keeps_previous_catalog(&repair));
+        assert_eq!(repair.home, "resources");
+        assert_eq!(repair.pages.len(), 1);
+        assert_eq!(repair.pages[0].id, "resources");
+        assert_eq!(
+            repair.pages[0].blocks.as_ref(),
+            &[json!({"kind": "explorer"})]
+        );
+        assert!(repair.groups.iter().any(|(_, pages)| pages == &vec![0]));
     }
 }

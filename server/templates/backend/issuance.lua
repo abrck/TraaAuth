@@ -1,4 +1,104 @@
 -- 卡密长度包含前缀。抽样时跳过不能整除的尾区间。
+local devices = require("backend.devices")
+local row_fields = {
+    key = true,
+    id = true,
+    note = true,
+    hours = true,
+    days = true,
+    max_devices = true,
+    max_sessions = true,
+    unbinds = true,
+    activated = true,
+    expires = true,
+    permanent = true,
+    fixed = true,
+}
+local row_order = {
+    "key",
+    "id",
+    "note",
+    "hours",
+    "days",
+    "max_devices",
+    "max_sessions",
+    "unbinds",
+    "activated",
+    "expires",
+    "permanent",
+    "fixed",
+}
+local default_fields = {
+    "days",
+    "hours",
+    "max_devices",
+    "max_sessions",
+    "unbinds",
+    "note",
+    "include_expired",
+    "infer",
+}
+
+local function canonical(value)
+    local kind = type(value)
+    if kind == "string" then
+        return "s" .. #value .. ":" .. value
+    elseif kind == "number" then
+        return "n" .. tostring(value)
+    elseif kind == "boolean" then
+        return value and "T" or "F"
+    elseif kind == "table" then
+        local keys = {}
+        for key in pairs(value) do
+            keys[#keys + 1] = key
+        end
+        table.sort(keys, function(a, b)
+            return tostring(a) < tostring(b)
+        end)
+        local parts = {}
+        for _, key in ipairs(keys) do
+            parts[#parts + 1] = canonical(key) .. "=" .. canonical(value[key]) .. ";"
+        end
+        return "{" .. table.concat(parts) .. "}"
+    end
+    return "?"
+end
+
+local function check_fields(ctx, row, index)
+    for name in pairs(row) do
+        if not row_fields[name] then
+            ctx.reject(
+                400,
+                string.format(
+                    "第 %d 条记录包含不支持的字段：%s",
+                    index,
+                    tostring(name)
+                )
+            )
+        end
+    end
+end
+
+local function content_digest(ctx, input)
+    local defaults = {}
+    for _, name in ipairs(default_fields) do
+        if input[name] ~= nil then
+            defaults[name] = input[name]
+        end
+    end
+    local rows = {}
+    for index, row in ipairs(input.items) do
+        local fields = {}
+        for _, name in ipairs(row_order) do
+            if row[name] ~= nil then
+                fields[name] = row[name]
+            end
+        end
+        rows[index] = fields
+    end
+    return ctx.sha256(canonical(defaults) .. canonical(rows))
+end
+
 local letters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
 local digits = "0123456789"
 local alphabets = {
@@ -33,7 +133,7 @@ end
 
 local function properties(ctx, card, input)
     if input.max_devices ~= nil then
-        card.max_devices = number(ctx, input.max_devices, 1, 9999, "设备上限")
+        card.max_devices = number(ctx, input.max_devices, 1, devices.max, "设备上限")
         if card.devices and #card.devices > card.max_devices then
             ctx.reject(409, "请先解绑超出上限的设备")
         end
@@ -47,6 +147,9 @@ local function properties(ctx, card, input)
     if input.note ~= nil then
         if type(input.note) ~= "string" or #input.note > 512 then
             ctx.reject(400, "备注不能超过 512 字节")
+        end
+        if not utf8.len(input.note) then
+            ctx.reject(400, "备注须为有效的 UTF-8 文本")
         end
         card.note = input.note
     end
@@ -107,10 +210,13 @@ local function checked_key(ctx, key)
     if type(key) ~= "string" or #key < 1 or #key > 128 or key:find("[%c%s,]") then
         ctx.reject(400, "卡密须为 1–128 字节，不能包含空白、逗号或控制字符")
     end
+    if not utf8.len(key) then
+        ctx.reject(400, "卡密须为有效的 UTF-8 文本")
+    end
     return key, ctx.sha256(key)
 end
 
-local function generate(ctx, count, imported, preview)
+local function generate(ctx, count, imported, preview, allow_existing)
     local input = ctx.input
     number(ctx, count, 1, 100, "单次提交数量")
     validate_duration(ctx, input)
@@ -133,6 +239,7 @@ local function generate(ctx, count, imported, preview)
     local bytes = not imported and not specified and conversion(alphabet)
     local seen, items, skipped = {}, {}, 0
     local plan = imported and {}
+    local reasons = imported and {}
     for i = 1, count do
         local card = {
             created = ctx.now,
@@ -148,6 +255,7 @@ local function generate(ctx, count, imported, preview)
             if type(row) ~= "table" then
                 ctx.reject(400, "请提供导入数据")
             end
+            check_fields(ctx, row, i)
             key, id = checked_key(ctx, row.key)
             import_fields(ctx, card, row)
         elseif specified then
@@ -168,13 +276,16 @@ local function generate(ctx, count, imported, preview)
                 ctx.reject(409, "生成冲突，请增加卡密长度")
             end
         end
-        if
-            seen[id]
-            or (imported and ctx.data.get("license:" .. id))
-            or (card.expires and card.expires <= ctx.now and not input.include_expired)
-        then
+        local existing = imported and ctx.data.get("license:" .. id) ~= nil
+        local expired = card.expires ~= nil
+            and card.expires <= ctx.now
+            and not input.include_expired
+        if seen[id] or existing or expired then
             skipped = skipped + 1
             plan[i] = "0"
+            if imported then
+                reasons[i] = existing and "existing" or (expired and "expired" or "duplicate")
+            end
         else
             if imported then
                 plan[i] = "1"
@@ -188,12 +299,47 @@ local function generate(ctx, count, imported, preview)
         end
     end
     if imported then
-        -- 每位对应原批次的一行。重复或过期情况已变时，拒绝整批并由事务撤销写入。
+        -- 每位对应原批次的一行；摘要绑定实际提交的行与影响生成的默认参数。
+        -- allow_existing 用于分批导入同一文件：只有导入时已存在的记录可由“可导入”转为跳过。
         local decisions = table.concat(plan)
-        if not preview and input.plan ~= nil and input.plan ~= decisions then
-            ctx.reject(409, "可导入的卡密已变化，请重新预估")
+        local digest = content_digest(ctx, input)
+        local actual = decisions .. ":" .. digest
+        if not preview and input.plan ~= nil then
+            local same = false
+            if type(input.plan) == "string" then
+                if allow_existing then
+                    local planned, planned_digest = input.plan:match("^([01]+):([0-9a-f]+)$")
+                    if
+                        planned
+                        and #planned_digest == 64
+                        and planned_digest == digest
+                        and #planned == #decisions
+                    then
+                        same = true
+                        for index = 1, #decisions do
+                            local want, got = planned:sub(index, index), decisions:sub(index, index)
+                            if
+                                want ~= got
+                                and not (
+                                    want == "1"
+                                    and got == "0"
+                                    and reasons[index] == "existing"
+                                )
+                            then
+                                same = false
+                                break
+                            end
+                        end
+                    end
+                else
+                    same = input.plan == actual
+                end
+            end
+            if not same then
+                ctx.reject(409, "可导入的卡密已变化，请重新预估")
+            end
         end
-        return { count = #items, skipped = skipped, plan = decisions }
+        return { count = #items, skipped = skipped, plan = actual }
     end
     return items
 end
@@ -207,6 +353,9 @@ local function edit(ctx, card)
     -- 未设置视为开启（与 devices 判断一致），未指定的上限就是 1，原样提交不改变卡上配置。
     if ctx.settings.verify_device ~= false and not limit and card.max_devices == 1 then
         card.max_devices = nil
+    end
+    if not sessions and card.max_sessions == 1 then
+        card.max_sessions = nil
     end
     local adjust = input.adjust or "keep"
     if adjust ~= "keep" then
@@ -264,4 +413,4 @@ local function edit(ctx, card)
     return changed, invalidate
 end
 
-return { generate = generate, edit = edit }
+return { generate = generate, edit = edit, check_fields = check_fields }

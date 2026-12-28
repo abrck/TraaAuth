@@ -1,6 +1,5 @@
 local rt = require("sdk.lua.realtime")
 local clock = require("clock")
-local errno = require("errno")
 local test = { port = tonumber(os.getenv("TRAAUTH_PUBLIC_PORT")) or 8081 }
 
 function test.connect(id, pin, input)
@@ -83,12 +82,22 @@ function test.items(link, count)
 end
 
 function test.closed(link, timeout)
-    local data = link.socket:read(1, timeout or 1)
-    assert(
-        data == "" or (not data and link.socket:errno() == errno.ECONNRESET),
-        "未收到断开通知"
-    )
+    local deadline = clock.monotonic() + (timeout or 1)
+    local closed
+    while true do
+        local ok, message = pcall(rt.receive, link, deadline)
+        if not ok then
+            assert(tostring(message):find("连接已断开", 1, true), tostring(message))
+            break
+        end
+        assert(message, "未收到断开通知")
+        assert(clock.monotonic() <= deadline, "未收到断开通知")
+        if message.type == "closed" then
+            closed = message
+        end
+    end
     link.socket:close()
+    return closed
 end
 
 return test

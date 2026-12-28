@@ -137,8 +137,9 @@ fn write_file(file: &Path, bytes: &[u8]) -> Result<(), String> {
     let mut temp = tempfile::NamedTempFile::new_in(file.parent().ok_or("缺少目标目录")?)
         .map_err(|e| e.to_string())?;
     temp.write_all(bytes).map_err(|e| e.to_string())?;
-    temp.persist_noclobber(file)
-        .map_err(|e| format!("请另选未占用的文件名，{e}"))?;
+    // 保存对话框已确认覆盖，这里原子替换目标文件。
+    temp.persist(file)
+        .map_err(|e| format!("写入导出文件失败，{}", e.error))?;
     Ok(())
 }
 
@@ -320,10 +321,19 @@ impl Workspace {
         if result["large"] == true {
             return Err("超过 8 MiB 的文件不支持文本编辑".into());
         }
-        result["text"]
+        let text = result["text"]
             .as_str()
-            .map(str::to_owned)
-            .ok_or_else(|| "资源无法作为文本编辑".into())
+            .ok_or_else(|| "资源无法作为文本编辑".to_owned())?;
+        // 保存请求同时携带原文和修改稿；打开前就拒绝保存必然超限的文件，避免改完无法保存。
+        let payload = json!({
+            "path": self.remote_path(path),
+            "expected": text,
+            "source": text,
+        });
+        if !crate::remote::request_fits("save_source", &payload) {
+            return Err("文件过大，无法在编辑器中保存：保存时需同时发送原文和修改稿，单次请求上限 512 KiB，请先导出到本地编辑".into());
+        }
+        Ok(text.to_owned())
     }
 
     pub fn create(&self, parent: &str, name: &str, folder: bool) -> Result<String, String> {
@@ -351,10 +361,13 @@ impl Workspace {
         if expected.contains("\r\n") {
             text = text.replace('\n', "\r\n");
         }
-        let result = self.request(
-            "save_source",
-            json!({"path":self.remote_path(path),"expected":expected,"source":text}),
-        )?;
+        let payload = json!({"path":self.remote_path(path),"expected":expected,"source":text});
+        if !crate::remote::request_fits("save_source", &payload) {
+            return Err(
+                "保存内容超过单次请求上限（512 KiB，含原文与修改稿），请减小文件后保存".into(),
+            );
+        }
+        let result = self.request("save_source", payload)?;
         let app = self.saved_app(path, &result)?;
         let effect =
             matches!(self, Self::Maintenance(_)).then(|| match result["effect"].as_str() {
@@ -461,6 +474,7 @@ impl Workspace {
                 });
             }
         }
+        order_imports(&mut imports);
         Ok((imports, skipped))
     }
 
@@ -570,6 +584,18 @@ impl Workspace {
     }
 }
 
+// 入口文件依赖同目录新增的页面与模块；先传依赖、入口最后提交，避免逐文件校验在入口处中断。
+fn entry_file(path: &str) -> bool {
+    path == "ui/App.json"
+        || path == "backend/main.lua"
+        || path.ends_with("/ui/App.json")
+        || path.ends_with("/backend/main.lua")
+}
+
+fn order_imports(imports: &mut [Import]) {
+    imports.sort_by_key(|item| entry_file(&item.path));
+}
+
 #[test]
 fn disconnected_has_no_local_files() {
     let ws = Workspace::Disconnected;
@@ -582,6 +608,58 @@ fn disconnected_has_no_local_files() {
         assert!(check(invalid).is_err());
     }
     assert!(check("资源/普通文件.unknown").is_ok());
+}
+
+#[test]
+fn entry_files_are_imported_after_their_dependencies() {
+    let item = |path: &str| Import {
+        path: path.into(),
+        file: PathBuf::from("unused"),
+        expected: None,
+    };
+    let mut imports = vec![
+        item("ui/"),
+        item("ui/App.json"),
+        item("ui/Overview.json"),
+        item("backend/main.lua"),
+        item("backend/helper.lua"),
+    ];
+    order_imports(&mut imports);
+    let paths: Vec<&str> = imports.iter().map(|item| item.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        [
+            "ui/",
+            "ui/Overview.json",
+            "backend/helper.lua",
+            "ui/App.json",
+            "backend/main.lua"
+        ]
+    );
+}
+
+#[test]
+fn oversized_text_save_is_rejected_before_network() -> Result<(), String> {
+    let url = "127.0.0.1:18080".to_string();
+    let api = Remote::new(&url, "test")?;
+    let ws = Workspace::Workbench(Connection { url, api });
+    let large = "x".repeat(300 * 1024);
+    let error = ws
+        .save("notes.txt", &large, &large)
+        .err()
+        .expect("超限文本");
+    assert!(error.contains("512 KiB"), "{error}");
+    Ok(())
+}
+
+#[test]
+fn write_file_replaces_existing_destination() -> Result<(), String> {
+    let dir = tempfile::tempdir_in(".").map_err(|e| e.to_string())?;
+    let dest = dir.path().join("导出.bin");
+    fs::write(&dest, b"old").map_err(|e| e.to_string())?;
+    write_file(&dest, b"new")?;
+    assert_eq!(fs::read(&dest).map_err(|e| e.to_string())?, b"new");
+    Ok(())
 }
 
 #[cfg(test)]
@@ -606,7 +684,9 @@ pub(crate) fn verify_transfers(ws: &Workspace) -> Result<(), String> {
     let dest = tmp.path().join("saved.bin");
     ws.export_file("sample-transfer/image.bin", &dest)?;
     assert_eq!(fs::read(&dest).map_err(|e| e.to_string())?, bytes);
-    assert!(ws.export_file("sample-transfer/image.bin", &dest).is_err());
+    fs::write(&dest, "旧内容").map_err(|e| e.to_string())?;
+    ws.export_file("sample-transfer/image.bin", &dest)?;
+    assert_eq!(fs::read(&dest).map_err(|e| e.to_string())?, bytes);
     let (same, _) = ws.plan_import("", &[input])?;
     assert_eq!(same.len(), 2);
     assert!(same.iter().all(Import::replaces_file));

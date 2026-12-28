@@ -259,7 +259,7 @@ pub(super) fn render_table(
                                 let (entity, name) = (entity.clone(), name.clone());
                                 entity.update(cx, |s, cx| {
                                     s.filters.insert(name.clone(), value);
-                                    s.refresh_page(w, cx);
+                                    s.refresh_page_data(w, cx);
                                 });
                             },
                         ));
@@ -364,7 +364,7 @@ pub(super) fn render_table(
             .tooltip("刷新")
             .on_click(move |_, w, cx| {
                 let entity = refresh_entity.clone();
-                entity.update(cx, |s, cx| s.refresh_page(w, cx));
+                entity.update(cx, |s, cx| s.refresh_page_data(w, cx));
             }),
     );
 
@@ -529,10 +529,21 @@ pub(super) fn render_table(
                 let commands = row_actions.clone();
                 let (entity3, ctx3, row3) = (entity.clone(), ctx.clone(), row.clone());
                 let id3 = id.unwrap_or_default();
-                let more_label = if id3.is_empty() {
+                let row_label = if id3.is_empty() {
+                    columns.first().map_or_else(String::new, |column| {
+                        render::format_text(
+                            column["format"].as_str().unwrap_or("text"),
+                            Some(column),
+                            &render::pointer(row, column["path"].as_str().unwrap_or("")),
+                        )
+                    })
+                } else {
+                    id3.clone()
+                };
+                let more_label = if row_label.trim().is_empty() || row_label == "—" {
                     "更多操作".to_owned()
                 } else {
-                    format!("{id3} 的更多操作")
+                    format!("{row_label} 的更多操作")
                 };
                 actions = actions.child(
                     Button::new(SharedString::from(format!("row-menu-{at}-{id3}")))
@@ -622,6 +633,11 @@ impl Studio {
             .and_then(|slot| slot.result.get("after"))
             .filter(|value| !value.is_null())
             .cloned();
+        let (before_cursor, before_previous) = self
+            .tables
+            .get(at)
+            .map(|state| (state.cursor.clone(), state.previous.clone()))
+            .unwrap_or_default();
         let state = self.tables.entry(at.to_owned()).or_default();
         if delta < 0 {
             let Some(previous) = state.previous.pop() else {
@@ -643,6 +659,7 @@ impl Studio {
                 let entry = self.data.entry(slot_key.clone()).or_default();
                 entry.start(generation);
                 let (source, app) = (self.source.clone(), self.app.clone());
+                let at_key = at.to_owned();
                 self.run_async(
                     w,
                     cx,
@@ -654,6 +671,9 @@ impl Studio {
                             .get_mut(&slot_key)
                             .is_some_and(|entry| entry.settle(generation, result));
                         if applied && let Some(error) = error {
+                            if let Some(state) = s.tables.get_mut(&at_key) {
+                                state.rollback_page(before_cursor, before_previous);
+                            }
                             s.report_error(error, w, cx);
                         }
                     },
@@ -665,6 +685,9 @@ impl Studio {
                     slot.generation = generation;
                     slot.error = Some(error.clone());
                     slot.loading = false;
+                }
+                if let Some(state) = self.tables.get_mut(at) {
+                    state.rollback_page(before_cursor, before_previous);
                 }
                 self.report_error(error, w, cx);
             }
@@ -712,16 +735,12 @@ impl Studio {
                     w.push_notification(Notification::warning("请先勾选要导出的项"), cx);
                     return;
                 };
-                table
-                    .selected_rows
-                    .iter()
-                    .filter(|(id, _)| table.selected.contains(id))
-                    .map(|(_, row)| row.clone())
-                    .collect::<Vec<_>>()
+                selected_export_rows(table)
             }
             "all" => {
                 let request = block["data"].clone();
-                let bindings = self.bindings_full(
+                // 「导出全部」不带页面的筛选与本地搜索值，避免只导出筛选命中的行。
+                let bindings = all_export_bindings(self.bindings_full(
                     &CmdContext {
                         page: page.to_owned(),
                         ..Default::default()
@@ -729,7 +748,7 @@ impl Studio {
                     None,
                     None,
                     None,
-                );
+                ));
                 let (source, app) = (self.source.clone(), self.app.clone());
                 self.run_async(
                     w,
@@ -792,6 +811,31 @@ impl Studio {
 const EXPORT_PAGES: usize = 2500;
 const EXPORT_ROWS: usize = 50_000;
 
+/// 导出全部时忽略 $filter/$local 来源的绑定，保留请求里的固定输入。
+fn all_export_bindings(mut bindings: forms::Bindings) -> forms::Bindings {
+    bindings.filters.clear();
+    bindings.local_search.clear();
+    bindings
+}
+
+/// 导出所选：使用勾选时保留的行值，因此包含之前分页勾选的行。
+fn selected_export_rows(table: &TableState) -> Vec<Value> {
+    table
+        .selected_rows
+        .iter()
+        .filter(|(id, _)| table.selected.contains(id))
+        .map(|(_, row)| row.clone())
+        .collect()
+}
+
+/// CSV 单元格以公式或控制字符开头时加前导单引号，避免在表格软件中被当作公式执行。
+fn csv_safe(text: String) -> String {
+    match text.chars().next() {
+        Some('=' | '+' | '-' | '@' | '\t' | '\r' | '\'') => format!("'{text}"),
+        _ => text,
+    }
+}
+
 /// 逐页读取全部行；游标用尽才结束，超过页数或行数上限时报错而不是静默截断。
 fn collect_export_rows(
     rows_path: &str,
@@ -845,21 +889,26 @@ fn write_csv(path: &std::path::Path, columns: &[Value], rows: &[Value]) -> Resul
                 .iter()
                 .map(|column| {
                     let value = render::pointer(row, column["path"].as_str().unwrap_or(""));
-                    render::export_text(column["format"].as_str().unwrap_or("text"), &value)
+                    csv_safe(render::export_text(
+                        column["format"].as_str().unwrap_or("text"),
+                        &value,
+                    ))
                 })
                 .collect::<Vec<_>>();
             writer.write_record(record).map_err(|e| e.to_string())?;
         }
         writer.flush().map_err(|e| e.to_string())?;
     }
-    file.persist_noclobber(path)
-        .map_err(|e| format!("导出失败，请选择新文件名。{e}"))?;
+    // 保存对话框已确认覆盖同名文件，这里直接替换临时文件。
+    file.persist(path).map_err(|e| format!("导出失败，{e}"))?;
     Ok(rows.len())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{collect_export_rows, matches_keywords};
+    use super::{
+        all_export_bindings, collect_export_rows, csv_safe, matches_keywords, selected_export_rows,
+    };
     use serde_json::{Value, json};
 
     #[test]
@@ -917,5 +966,93 @@ mod tests {
         assert!(matches_keywords("ACTIVE", &values));
         assert!(matches_keywords("abc", &values));
         assert!(!matches_keywords("missing", &values));
+    }
+
+    #[test]
+    fn export_replaces_an_existing_file_after_confirmation() {
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = dir.path().join("licenses.csv");
+        let columns = vec![json!({"label": "卡密", "path": "/key"})];
+        std::fs::write(&path, "旧内容").expect("旧文件");
+        assert_eq!(
+            super::write_csv(&path, &columns, &[json!({"key": "new"})]).expect("覆盖导出"),
+            1
+        );
+        let text = std::fs::read_to_string(&path).expect("导出文件");
+        assert_eq!(text.lines().collect::<Vec<_>>(), ["卡密", "new"]);
+        assert_eq!(
+            super::write_csv(&path, &columns, &[json!({"key": "old"})]).expect("再次覆盖"),
+            1
+        );
+        let text = std::fs::read_to_string(&path).expect("导出文件");
+        assert_eq!(text.lines().collect::<Vec<_>>(), ["卡密", "old"]);
+    }
+
+    #[test]
+    fn export_all_ignores_page_filters() {
+        let mut bindings = super::forms::Bindings::default();
+        bindings
+            .filters
+            .insert("search".to_owned(), "abc".to_owned());
+        bindings
+            .filters
+            .insert("status".to_owned(), "banned".to_owned());
+        bindings.local_search.insert("0".to_owned(), "x".to_owned());
+        let bindings = all_export_bindings(bindings);
+        assert!(bindings.filters.is_empty() && bindings.local_search.is_empty());
+        let request = json!({"op": "invoke", "action": "licenses", "input": {
+            "search": "$filter.search",
+            "status": "$filter.status",
+            "fixed": "keep",
+            "after": "$cursor"
+        }});
+        let prepared = super::forms::prepare_request(&request, &bindings).expect("请求");
+        assert_eq!(prepared.input, Some(json!({"fixed": "keep"})));
+    }
+
+    #[test]
+    fn csv_escapes_formula_cells_and_round_trips() {
+        for (original, escaped) in [
+            ("=2+2", "'=2+2"),
+            ("+1", "'+1"),
+            ("-1", "'-1"),
+            ("@cmd", "'@cmd"),
+            ("\tx", "'\tx"),
+            ("\rx", "'\rx"),
+            ("'=HYPERLINK(\"x\")", "''=HYPERLINK(\"x\")"),
+            ("'普通", "''普通"),
+            ("普通", "普通"),
+            ("x=1", "x=1"),
+        ] {
+            assert_eq!(csv_safe(original.to_owned()), escaped, "{original:?}");
+        }
+        let dir = tempfile::tempdir().expect("临时目录");
+        let path = dir.path().join("export.csv");
+        let columns = vec![
+            json!({"label": "卡密", "path": "/key"}),
+            json!({"label": "备注", "path": "/note"}),
+        ];
+        let rows = vec![json!({"key": "=2+2", "note": "'=HYPERLINK(\"x\")"})];
+        super::write_csv(&path, &columns, &rows).expect("导出");
+        let mut reader = csv::Reader::from_path(&path).expect("读取导出");
+        let record = reader.records().next().expect("一行").expect("记录");
+        assert_eq!(&record[0], "'=2+2");
+        assert_eq!(&record[1], "''=HYPERLINK(\"x\")");
+    }
+
+    #[test]
+    fn export_selected_uses_rows_kept_from_earlier_pages() {
+        let mut table = super::TableState::default();
+        table.mark("a".into(), json!({"id": "a", "key": "A"}), true);
+        table.mark("b".into(), json!({"id": "b", "key": "B"}), true);
+        table.mark("c".into(), json!({"id": "c", "key": "C"}), true);
+        table.unselect("c");
+        assert_eq!(
+            selected_export_rows(&table),
+            [
+                json!({"id": "a", "key": "A"}),
+                json!({"id": "b", "key": "B"})
+            ]
+        );
     }
 }

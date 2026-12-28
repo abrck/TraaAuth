@@ -1,6 +1,7 @@
 local socket = require("socket")
 local clock = require("clock")
 local json = require("json")
+local errno = require("errno")
 local wire = require("sdk.lua.transport")
 local realtime = {}
 
@@ -11,15 +12,34 @@ local function remaining(deadline)
 end
 
 local function read(link, n, deadline)
-    local data = link.socket:read(n, remaining(deadline))
-    if data and #data == n then
-        return data
+    while true do
+        local seconds = deadline - clock.monotonic()
+        if seconds <= 0 then
+            return nil, "timeout"
+        end
+        local data = link.socket:read(n, seconds)
+        if data and #data == n then
+            return data
+        end
+        -- 空串或不足 n 字节是关闭；nil 是超时，可能略早于 clock 截止，回到循环重读。
+        if data then
+            assert(false, "连接已断开")
+        end
+        if link.socket.errno then
+            local code = link.socket:errno()
+            if
+                code ~= 0
+                and code ~= errno.ETIMEDOUT
+                and code ~= errno.EINTR
+                and code ~= errno.EAGAIN
+            then
+                assert(false, "连接已断开")
+            end
+        end
+        if clock.monotonic() >= deadline then
+            return nil, "timeout"
+        end
     end
-    -- 读到截止时间返回超时标记，由调用方按新租约重试；截止时间前返回 nil 视为断线。
-    if clock.monotonic() >= deadline then
-        return nil, "timeout"
-    end
-    assert(false, "连接已断开")
 end
 
 local function receive(link, deadline)
@@ -78,12 +98,28 @@ function realtime.login(link, options, app_id, input, deadline)
         "协议升级失败"
     )
     local frame = assert(receive(link, deadline), "连接已断开")
-    local offer = json.decode(frame)
-    local envelope, codec = wire.login(options.public_key, offer, app_id, input)
+    local decoded, offer = pcall(json.decode, frame)
+    if not decoded then
+        error("验证响应无效", 0)
+    end
+    -- 验签、信封封装失败属于协议/验证失败，与连接或读写失败区分。
+    local signed, envelope, codec = pcall(wire.login, options.public_key, offer, app_id, input)
+    if not signed then
+        error("验证响应无效", 0)
+    end
     link.codec = codec
     write(link, wire.pack(json.encode(envelope)), deadline)
-    local result = realtime.receive(link, deadline)
-    assert(result and result.id == 0, "验证响应无效")
+    local received, result = pcall(realtime.receive, link, deadline)
+    if not received then
+        if type(result) == "string" and result:find("连接已断开", 1, true) then
+            error("连接已断开", 0)
+        end
+        error("验证响应无效", 0)
+    end
+    if not result then
+        error("连接已超时", 0)
+    end
+    assert(result.id == 0, "验证响应无效")
     return result
 end
 

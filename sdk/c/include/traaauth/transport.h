@@ -182,12 +182,19 @@ static inline int traa_detail_handshake(traa_client* c, json_object* input,
     json_object_put(offer);
     if (!verified)
         return TRAA_VERIFY;
-    json_object *login= json_object_new_object(),
-                *envelope= json_object_new_object();
-    json_object_object_add(login, "version", json_object_new_int(3));
-    json_object_object_add(login, "id", json_object_new_string(c->cfg.app_id));
-    json_object_object_add(login, "action", json_object_new_string("login"));
-    json_object_object_add(login, "input", json_object_get(input));
+    json_object* login= json_object_new_object();
+    json_object* envelope= json_object_new_object();
+    if (!login || !envelope ||
+        !traa_detail_add(login, "version", json_object_new_int(3)) ||
+        !traa_detail_add(login, "id", json_object_new_string(c->cfg.app_id)) ||
+        !traa_detail_add(login, "action", json_object_new_string("login")) ||
+        !traa_detail_add(login, "input", json_object_get(input))) {
+        if (login)
+            json_object_put(login);
+        if (envelope)
+            json_object_put(envelope);
+        return TRAA_SYSTEM;
+    }
     OSSL_HPKE_CTX* ctx= traa_detail_seal_login(
         c->wire.receiver, traa_detail_json_text(login), envelope);
     json_object_put(login);

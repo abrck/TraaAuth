@@ -117,7 +117,7 @@
             "title": "导入卡密",
             "description": "重复项保留首条，不覆盖已有卡密；导入不恢复设备、历史和冻结封禁状态。",
             "fields": [
-              { "name": "file", "label": "卡密文件", "type": "file", "help": "TXT、CSV 或 JSON，单次最多 1000 条、内容不超过 24 KiB，超出请分批导入" },
+              { "name": "file", "label": "卡密文件", "type": "file", "help": "TXT、CSV 或 JSON，最多 2 MiB；每批最多 1000 条、24 KiB，自动分批导入" },
               { "name": "text", "label": "或粘贴卡密内容", "type": "textarea", "wide": true, "placeholder": "每行一张卡密，或 CSV / JSON" },
               { "name": "hours", "label": "默认时长（小时）", "type": "number", "help": "留空为永久卡；卡片自带时长时以卡片为准" },
               { "name": "max_devices", "label": "设备上限", "type": "number" },
@@ -127,6 +127,14 @@
               { "name": "include_expired", "label": "包含已过期卡密", "type": "toggle" },
               { "name": "infer", "label": "推算激活时间", "type": "toggle" }
             ]
+          },
+          "batch": {
+            "fields": ["file", "text"],
+            "max_items": 1000,
+            "max_bytes": 24576,
+            "max_total": 2097152,
+            "sum": ["count", "skipped"],
+            "join": ["plan"]
           },
           "preflight": {
             "op": "invoke",

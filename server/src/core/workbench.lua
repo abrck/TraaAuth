@@ -143,7 +143,13 @@ local function check_pointer(value, label, allow_empty)
     if allow_empty and value == "" then
         return
     end
-    if type(value) ~= "string" or value:sub(1, 1) ~= "/" or value:find("//") then
+    -- 与桌面端 pointer_valid 一致：除根指针 "/" 外不能以斜杠结尾（"//" 也拒绝）。
+    if
+        type(value) ~= "string"
+        or value:sub(1, 1) ~= "/"
+        or value:find("//")
+        or (value ~= "/" and value:sub(-1) == "/")
+    then
         error(label .. "路径无效", 0)
     end
     for segment in value:gmatch("[^/]+") do
@@ -384,6 +390,59 @@ local function check_filters(filters, label)
     end
 end
 
+-- 客户端分批提交：fields 是本命令表单里承载每批输入/文件的字段名。
+local function check_batch(batch, command, label)
+    assert(type(batch) == "table", label .. "批处理格式无效")
+    only_keys(batch, {
+        fields = true,
+        max_items = true,
+        max_bytes = true,
+        max_total = true,
+        sum = true,
+        join = true,
+    }, label .. "批处理")
+    assert(
+        command.form ~= nil and command.preflight ~= nil,
+        label .. "批处理需要表单和预检请求"
+    )
+    assert(command.chunk == nil, label .. "批处理不能与分批提交同时使用")
+    local names = {}
+    for _, field in ipairs(command.form.fields or {}) do
+        names[field.name] = true
+    end
+    assert(type(batch.fields) == "table" and #batch.fields > 0, label .. "批处理字段无效")
+    local selected = {}
+    for _, name in ipairs(batch.fields) do
+        assert(
+            type(name) == "string" and names[name] and not selected[name],
+            label .. "批处理字段无效"
+        )
+        selected[name] = true
+    end
+    for _, key in ipairs({ "max_items", "max_bytes" }) do
+        local value = batch[key]
+        assert(
+            type(value) == "number" and value > 0 and value % 1 == 0,
+            label .. "批处理大小无效"
+        )
+    end
+    if batch.max_total ~= nil then
+        assert(
+            type(batch.max_total) == "number" and batch.max_total > 0 and batch.max_total % 1 == 0,
+            label .. "批处理总量无效"
+        )
+    end
+    for _, key in ipairs({ "sum", "join" }) do
+        local list = batch[key]
+        if list ~= nil then
+            assert(type(list) == "table" and #list > 0, label .. "批处理字段无效")
+            for _, item in ipairs(list) do
+                assert(type(item) == "string" and #item > 0, label .. "批处理字段无效")
+            end
+        end
+    end
+end
+
 local function check_command(command, label)
     assert(type(command) == "table", label .. "格式无效")
     only_keys(command, {
@@ -400,6 +459,7 @@ local function check_command(command, label)
         success = true,
         chunk = true,
         requires_selection = true,
+        batch = true,
     }, label)
     optional_bool(command.requires_selection, label .. "选择条件")
     check_text(command.label, label .. "名称", 120)
@@ -458,6 +518,9 @@ local function check_command(command, label)
         optional_text(command.form.title, label .. "表单标题", 120)
         optional_text(command.form.description, label .. "表单说明", 500)
         check_fields(command.form.fields, label .. "表单")
+    end
+    if command.batch ~= nil then
+        check_batch(command.batch, command, label)
     end
     check_request(command.request, label)
 end

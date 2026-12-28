@@ -163,10 +163,60 @@ pub(crate) fn check_binding(value: &str) -> bool {
         })
 }
 
-fn check_template(value: &Value, depth: usize) -> Result<(), String> {
-    if depth > 6 {
-        return Err("参数嵌套过深".into());
+fn valid_text(value: &Value) -> bool {
+    value.as_str().is_some_and(|text| !text.trim().is_empty())
+}
+
+fn optional_text(value: Option<&Value>) -> bool {
+    value.is_none_or(valid_text)
+}
+
+fn valid_search(search: &Value) -> bool {
+    let Some(object) = search.as_object() else {
+        return false;
+    };
+    if object
+        .keys()
+        .any(|k| !matches!(k.as_str(), "name" | "placeholder" | "mode"))
+    {
+        return false;
     }
+    if !object
+        .get("name")
+        .and_then(Value::as_str)
+        .is_some_and(valid_name)
+    {
+        return false;
+    }
+    if !optional_text(object.get("placeholder")) {
+        return false;
+    }
+    matches!(
+        object.get("mode").and_then(Value::as_str),
+        None | Some("local" | "remote")
+    )
+}
+
+fn check_values_map(values: &Value, label: &str) -> Result<(), String> {
+    let values = values.as_object().ok_or(format!("{label}取值映射无效"))?;
+    for value in values.values() {
+        let valid = value.as_str().is_some_and(|s| !s.trim().is_empty())
+            || value.as_array().is_some_and(|pair| {
+                pair.len() == 2
+                    && pair[0].as_str().is_some_and(|s| !s.trim().is_empty())
+                    && matches!(
+                        pair[1].as_str(),
+                        Some("default" | "info" | "success" | "warning" | "danger")
+                    )
+            });
+        if !valid {
+            return Err(format!("{label}取值映射无效"));
+        }
+    }
+    Ok(())
+}
+
+fn check_template(value: &Value, depth: usize) -> Result<(), String> {
     match value {
         Value::String(text) => {
             if check_binding(text) {
@@ -175,8 +225,18 @@ fn check_template(value: &Value, depth: usize) -> Result<(), String> {
                 Err(format!("绑定表达式无效：{text}"))
             }
         }
-        Value::Object(map) => map.values().try_for_each(|v| check_template(v, depth + 1)),
-        Value::Array(items) => items.iter().try_for_each(|v| check_template(v, depth + 1)),
+        Value::Object(map) => {
+            if depth >= 6 {
+                return Err("参数嵌套过深".into());
+            }
+            map.values().try_for_each(|v| check_template(v, depth + 1))
+        }
+        Value::Array(items) => {
+            if depth >= 6 {
+                return Err("参数嵌套过深".into());
+            }
+            items.iter().try_for_each(|v| check_template(v, depth + 1))
+        }
         Value::Null | Value::Bool(_) | Value::Number(_) => Ok(()),
     }
 }
@@ -205,7 +265,7 @@ fn check_request(request: &Value, label: &str) -> Result<(), String> {
     match object.get("input") {
         None => Ok(()),
         Some(Value::String(text)) if text.starts_with('$') && check_binding(text) => Ok(()),
-        Some(Value::Object(map)) => map.values().try_for_each(|v| check_template(v, 0)),
+        Some(Value::Object(map)) => map.values().try_for_each(|v| check_template(v, 1)),
         _ => Err(format!("{label}参数应为对象或绑定表达式")),
     }
 }
@@ -216,10 +276,11 @@ fn check_options(options: &Value, label: &str) -> Result<(), String> {
         .filter(|options| !options.is_empty())
         .ok_or(format!("{label}选项无效"))?;
     for pair in options {
-        if !pair
-            .as_array()
-            .is_some_and(|pair| pair.len() == 2 && pair[0].is_string() && pair[1].is_string())
-        {
+        if !pair.as_array().is_some_and(|pair| {
+            pair.len() == 2
+                && pair[0].is_string()
+                && pair[1].as_str().is_some_and(|text| !text.trim().is_empty())
+        }) {
             return Err(format!("{label}选项无效"));
         }
     }
@@ -279,6 +340,19 @@ fn check_fields(fields: &Value, label: &str) -> Result<(), String> {
         {
             return Err(format!("{label}字段初值类型无效"));
         }
+        if let Some(Value::String(text)) = object.get("default")
+            && !check_binding(text)
+        {
+            return Err(format!("{label}字段初值无效"));
+        }
+        if !optional_text(object.get("placeholder")) || !optional_text(object.get("help")) {
+            return Err(format!("{label}字段说明无效"));
+        }
+        for key in ["required", "wide", "readonly", "keep_empty"] {
+            if object.get(key).is_some_and(|value| !value.is_boolean()) {
+                return Err(format!("{label}字段开关无效"));
+            }
+        }
         if let Some(options) = object.get("options") {
             if kind != "select" {
                 return Err(format!("{label}只有下拉字段可以设置选项"));
@@ -306,6 +380,7 @@ fn check_command(command: &Value, label: &str) -> Result<(), String> {
                 | "result"
                 | "success"
                 | "chunk"
+                | "batch"
                 | "requires_selection"
         )
     }) {
@@ -330,14 +405,40 @@ fn check_command(command: &Value, label: &str) -> Result<(), String> {
     {
         return Err(format!("{label}样式无效"));
     }
+    if let Some(icon) = object.get("icon")
+        && !icon.as_str().is_some_and(valid_icon)
+    {
+        return Err(format!("{label}图标无效"));
+    }
+    if !optional_text(object.get("confirm")) || !optional_text(object.get("success")) {
+        return Err(format!("{label}提示文字无效"));
+    }
+    if object
+        .get("requires_selection")
+        .is_some_and(|value| !value.is_boolean())
+    {
+        return Err(format!("{label}选择条件无效"));
+    }
     if let Some(load) = object.get("load") {
         check_request(load, &format!("{label}加载"))?;
+        if load["action"]
+            .as_str()
+            .is_some_and(|action| action.starts_with('$'))
+        {
+            return Err(format!("{label}加载请求不能绑定操作名"));
+        }
     }
     if let Some(preflight) = object.get("preflight") {
         if object.get("form").is_none() {
             return Err(format!("{label}预检需要表单"));
         }
         check_request(preflight, &format!("{label}预检"))?;
+        if preflight["action"]
+            .as_str()
+            .is_some_and(|action| action.starts_with('$'))
+        {
+            return Err(format!("{label}预检请求不能绑定操作名"));
+        }
     }
     if let Some(form) = object.get("form") {
         let form = form.as_object().ok_or(format!("{label}表单格式无效"))?;
@@ -351,6 +452,15 @@ fn check_command(command: &Value, label: &str) -> Result<(), String> {
             form.get("fields").ok_or(format!("{label}表单缺少字段"))?,
             label,
         )?;
+    }
+    if let Some(batch) = object.get("batch") {
+        if object.get("form").is_none() || object.get("preflight").is_none() {
+            return Err(format!("{label}批处理需要表单与预检"));
+        }
+        if object.get("chunk").is_some() {
+            return Err(format!("{label}批处理不能同时设置分批数量"));
+        }
+        check_batch(batch, object.get("form"), label)?;
     }
     if let Some(result) = object.get("result")
         && !matches!(result.as_str(), Some("sheet" | "toast" | "none"))
@@ -366,6 +476,65 @@ fn check_command(command: &Value, label: &str) -> Result<(), String> {
         object.get("request").ok_or(format!("{label}缺少请求"))?,
         label,
     )
+}
+
+fn check_batch(batch: &Value, form: Option<&Value>, label: &str) -> Result<(), String> {
+    let object = batch.as_object().ok_or(format!("{label}批处理格式无效"))?;
+    if object.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "fields" | "max_items" | "max_bytes" | "max_total" | "sum" | "join"
+        )
+    }) {
+        return Err(format!("{label}批处理包含未知字段"));
+    }
+    let names = form
+        .and_then(|form| form.get("fields"))
+        .and_then(Value::as_array)
+        .ok_or(format!("{label}批处理缺少表单字段"))?
+        .iter()
+        .filter_map(|field| field.get("name").and_then(Value::as_str))
+        .collect::<Vec<_>>();
+    let fields = object
+        .get("fields")
+        .and_then(Value::as_array)
+        .filter(|fields| !fields.is_empty())
+        .ok_or(format!("{label}批处理字段无效"))?;
+    let mut selected = HashSet::new();
+    if !fields.iter().all(|field| {
+        field
+            .as_str()
+            .is_some_and(|field| names.contains(&field) && selected.insert(field))
+    }) {
+        return Err(format!("{label}批处理字段无效"));
+    }
+    for key in ["max_items", "max_bytes"] {
+        if !object
+            .get(key)
+            .and_then(Value::as_u64)
+            .is_some_and(|n| n > 0)
+        {
+            return Err(format!("{label}批处理大小无效"));
+        }
+    }
+    if let Some(total) = object.get("max_total")
+        && !total.as_u64().is_some_and(|n| n > 0)
+    {
+        return Err(format!("{label}批处理总量无效"));
+    }
+    for key in ["sum", "join"] {
+        if let Some(list) = object.get(key)
+            && !list.as_array().is_some_and(|list| {
+                !list.is_empty()
+                    && list
+                        .iter()
+                        .all(|item| item.as_str().is_some_and(|item| !item.is_empty()))
+            })
+        {
+            return Err(format!("{label}批处理字段无效"));
+        }
+    }
+    Ok(())
 }
 
 fn check_column(column: &Value, label: &str) -> Result<(), String> {
@@ -402,30 +571,33 @@ fn check_column(column: &Value, label: &str) -> Result<(), String> {
     ) {
         return Err(format!("{label}列格式无效"));
     }
-    if format == "list"
-        && object
+    if let Some(span) = object.get("span")
+        && !matches!(span.as_u64(), Some(1 | 2))
+    {
+        return Err(format!("{label}列跨度无效"));
+    }
+    if format == "list" {
+        let of = object
             .get("of")
             .and_then(Value::as_array)
-            .is_none_or(Vec::is_empty)
-    {
-        return Err(format!("{label}列表列缺少子路径"));
+            .filter(|of| !of.is_empty())
+            .ok_or(format!("{label}列表列缺少子路径"))?;
+        if !of
+            .iter()
+            .all(|path| path.as_str().is_some_and(pointer_valid))
+        {
+            return Err(format!("{label}列子路径无效"));
+        }
+        if let Some(sep) = object.get("sep")
+            && !sep.as_str().is_some_and(|sep| sep.len() <= 8)
+        {
+            return Err(format!("{label}列分隔无效"));
+        }
+    } else if object.get("of").is_some() || object.get("sep").is_some() {
+        return Err(format!("{label}只有列表列可以设置子路径"));
     }
     if let Some(values) = object.get("values") {
-        let values = values.as_object().ok_or(format!("{label}列取值映射无效"))?;
-        for value in values.values() {
-            let valid = value.as_str().is_some_and(|s| !s.trim().is_empty())
-                || value.as_array().is_some_and(|pair| {
-                    pair.len() == 2
-                        && pair[0].as_str().is_some_and(|s| !s.trim().is_empty())
-                        && matches!(
-                            pair[1].as_str(),
-                            Some("default" | "info" | "success" | "warning" | "danger")
-                        )
-                });
-            if !valid {
-                return Err(format!("{label}列取值映射无效"));
-            }
-        }
+        check_values_map(values, &format!("{label}列"))?;
     }
     Ok(())
 }
@@ -439,6 +611,20 @@ fn check_info_fields(fields: &Value, label: &str) -> Result<(), String> {
         let pair = pair.as_array().ok_or(format!("{label}字段格式无效"))?;
         if !(2..=4).contains(&pair.len()) || !pair[0].is_string() || !pair[1].is_string() {
             return Err(format!("{label}字段格式无效"));
+        }
+        if !pair[0].as_str().is_some_and(pointer_valid) || !valid_text(&pair[1]) {
+            return Err(format!("{label}字段格式无效"));
+        }
+        if let Some(format) = pair.get(2)
+            && !matches!(
+                format.as_str(),
+                Some("text" | "code" | "time" | "date" | "bool" | "tag" | "secret" | "logtime")
+            )
+        {
+            return Err(format!("{label}字段格式无效"));
+        }
+        if let Some(values) = pair.get(3) {
+            check_values_map(values, &format!("{label}字段"))?;
         }
     }
     Ok(())
@@ -501,9 +687,27 @@ fn validate_blocks(
                     depth + 1,
                 )?;
             }
-            "text" | "notice" => {
+            "text" => {
                 if !block["text"].as_str().is_some_and(|s| !s.trim().is_empty()) {
                     return Err("文本组件缺少内容".into());
+                }
+                for key in ["muted", "selectable"] {
+                    if block.get(key).is_some_and(|value| !value.is_boolean()) {
+                        return Err("文本组件开关无效".into());
+                    }
+                }
+            }
+            "notice" => {
+                if !block["text"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+                    return Err("文本组件缺少内容".into());
+                }
+                if let Some(tone) = block.get("tone")
+                    && !matches!(
+                        tone.as_str(),
+                        Some("info" | "success" | "warning" | "danger")
+                    )
+                {
+                    return Err("提示样式无效".into());
                 }
             }
             "link" => {
@@ -515,6 +719,14 @@ fn validate_blocks(
                 }
                 if !block["page"].as_str().is_some_and(|s| ids.contains(s)) {
                     return Err("链接指向的页面不存在".into());
+                }
+                if let Some(filters) = block.get("filters") {
+                    let filters = filters.as_object().ok_or("链接筛选格式无效")?;
+                    for (name, value) in filters {
+                        if name.trim().is_empty() || !value.as_str().is_some_and(check_binding) {
+                            return Err("链接筛选格式无效".into());
+                        }
+                    }
                 }
             }
             "image" => {
@@ -544,6 +756,16 @@ fn validate_blocks(
                 } else if block.get("options").is_some() {
                     return Err("文本筛选不需要选项".into());
                 }
+                if let Some(default) = block.get("default")
+                    && !default.as_str().is_some_and(check_binding)
+                {
+                    return Err("筛选初值无效".into());
+                }
+                for key in ["placeholder", "help"] {
+                    if !optional_text(block.get(key)) {
+                        return Err("筛选说明无效".into());
+                    }
+                }
             }
             "metrics" | "description" => {
                 check_request(&block["data"], "数据块")?;
@@ -551,6 +773,18 @@ fn validate_blocks(
             }
             "chart" => {
                 check_request(&block["data"], "图表")?;
+                if let Some(kind) = block.get("type")
+                    && !matches!(kind.as_str(), Some("area" | "bar"))
+                {
+                    return Err("图表类型无效".into());
+                }
+                for key in ["points", "label"] {
+                    if let Some(path) = block.get(key)
+                        && !path.as_str().is_some_and(pointer_valid)
+                    {
+                        return Err("图表路径无效".into());
+                    }
+                }
                 if block["series"].as_array().is_none_or(Vec::is_empty) {
                     return Err("图表缺少数据系列".into());
                 }
@@ -572,7 +806,8 @@ fn validate_blocks(
             }
             "table" => {
                 let id = block["id"].as_str().ok_or("列表缺少 ID")?;
-                if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                if id.is_empty()
+                    || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
                     || !state.tables.insert(id.to_owned())
                 {
                     return Err("列表 ID 无效或重复".into());
@@ -619,35 +854,71 @@ fn validate_blocks(
                         }
                     }
                 }
-                if let Some(rows) = block["rows"].as_str()
-                    && !rows.is_empty()
-                    && !pointer_valid(rows)
-                {
-                    return Err("列表行路径无效".into());
+                for key in ["rows", "id_path"] {
+                    if let Some(path) = block.get(key) {
+                        let path = path.as_str().ok_or("列表行路径无效")?;
+                        if !(key == "rows" && path.is_empty()) && !pointer_valid(path) {
+                            return Err("列表行路径无效".into());
+                        }
+                    }
                 }
-                if let Some(actions) = block["actions"].as_array() {
+                if block
+                    .get("selectable")
+                    .is_some_and(|value| !value.is_boolean())
+                {
+                    return Err("列表选择无效".into());
+                }
+                if !optional_text(block.get("empty")) {
+                    return Err("列表空状态无效".into());
+                }
+                if let Some(search) = block.get("search")
+                    && !valid_search(search)
+                {
+                    return Err("列表搜索格式无效".into());
+                }
+                for (key, label) in [("actions", "列表操作"), ("row_actions", "行操作")] {
+                    let Some(actions) = block.get(key) else {
+                        continue;
+                    };
+                    let actions = actions.as_array().ok_or("列表操作格式无效")?;
                     actions
                         .iter()
-                        .try_for_each(|cmd| check_command(cmd, "列表操作"))?;
+                        .try_for_each(|cmd| check_command(cmd, label))?;
                 }
-                if let Some(actions) = block["row_actions"].as_array() {
-                    actions
-                        .iter()
-                        .try_for_each(|cmd| check_command(cmd, "行操作"))?;
-                }
-                if let Some(open) = block.get("row_open")
-                    && !open.is_null()
-                {
+                if let Some(open) = block.get("row_open") {
                     check_command(open, "行主操作")?;
                 }
-                if let Some(detail) = block.get("row_detail")
-                    && !detail.is_null()
-                {
+                if let Some(detail) = block.get("row_detail") {
+                    let object = detail.as_object().ok_or("行详情格式无效")?;
+                    if object
+                        .keys()
+                        .any(|k| !matches!(k.as_str(), "title" | "fields"))
+                    {
+                        return Err("行详情包含未知字段".into());
+                    }
+                    if !optional_text(object.get("title")) {
+                        return Err("行详情标题无效".into());
+                    }
                     check_info_fields(&detail["fields"], "行详情")?;
                 }
-                if let Some(exports) = block["exports"].as_array() {
+                if let Some(exports) = block.get("exports") {
+                    let exports = exports.as_array().ok_or("导出格式无效")?;
                     for export in exports {
                         let object = export.as_object().ok_or("导出格式无效")?;
+                        if object
+                            .keys()
+                            .any(|k| !matches!(k.as_str(), "label" | "name" | "columns" | "scope"))
+                        {
+                            return Err("导出包含未知字段".into());
+                        }
+                        if !object.get("label").is_some_and(valid_text) {
+                            return Err("导出缺少按钮名称".into());
+                        }
+                        if let Some(scope) = object.get("scope")
+                            && !matches!(scope.as_str(), Some("selected" | "page" | "all"))
+                        {
+                            return Err("导出范围无效".into());
+                        }
                         if !object
                             .get("name")
                             .and_then(Value::as_str)
@@ -655,11 +926,12 @@ fn validate_blocks(
                         {
                             return Err("导出文件名无效".into());
                         }
-                        for column in object
+                        let columns = object
                             .get("columns")
                             .and_then(Value::as_array)
-                            .ok_or("导出缺少列")?
-                        {
+                            .filter(|columns| !columns.is_empty())
+                            .ok_or("导出缺少列")?;
+                        for column in columns {
                             check_column(column, "导出")?;
                         }
                     }
@@ -667,7 +939,8 @@ fn validate_blocks(
             }
             "list" => {
                 let id = block["id"].as_str().ok_or("列表缺少 ID")?;
-                if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                if id.is_empty()
+                    || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
                     || !state.tables.insert(id.to_owned())
                 {
                     return Err("列表 ID 无效或重复".into());
@@ -677,24 +950,36 @@ fn validate_blocks(
                     return Err("条目列表缺少标题路径".into());
                 }
                 for key in ["rows", "id_path", "subtitle"] {
-                    if let Some(path) = block.get(key).and_then(Value::as_str)
-                        && !(key == "rows" && path.is_empty())
-                        && !pointer_valid(path)
-                    {
-                        return Err("列表路径无效".into());
+                    if let Some(path) = block.get(key) {
+                        let path = path.as_str().ok_or("列表路径无效")?;
+                        if !(key == "rows" && path.is_empty()) && !pointer_valid(path) {
+                            return Err("列表路径无效".into());
+                        }
                     }
                 }
-                if let Some(status) = block.get("status").filter(|value| value.is_object()) {
+                if let Some(icon) = block.get("icon")
+                    && !icon.as_str().is_some_and(valid_icon)
+                {
+                    return Err("条目列表图标无效".into());
+                }
+                if !optional_text(block.get("empty")) {
+                    return Err("列表空状态无效".into());
+                }
+                if let Some(search) = block.get("search")
+                    && !valid_search(search)
+                {
+                    return Err("列表搜索格式无效".into());
+                }
+                if let Some(status) = block.get("status") {
                     check_column(status, "列表状态")?;
                 }
-                if let Some(actions) = block["row_actions"].as_array() {
+                if let Some(actions) = block.get("row_actions") {
+                    let actions = actions.as_array().ok_or("列表操作格式无效")?;
                     actions
                         .iter()
                         .try_for_each(|cmd| check_command(cmd, "行操作"))?;
                 }
-                if let Some(open) = block.get("row_open")
-                    && !open.is_null()
-                {
+                if let Some(open) = block.get("row_open") {
                     check_command(open, "行主操作")?;
                 }
             }
@@ -720,7 +1005,41 @@ fn validate_blocks(
                 }
                 check_command(&block["submit"], "表单提交")?;
             }
-            "explorer" | "preferences" | "server_note" => {}
+            "explorer" => {}
+            "preferences" => {
+                let object = block.as_object().ok_or("偏好设置格式无效")?;
+                if object
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "kind" | "title" | "system" | "light" | "dark"))
+                {
+                    return Err("偏好设置包含未知字段".into());
+                }
+                for key in ["title", "light", "dark"] {
+                    if !valid_text(&block[key]) {
+                        return Err("偏好设置缺少文案".into());
+                    }
+                }
+                if !optional_text(block.get("system")) {
+                    return Err("偏好设置跟随系统文案无效".into());
+                }
+            }
+            "server_note" => {
+                let object = block.as_object().ok_or("服务器备注格式无效")?;
+                if object
+                    .keys()
+                    .any(|k| !matches!(k.as_str(), "kind" | "label" | "help" | "save"))
+                {
+                    return Err("服务器备注包含未知字段".into());
+                }
+                if !valid_text(&block["label"]) {
+                    return Err("服务器备注缺少标签".into());
+                }
+                for key in ["help", "save"] {
+                    if !optional_text(block.get(key)) {
+                        return Err("服务器备注说明无效".into());
+                    }
+                }
+            }
             _ => {
                 return Err(format!(
                     "页面使用了已停用的旧版组件 {kind}，请参考最新模板升级 ui 页面"
@@ -1132,6 +1451,224 @@ mod tests {
                     .is_err()
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn batch_command_requires_form_preflight_and_valid_fields() -> Result<(), String> {
+        let entries = ["ui/App.json".to_owned()];
+        let home = |blocks: Value| {
+            let mut config = server_config();
+            config["bindings"]["center"] = blocks;
+            config
+        };
+        let run = |command: Value| {
+            Catalog::runtime(
+                home(serde_json::json!([{"kind":"menu","items":[command]}])),
+                &entries,
+                None,
+                "1".into(),
+            )
+        };
+        let base = || {
+            serde_json::json!({
+                "label":"批量修改",
+                "form":{"fields":[
+                    {"name":"ids","label":"标识"},
+                    {"name":"status","label":"状态"},
+                    {"name":"count","label":"数量"},
+                    {"name":"tags","label":"标签"}
+                ]},
+                "preflight":{"op":"actions"},
+                "request":{"op":"invoke","action":"batch_update","input":{"ids":"$form.ids","status":"$form.status"}},
+                "batch":{"fields":["ids"],"max_items":100,"max_bytes":4096,"max_total":10000,"sum":["count"],"join":["tags"]}
+            })
+        };
+        run(base())?;
+        let mut minimal = base();
+        minimal["batch"] =
+            serde_json::json!({"fields":["ids","status"],"max_items":1,"max_bytes":1});
+        run(minimal)?;
+        let mut unknown_key = base();
+        unknown_key["batch"]["extra"] = true.into();
+        assert!(run(unknown_key).is_err());
+        let mut foreign_field = base();
+        foreign_field["batch"]["fields"] = serde_json::json!(["ids", "missing"]);
+        assert!(run(foreign_field).is_err());
+        let mut empty_fields = base();
+        empty_fields["batch"]["fields"] = serde_json::json!([]);
+        assert!(run(empty_fields).is_err());
+        let mut non_string_field = base();
+        non_string_field["batch"]["fields"] = serde_json::json!([1]);
+        assert!(run(non_string_field).is_err());
+        let mut duplicate_field = base();
+        duplicate_field["batch"]["fields"] = serde_json::json!(["ids", "ids"]);
+        assert!(run(duplicate_field).is_err());
+        let mut no_preflight = base();
+        no_preflight
+            .as_object_mut()
+            .ok_or("命令对象")?
+            .remove("preflight");
+        assert!(run(no_preflight).is_err());
+        let mut no_form = base();
+        no_form.as_object_mut().ok_or("命令对象")?.remove("form");
+        assert!(run(no_form).is_err());
+        let mut with_chunk = base();
+        with_chunk["chunk"] = 10.into();
+        assert!(run(with_chunk).is_err());
+        for key in ["max_items", "max_bytes", "max_total"] {
+            let mut zero = base();
+            zero["batch"][key] = 0.into();
+            assert!(run(zero).is_err(), "{key}=0");
+        }
+        let mut missing_limit = base();
+        missing_limit["batch"]
+            .as_object_mut()
+            .ok_or("批处理对象")?
+            .remove("max_items");
+        assert!(run(missing_limit).is_err());
+        let mut float_limit = base();
+        float_limit["batch"]["max_bytes"] = serde_json::json!(1.5);
+        assert!(run(float_limit).is_err());
+        for key in ["sum", "join"] {
+            let mut empty = base();
+            empty["batch"][key] = serde_json::json!([]);
+            assert!(run(empty).is_err(), "{key} 空数组");
+            let mut non_string = base();
+            non_string["batch"][key] = serde_json::json!(["count", 1]);
+            assert!(run(non_string).is_err(), "{key} 非字符串");
+            let mut blank = base();
+            blank["batch"][key] = serde_json::json!([""]);
+            assert!(run(blank).is_err(), "{key} 空字符串");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn page_validation_covers_render_semantics() -> Result<(), String> {
+        let entries = ["ui/App.json".to_owned()];
+        let home = |blocks: Value| {
+            let mut config = server_config();
+            config["bindings"]["center"] = blocks;
+            config
+        };
+        let run = |block: Value| {
+            Catalog::runtime(home(serde_json::json!([block])), &entries, None, "1".into())
+        };
+        let table = || {
+            serde_json::json!({
+                "kind":"table","id":"items","data":{"op":"list"},
+                "columns":[{"label":"名称","path":"/name"}],
+                "search":{"name":"q","placeholder":"搜索","mode":"local"},
+                "exports":[{"label":"导出","name":"items.csv","columns":[{"label":"名称","path":"/name"}],"scope":"selected"}]
+            })
+        };
+        run(table())?;
+        let mut bad = table();
+        bad["search"] = serde_json::json!({"name":"q","mode":"remote2"});
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["search"] = serde_json::json!({"name":"q","label":"多余"});
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["columns"][0]["span"] = 3.into();
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["columns"][0]["of"] = serde_json::json!(["/a"]);
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["columns"][0]["format"] = "list".into();
+        bad["columns"][0]["of"] = serde_json::json!(["a"]);
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["columns"][0]["format"] = "list".into();
+        bad["columns"][0]["of"] = serde_json::json!(["/a"]);
+        bad["columns"][0]["sep"] = "123456789".into();
+        assert!(run(bad).is_err());
+        let mut good = table();
+        good["columns"][0]["format"] = "list".into();
+        good["columns"][0]["of"] = serde_json::json!(["/a"]);
+        good["columns"][0]["sep"] = "、".into();
+        run(good)?;
+        for (key, value) in [
+            ("scope", serde_json::json!("everything")),
+            ("label", serde_json::json!("")),
+            ("extra", serde_json::json!(true)),
+        ] {
+            let mut bad = table();
+            bad["exports"][0][key] = value;
+            assert!(run(bad).is_err(), "导出 {key}");
+        }
+        let mut bad = table();
+        bad["exports"][0]["columns"] = serde_json::json!([]);
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["id"] = "".into();
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["rows"] = 1.into();
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["actions"] = serde_json::json!({"label":"创建","request":{"op":"create"}});
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["row_open"] = Value::Null;
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["row_detail"] =
+            serde_json::json!({"title":"详情","fields":[["name","名称"]],"extra":1});
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["row_detail"] = serde_json::json!({"fields":[["/name",""] ]});
+        assert!(run(bad).is_err());
+        let mut bad = table();
+        bad["row_detail"] = serde_json::json!({"fields":[["/name","名称","list"]]});
+        assert!(run(bad).is_err());
+        assert!(run(serde_json::json!({"kind":"chart","data":{"op":"list"},"type":"pie","series":[["/","数量"]]})).is_err());
+        assert!(run(serde_json::json!({"kind":"chart","data":{"op":"list"},"points":"items","series":[["/","数量"]]})).is_err());
+        assert!(run(serde_json::json!({"kind":"chart","data":{"op":"list"},"type":"bar","points":"/items","label":"/day","series":[["/","数量"]]})).is_ok());
+        assert!(run(serde_json::json!({"kind":"link","label":"卡密","page":"center","filters":{"status":"$row.status"}})).is_ok());
+        assert!(run(serde_json::json!({"kind":"link","label":"卡密","page":"center","filters":{"status":1}})).is_err());
+        assert!(
+            run(serde_json::json!({"kind":"filter","name":"q","label":"查询","default":"$form.x"}))
+                .is_ok()
+        );
+        assert!(
+            run(
+                serde_json::json!({"kind":"filter","name":"q","label":"查询","default":"$form..x"})
+            )
+            .is_err()
+        );
+        assert!(run(serde_json::json!({"kind":"preferences","title":"颜色主题","system":"跟随系统","light":"浅色","dark":"深色"})).is_ok());
+        assert!(run(serde_json::json!({"kind":"preferences","title":"颜色主题","light":"浅色","dark":"深色","extra":"x"})).is_err());
+        assert!(run(serde_json::json!({"kind":"preferences","title":"颜色主题","system":"跟随系统","light":"浅色"})).is_err());
+        assert!(
+            run(serde_json::json!({"kind":"server_note","label":"服务器备注","help":"本地保存"}))
+                .is_ok()
+        );
+        assert!(run(serde_json::json!({"kind":"server_note","help":"本地保存"})).is_err());
+        assert!(run(serde_json::json!({"kind":"notice","text":"提示","tone":"neutral"})).is_err());
+        assert!(run(serde_json::json!({"kind":"button","label":"刷新","icon":"1bad","request":{"op":"list"}})).is_err());
+        assert!(run(serde_json::json!({"kind":"button","label":"刷新","requires_selection":"yes","request":{"op":"list"}})).is_err());
+        assert!(run(serde_json::json!({"kind":"button","label":"刷新","confirm":"","request":{"op":"list"}})).is_err());
+        assert!(run(serde_json::json!({"kind":"button","label":"刷新","load":{"op":"list","action":"$form.ok"},"request":{"op":"list"}})).is_err());
+        assert!(run(serde_json::json!({"kind":"form","fields":[{"name":"q","label":"查询","required":"yes"}],"submit":{"label":"提交","request":{"op":"list"}}})).is_err());
+        assert!(run(serde_json::json!({"kind":"form","fields":[{"name":"q","label":"查询","placeholder":""}],"submit":{"label":"提交","request":{"op":"list"}}})).is_err());
+        assert!(run(serde_json::json!({"kind":"form","fields":[{"name":"q","label":"查询","default":"$form..x"}],"submit":{"label":"提交","request":{"op":"list"}}})).is_err());
+        assert!(run(serde_json::json!({"kind":"filter","name":"q","label":"查询","type":"select","options":[["a",""]]})).is_err());
+        let mut deep = serde_json::json!(1);
+        for _ in 0..6 {
+            deep = serde_json::json!([deep]);
+        }
+        assert!(run(serde_json::json!({"kind":"table","id":"items","data":{"op":"list"},"columns":[{"label":"名称","path":"/name"}],"search":{"name":"q"}})).is_ok());
+        let base = || serde_json::json!({"kind":"table","id":"items","data":{"op":"list","input":{"x":1}},"columns":[{"label":"名称","path":"/name"}]});
+        assert!(run(base()).is_ok());
+        let mut bad = base();
+        bad["data"]["input"] = serde_json::json!({"x": deep});
+        assert!(run(bad).is_err());
+        let mut good = base();
+        good["data"]["input"] = serde_json::json!({"x": [[[[1]]]]});
+        assert!(run(good).is_ok());
         Ok(())
     }
 

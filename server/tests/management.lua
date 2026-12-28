@@ -277,7 +277,7 @@ do
     }
     before = box.info.lsn
     local preview = checked("import_preview", batch)
-    assert(box.info.lsn == before and preview.plan == "0111")
+    assert(box.info.lsn == before and preview.plan:match("^([01]+):[0-9a-f]+$") == "0111")
     batch.plan = "1111"
     local failed, status = invoke("import_cards", batch)
     assert(not failed and status == 409 and box.info.lsn == before)

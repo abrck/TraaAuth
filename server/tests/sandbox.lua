@@ -1,4 +1,5 @@
 -- 受控执行的内存与指令上限；正常业务调用不受影响。
+local reference_gsub = string.gsub
 local sandbox = require("core.sandbox")
 
 local function limited_error(fn)
@@ -104,6 +105,136 @@ assert(
     end):find("内存上限", 1, true),
     "小数计数应按截断后的实际长度预留"
 )
+
+-- gsub：结果长度由匹配与替换共同决定，受限调用内必须与原生语义一致且受预算截停。
+do
+    local cases = {
+        { "abc abc abc", "a", "X" },
+        { "a-b-c", "-", "_" },
+        { "hello world", "(%w+)", "[%1]" },
+        { "hello world", "(%w+)%s*(%w+)", "%2 %1" },
+        { "abc", "", "x" },
+        { "abc^", "^", "-" },
+        { "aab", "a*", "x" },
+        { "aaab", "a*", "-" },
+        { "xyx", "(x)%1", "dup" },
+        { "aa bb", "(.)%1", "<%0:%1>" },
+        { "one two three", "(%w+)", "%0!", 3 },
+        { "one two three", "(%w+)", "%0!", 0 },
+        { "abc", ".", "%%" },
+        { "abc", "[a-c]", "%0%0" },
+        { "path///", "/+$", "" },
+        { "a1b2", "%d", "N" },
+        { "hello", "()ll()", "%1-%2" },
+        { "hello", "(h)(e)", "%2%1" },
+        { "a.b", "%.", "%%" },
+        { "12345", "(%d)(%d)", "%2%1", 1 },
+        { "aaa", "a", "b", 2 },
+        { "a b c", " ", "" },
+        { "日本語テスト", "([%z\1-\127\194-\244][\128-\191]*)", "[%1]" },
+        { "abc", "(a)(b)(c)", "%3%2%1" },
+        { string.rep("ab", 4096), "b", "B" },
+        { "x", "x", "100%%" },
+        { "x", "x", "%a" },
+        { "x", "x", "%z" },
+        { "x", "x", "abc%" },
+        { "xy", "(x)", "<%1>%" },
+        { "abc", "c$", "%0!" },
+        { "abc", "^a", "%0!" },
+        { ("aa"):rep(2048), "(.)%1", "%0!" },
+        { "abcabc", "([a-c])", {} },
+    }
+    for _, case in ipairs(cases) do
+        local expected, expected_count = reference_gsub(case[1], case[2], case[3], case[4])
+        -- limited 只返回业务调用的第一个返回值，计数通过表取回。
+        local captured = sandbox.limited(function()
+            return { string.gsub(case[1], case[2], case[3], case[4]) }
+        end)
+        local actual, actual_count = captured[1], captured[2]
+        assert(
+            actual == expected and actual_count == expected_count,
+            "gsub 与原生结果不一致: " .. tostring(case[2])
+        )
+    end
+    local function upper(text)
+        return text:upper()
+    end
+    local map = { a = "1", b = "2", c = false }
+    for _, repl in ipairs({
+        upper,
+        map,
+        function(text)
+            return #text == 1 and 42 or nil
+        end,
+    }) do
+        local expected, expected_count = reference_gsub("abcabc", "([a-c])", repl)
+        local captured = sandbox.limited(function()
+            return { string.gsub("abcabc", "([a-c])", repl) }
+        end)
+        assert(
+            captured[1] == expected and captured[2] == expected_count,
+            "gsub 回调替换不一致"
+        )
+    end
+    for _, invalid in ipairs({
+        { "x", "x", "%2" },
+        {
+            "x",
+            "x",
+            function()
+                return {}
+            end,
+        },
+        { "x", "x", true },
+        { "x", "(", "x" },
+    }) do
+        local reference_ok = pcall(reference_gsub, invalid[1], invalid[2], invalid[3])
+        local guarded_ok = pcall(sandbox.limited, function()
+            return string.gsub(invalid[1], invalid[2], invalid[3])
+        end)
+        assert(reference_ok == guarded_ok, "gsub 非法调用应与原生一致报错")
+    end
+    -- 8192 个匹配各自替换成 8192 字节：输出 64 MiB，必须在 16 MiB 预算内截停。
+    local function hwm()
+        local handle = assert(io.open("/proc/self/status", "rb"))
+        local text = handle:read("*a")
+        handle:close()
+        return tonumber(text:match("VmHWM:%s*(%d+)"))
+    end
+    local before = hwm()
+    local ok, reason = pcall(sandbox.limited, function()
+        return string.gsub(string.rep("a", 8192), "a", string.rep("b", 8192))
+    end)
+    assert(not ok and tostring(reason):find("内存上限", 1, true), tostring(reason))
+    local table_ok, table_reason = pcall(sandbox.limited, function()
+        local values = { a = string.rep("b", 8192) }
+        return string.gsub(string.rep("a", 8192), "a", values)
+    end)
+    assert(
+        not table_ok and tostring(table_reason):find("内存上限", 1, true),
+        tostring(table_reason)
+    )
+    local piece = string.rep("b", 8192)
+    local function_ok, function_reason = pcall(sandbox.limited, function()
+        return string.gsub(string.rep("a", 8192), "a", function()
+            return piece
+        end)
+    end)
+    assert(
+        not function_ok and tostring(function_reason):find("内存上限", 1, true),
+        tostring(function_reason)
+    )
+    -- 反向引用模式 + 上万个 %1 展开：按捕获总长度计算后拒绝，不能先分配。
+    local backref_ok, backref_reason = pcall(sandbox.limited, function()
+        return string.gsub(string.rep("a", 16000), "(a+)%1", string.rep("%1", 15000))
+    end)
+    assert(
+        not backref_ok and tostring(backref_reason):find("内存上限", 1, true),
+        tostring(backref_reason)
+    )
+    local grown = hwm() - before
+    assert(grown < 96 * 1024, "gsub 峰值超出预算: " .. tostring(grown) .. " KiB")
+end
 
 -- 显式指令预算：默认仍是 20 万条，管理范围的批量动作可申请更大的有界预算。
 do

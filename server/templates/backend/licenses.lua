@@ -94,6 +94,7 @@ end
 local manage = {
     overview = catalog.overview,
     dashboard = catalog.dashboard,
+    dashboard_items = catalog.dashboard_items,
     licenses = catalog.licenses,
     catalog = catalog.catalog,
     preview_license = preview_license,

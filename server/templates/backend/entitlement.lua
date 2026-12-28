@@ -35,7 +35,7 @@ end
 
 function entitlement.license_filter(ctx)
     local id = ctx.input.license
-    if id ~= nil and (type(id) ~= "string" or #id ~= 64 or id:find("[^%x]")) then
+    if id ~= nil and (type(id) ~= "string" or #id ~= 64 or id:find("[^0-9a-f]")) then
         ctx.reject(400, "卡密 ID 无效")
     end
     return id

@@ -2,7 +2,7 @@
 
 本文件由项目优化改进团队维护。每次全仓审计的发现逐条记在这里并编号；对话中只汇报数量。状态：待修、已修（待验证）、已验证（已验证=有本地通过的测试/检查；CI 结果在推送后复核）、暂缓（须写原因）。没有具体失败案例的项不记。跨模块的同一根因只计一次（如公开输入上限、dashboard 预算、会话失效预算计入「服务端核心」；deployment 过时断言计入「模板与工作台」）。
 
-最近更新：2026-12-28（第 1 轮完成）。基线提交：`35d99b0`。用户授权：允许破坏性升级，不保留旧兼容与兜底；但不削弱校验、安全、数据保护与测试。
+最近更新：2026-12-28（第 1、2 轮）。基线提交：`35d99b0`（第 1 轮提交 `c246d73`、`bdea1ad`、`cad16f4`）。用户授权：允许破坏性升级，不保留旧兼容与兜底；但不削弱校验、安全、数据保护与测试。
 
 ## 数量汇总
 
@@ -71,7 +71,7 @@
 - **SA-10 [Nice][已验证] Manual 页面说明与实际布局不符**
   - 原文“右侧是软件列表/点击侧栏的「管理服务器」”，实际左侧列表、右侧操作菜单；已改为准确描述入口。
 - **SA-11 [Should][待修·后续] 概览页 3 个 dashboard 绑定各自全量扫描**
-  - 10,000 卡每请求约 0.58–0.70 s，概览页合计约 2 s 占用 Tarantool TX 线程；约 2–3 万卡量级仍可能触顶（6M 预算）。本轮未改 UI/模板结构；后续方向：单次扫描共享结果、模板汇总缓存或客户端累加。
+  - 10,000 卡每请求约 0.58–0.70 s，概览页合计约 2 s 占用 Tarantool TX 线程；约 2–3 万卡量级仍可能触顶（6M 预算）。第二轮复测：客户端对 metrics/chart 的相同请求已去重，实际约 2 次扫描（0.69–0.79 s 合计，机器波动 0.31–0.92 s/次）；9999 会话封禁实测约 1.2 s（首轮 2.76 s 未复现）。后续方向：单次扫描共享结果、模板汇总缓存或客户端累加。
 
 ### 桌面端网络层（client-core）
 
@@ -194,3 +194,166 @@
 - 依赖：`cargo-audit 0.23.0` exit 0；`cargo-deny 0.22.3 check advisories bans licenses sources` 全部 ok。
 - CI：提交 `c246d73` 首次推送仅 `依赖策略与未使用依赖`（`cargo shear` 报未使用直接依赖 `uuid`）与 `桌面端（Rust，ubuntu-latest）`（Linux rustfmt 对 `render.rs`、`session.rs` 的换行要求）失败；已在提交 `bdea1ad` 修复（移除 `uuid` 直接依赖并更新锁文件、按 rustfmt 格式化）。GitHub Actions CI run `52243899717`（提交 `bdea1ad`）全部任务通过：工作流检查、Lua lint、服务端测试、C11 SDK、cargo audit、cargo deny/shear、桌面端 ubuntu/windows/macos、typos、配方与验收脚本、全部检查通过。
 - 未在本地运行：实机 GUI/读屏/键鼠联调、Release 工作流整链路（需人工在目标平台实测）。
+- 补充（第 2 轮开始前，提交 `cad16f4`）：`TRAAUTH_TEST_HIDDEN=1 TRAAUTH_TEST_IMAGE=traaauth:audit-after2 bash client/tests/live.sh` 通过：`live::windows` 1 passed、`live::workbench` 1 passed（资源空目录/分块导入导出/移动/冲突/维护范围、登录/错误令牌/正确令牌、概览与趋势、终端接入、发卡 21 张分页与跨页勾选分批封禁、导入预览与计划提交、业务数据、业务入口、设置分组合并保存、资源新建编辑保存、401 重新验证保留页面、软件切换返回、服务器资源维护、切换服务器窗口绑定独立）。
+
+## 第 2 轮（深度审计：端到端主流程、规模与测试）
+
+用户再次要求按 `/ponytail-audit` 做深度审计。本轮以 15 名只读深审成员覆盖：公开授权链、会话/审计/失效、卡密生命周期、导入解析、数据存储事务、工作区/项目、HTTP/实时通道/沙箱、桌面网络、桌面状态机、C11 SDK、Lua SDK、安装备份发布、文档契约、测试有效性、性能规模；随后由 6 名修复成员并行落地。第一轮遗留 18 项全部关闭或转入本轮条目（含 2 MiB 桌面自动分批导入、gsub、启动校验、概览缓存、UI-30..36、A-06..09、OPS-16..18 等）。本轮新增发现如下。
+
+### 第 2 轮数量汇总（按本表条目计）
+
+| 范围 | 发现 | Must | Should | Nice | 已修复 | 已验证 | 待修/部分 |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| 服务端核心 | 24 | 3 | 16 | 5 | 13 | 13 | 11 |
+| 模板与工作台 | 19 | 5 | 12 | 2 | 13 | 13 | 6 |
+| 桌面端网络层 | 9 | 0 | 6 | 3 | 7 | 7 | 2 |
+| 桌面端界面 | 26 | 1 | 15 | 10 | 24 | 24 | 2 |
+| Lua/C SDK | 18 | 0 | 13 | 5 | 17 | 17 | 1 |
+| 脚本、发布、CI、文档 | 25 | 1 | 19 | 5 | 24 | 24 | 1 |
+| **第 2 轮合计** | **121** | **10** | **81** | **30** | **98** | **98** | **23** |
+
+### 服务端核心
+
+- **R2-SC-1 [Must][已验证] gsub 防护重写（内存绕过 + 语义回归）**：旧防护带反向引用快路径按 `9*#value` 少估替换串上万个 `%1`，`gsub(rep("a",16000),"(a+)%1",rep("%1",15000))` 峰值 +422 MiB 才拒绝；`gsub("abc","c$","%0!")` 返回 "abc"（包捕获使 `$` 失效）；`(.)%1` + `%0!` 4096 输入被误拒。改：不解写模式，先按匹配数/捕获总长精确统计输出长度，超预算直接拒绝，否则原生执行；差分测试覆盖 `$`、`^`、反向引用、`%0..9`、位置捕获、空模式等，峰值断言 <96 MiB。验证 `live.sh sandbox` exit 0。
+- **R2-SC-2 [Must][已验证] data.clear 大数据清理 500**：写入 150,000 条持久记录后 `data.clear` 在 box.atomic 内超 1s slice 回滚（1.15s），删除软件/停用/重置永久 500；改两条 `DELETE FROM application_data/application_live WHERE app_id = ?`（不缓存预处理语句）；150,000 记录经 `apps.handle delete` 成功清零，`tests/data.lua` 覆盖。
+- **R2-SC-3 [Should][已验证] manage 输入上限 32→256 KiB**：24 KiB 原文经 JSON 转义可超 32 KiB（实测 24013B CSV 被 400「32 KiB」拒绝）；manage 改 256 KiB，错误文案同步，HTTP 体仍 512 KiB，public/internal 仍 16 KiB；`limits.lua` 改为 256 KiB 恰好通过/+1 400。
+- **R2-SC-4 [Should][已验证] JSON 数组被当作对象输入**：`runtime.invoke` 仅 `type(input)=="table"`；新增 `is_object`（非字符串键 400「请提供操作名和 JSON 对象参数」，空数组按空对象）；limits 覆盖 public/manage 数组。
+- **R2-SC-5 [Should][已验证] 尾斜杠 Pointer 服务端接受、桌面拒载**：`check_pointer` 接受 `"/name/"`（桌面 `pointer_valid` 拒绝，保存成功但加载报列路径无效）；改为除根 `/` 外拒绝末尾 `/`；`tests/projects.lua` 覆盖合法 `/name` 与 `"/name/`、`//name`、`/a//b` 422。
+- **R2-SC-6 [Should][已验证] 服务端主动终止会话无终态帧**：封禁/冻结/断开/到期只 shutdown，SDK 本地租约未到期时误报网络错误；`channel` 的 `next_event` 保留 status/reason，401/403/404 发送加密 `{type="closed", status, error}` 后关闭；两套 SDK 已识别（见 R2-SDK-3）；`realtime.lua`/`duplex.lua` 回归通过。
+- **R2-SC-7 [Should][已验证] 保存临时文件可见残留**：`file.<uuid>.tmp` 崩溃残留会被 tree.scan 当普通资源；改 `.<name>.<uuid>.tmp` 隐藏前缀；测试断言同目录/隐藏/不进 entries 与 stamps、遗留文件 read 404。
+- **R2-SC-8 [Should][已验证] `fiber.extend_slice(4)` 跨请求累积**：实测 3×extend 后 6s 不截停；改 `fiber.set_slice({warn=4,err=4})` 每次 manage invoke 重置固定 4s；limits 覆盖。
+- **R2-SC-9 [Should][已验证] 缺失引用页面阻断新文件创建**：坏页面使 `create_source ui/Audit.json` 与任意 `ui/` 新文件 422；新建空文件不再跑整页引用校验（模板脚本仍先 prepare），保存/导入/移动仍严格；projects 覆盖。
+- **R2-SC-10 [Should][已验证] 目录含不可见项无法删除/移动**：`inspect` 遍历全部子项导致外部 `.DS_Store` 等报「目录包含受保护的资源」；改为只遍历 `tree.visible` 子项（随 rmtree/rename 清理）；tests/projects 覆盖。
+- **R2-SC-11 [Should][已验证] 分块上传 180s 从首块固定计时**：慢链路 >180s 中途 409 重来；改为每接受一块重置 180s 空闲超时（旧 timer 取消/重建）；未加自动化（依赖真实 180s，后续可注入时钟补测）；API 文案已同步。
+- **R2-SC-12 [Nice][已验证] 启动格式校验补齐**：data.lua 校验 application_data/application_live 的 format、主键与 live 的 deadline 索引；channel.lua 首次创建 service_identity 带 format(kind/secret string)，旧库按行校验并补格式；不符启动即拒绝且不创建兄弟空间；`tests/data.lua` 覆盖。
+- **R2-SC-13 [Should][已验证] workbench `batch` 命令校验**：与客户端 catalog 规则一致（仅 fields/max_items/max_bytes/max_total/sum/join；必须 form+preflight、不得与 chunk 并用；fields 属于表单且不重复；正整数限制；sum/join 非空字符串数组）；16 个非法用例 422 且原文不变；支撑 Licenses 分批导入。
+- **R2-SC-14 [Must][待修] Lua 原生模式匹配回溯绕过指令上限**：`string.find(rep("a",30).."b", rep("a*",10).."c")` 在 20 万指令预算下实测 97.6s 不返回（C 匹配器不经过指令钩子、无让出点），单次 public 请求可冻结 TX。需受限模式匹配器/限制模式特性/移出 TX + 超时；高优先。
+- **R2-SC-15 [Should][待修] HTTP 头/体无总上限与读超时**：40 MiB 未结束请求头无响应、RSS 64→113→195 MB；半头 2s 无超时；半 body / 超大 Content-Length 不发 body 永久阻塞（read_message 与库排空均无超时）。需 listener idle_timeout、头体总量与排空时限（查 http 1.9.1 选项，不破坏实时长连接）。
+- **R2-SC-16 [Should][待修] 登录握手无限流**：仅 48 并发信号量与每钥 131072 计数（约 30s 换钥），无按 IP/全局速率；未认证流量可占满应用线程/TX。建议令牌桶限速并下调计数。
+- **R2-SC-17 [Should][待修] NaN/Inf 读写产生非法 JSON**：`ctx.data.set("nanv",0/0)` 存入 `[nan]`；`json.encode({v=0/0})` 输出 `{"v":nan}`、`1/0`→`inf`；`json.decode('{"a":1e999}')` 得 inf；dispatch 仅查长度/UTF-8，HTTP 200 返回非法 JSON；2^53+1 解码为 cdata int64。需输入/输出有限数与数字策略校验。
+- **R2-SC-18 [Should][待修] 非 UTF-8 键/值可写入但不可管理**：`check_key` 仅查 1–256 字节不查 UTF-8；文档称键为 UTF-8 文本；非 UTF-8 记录被 data_list 跳过、管理接口 400，分页结果还会让 public 500/manage 422。需 check_key 与 api.set utf8 校验。
+- **R2-SC-19 [Should][待修] 内部绝对路径/行号泄露给管理端**：保存非法页面/运行出错返回 `/work/core/workbench.lua:1010: overview：…`；`page_error` 带路径与行号。需在返回边界剥离位置前缀或向外 `error(msg,0)`，日志保留原文。
+- **R2-SC-20 [Should·测试][待修] 测试有效性与信任边界缺口**：时区/日界测试自指（删掉 catalog.lua 全部 offset 运算 management 仍全绿）；uploads 8MiB/256KiB/512KiB/transfer 校验缺测；队列未投递先 reply→409、未知 64hex→expired、TTL 缺测；跨端页面/名称共享 fixture 缺失；activity/online/sdk-call 固定 sleep 偶发。逐项补测试（详见 deep-tests-verify 报告）。
+- **R2-SC-21 [Nice][待修] 启动校验仍缺 temporary/engine 与 applications 索引**：check_space 未断言 `space.temporary == temporary`/engine；已有 applications 的 primary/name 索引未校验唯一与列；异构恢复可能把非临时 live 当临时恢复或丢持久数据。
+- **R2-SC-22 [Nice][待修] 管理令牌比较非恒时 + /api/manage 无失败限速**：`authorization ~= authorization` 对长令牌存在前缀时序侧信道（实际难度高），可恒时比较并加失败限速。
+- **R2-SC-23 [Nice][待修] x-real-ip 未校验 IP 字面量**：仅信任配置代理时采信该头（正确），但只截 64 字节，未验证是 IPv4/IPv6，代理配置不当时可写入任意来源 IP 到会话/审计/首绑。
+- **R2-SC-24 [Nice][待修] app 级唤醒惊群**：`signals.wake(app)` 唤醒该软件全部会话，每个重跑 apps.push；保存配置时数千会话同时重查。可错峰/分批。
+
+### 模板与工作台
+
+- **R2-T-1 [Must][已验证] JSON 导入完全不可用**：新解析器误用沙箱不存在的 `pcall`/`next`，任何 JSON 输入 422 `attempt to call global 'pcall'`；重写为非抛出式失败标志逐层返回（数组 null 保留位置、严格 number、拒绝孤立代理）；workbench 覆盖 JSON 数组/对象/畸形。
+- **R2-T-2 [Must][已验证] max_devices 合法值导致第 348 个设备登录 500**：卡记录 64 KiB 硬上限；新增 `MAX_DEVICES=200`（issuance 校验 1–200，`device_limit` 对旧值封顶 200；最坏字段 200 设备 52,880B、240 设备 62,720B）；201→400；130 设备分页正常。
+- **R2-T-3 [Must][已验证] plan 与内容/长度不绑定且 1→0 放宽任意**：改为 `<决策串>:<sha256(规范化唯一项+影响生成默认参数)>`，多批以 `|` 连接，校验批次数/决策长度/摘要；0→1 或任何变化 409 整批回滚；仅 import_text 允许 planned=1→actual=0 且原因仅为「已存在」计 skipped，到期导致仍 409；import_cards 严格全等；覆盖 A\nB→A\nC、多余字符、到期、跨批重复、篡改第二批回滚。
+- **R2-T-4 [Must][已验证] 概览重复全量扫描**：新增 `dashboard_items`（同参数最近 dashboard 5 秒缓存，无则重算），概览趋势表改用；dashboard 一次全范围 counts；实测 10k 卡两次 dashboard 1.004s → dashboard+items 0.505s，页面扫描 2→1 次；workbench 3000 卡回归通过。
+- **R2-T-5 [Should][已验证] 导入器严格性与对称还原**：顶层/行未知字段白名单 400；include_expired/infer 布尔严格；CSV 列数超表头 400；错误用数据记录序号；JSON null 保留位置报错；单列 `key/卡密` 表头跳过；多行 `{...}`/`[...]` JSON 失败回退文本；key/note 对称剥离公式前缀 `'`；CSV activated/expires 仅 `^%d+$`、JSON 数字严格；整段文本/key/note UTF-8 校验；旧 id,key 规则移除；全部 workbench 断言通过。
+- **R2-T-6 [Should][已验证] 授权失效后会话清理与续期落盘**：`logout`/内部 `close` 先 check_license 403 不清槽/队列/recent；管理员 disconnect 对到期会话 409 但槽仍在；续期后 license_expires 不落盘误报 expired。改：valid_session 仅校验 token/digest，logout/close 清理槽/队列/写 recent；disconnect 按 live 存在且 id 匹配；check_session 字段变化写回 live；activity/duplex/online/workbench 通过。
+- **R2-T-7 [Should][已验证] policy 字段类型被静默改写**：`auto_update="true"`、`unbind_policy=false`、`unbind_hours=false`、`version=false`、`update_url=false` 被 or/==true 转合法；改严格类型校验 400「软件选项无效」；workbench 覆盖。
+- **R2-T-8 [Should][已验证] 编辑时 max_sessions=1 默认值踢掉在线会话**：与 max_devices 对称归一化（未指定且卡值为 1 视为 nil）。
+- **R2-T-9 [Should][已验证] 大写十六进制 ID/游标被接受**：license_filter 与 catalog 游标用 `[^%x]`；改小写 `[^0-9a-f]`。
+- **R2-T-10 [Should][已验证] 免费模式仍要求 key 为字符串**：free_mode 分支移到 key 类型校验前；online free login 通过。
+- **R2-T-11 [Should][已验证] workbench 测试弱断言**：旧组件拒绝只查 nil、只查 not truthy、恒真 gsub 断言；改断言 403/422 状态与原因并删除恒真断言。
+- **R2-T-12 [Should][已验证] Licenses import 声明 batch 与帮助文案**：fields=[file,text]、max_items 1000、max_bytes 24576、max_total 2097152、sum=[count,skipped]、join=[plan]；帮助改「最多 2 MiB；每批最多 1000 条、24 KiB，自动分批导入」；workbench 页面校验与管理测试通过。
+- **R2-T-13 [Nice][已验证] Manual 布局说明**：`server/workbench/ui/Manual.json` 改为「右侧（窄窗口在下方）」。
+- **R2-T-14 [Must][待修] 终端自助解绑在约 1000–1050 在线会话时 500**：public 作用域 20 万指令预算，`auth.unbind→activity.invalidate` 逐会话 finish 超限（实测 1000 成功、1050 500 回滚，live 仍 1050、unbinds 未扣）；max_sessions=9999 合法可达。方案：限定已认证 unbind 用 6M/4s（注意 public DoS）、O(页数) 批量失效标记、或超阈值明确 409 让后台处理。
+- **R2-T-15 [Should][待修] 批量失效预算边界**：4 卡×9999=39,996 会话 ban → 422 fiber slice 整批回滚（实测 3.2s；1 卡 9999 成功 1.5s、2 卡成功 2.4s、20 卡×1200 成功 3.0s）；change_cards 前汇总会话数并按阈值分批/返回明确 4xx，或改用批量失效标记。
+- **R2-T-16 [Should][待修] devices 空结果扫描全部卡密且无游标**：无 license 过滤且 0 设备时每次全表扫描（10k 568ms、30k 1.39s、50k 1.62s），刷新重扫；需按页游标继续或空结果提前结束。
+- **R2-T-17 [Should][待修] 稳态 verify 放大**：每终端每 10s 约 3.5 次完整 push 事务 + 1 次 confirm，实测 500 在线 = 32% 单核，约 1400 在线打满 TX；发 challenge 后立刻再跑 push、confirm 后再 push 的重复事务可减；并记录容量上限/建议 verify_interval。
+- **R2-T-18 [Should][待修] 新软件设置页默认 verify_interval/session_timeout 显示为空**：policy 存 nil，Settings 绑定 `$context.app.settings.*` 默认值为空；模板写默认或客户端展示有效默认。
+- **R2-T-19 [Nice][待修] 删除约 5 万卡软件阻塞 TX 约 1s**（WAL 50001 行 0.996s，成功但日志 fiber has not yielded >0.5s）；可分批/异步清理。
+
+### 桌面端网络层
+
+- **R2-CN-1 [Should][已验证] 陈旧 401 把刚重新验证成功的窗口再次踢回登录页**：旧令牌 401 在 renew 后仍带 HTTP 401 触发 unauthorized；改为只清发请求时凭据，不匹配当前凭据返回「请求已过期，请重试」；`stale_401_keeps_the_new_credential` 覆盖。
+- **R2-CN-2 [Should][已验证] 重复 Connection 头只查首个**：`Connection: keep-alive` + `Connection: close` 仍复用；改 `get_all` 合并判断，任一含 close 或不可解析不复用；测试通过。
+- **R2-CN-3 [Should][已验证] 大文本能打开能改但不能保存**：save_source 携带 expected+source，>~256 KiB 文本请求超 512 KiB 必然失败；采用 `request_fits` 打开前按真实序列化大小守卫（不可保存则拒绝打开并提示导出本地编辑）、保存前预检；分块保存需服务端新 op，列后续；测试覆盖 260/300 KiB 与 CRLF 转义。
+- **R2-CN-4 [Should][部分] 文件夹导入入口先于依赖导致半套**：稳定排序把 `ui/App.json`、`backend/main.lua` 放最后上传；服务端整组暂存+统一校验+原子发布未做（跨范围设计待办）。
+- **R2-CN-5 [Should][已验证] 偏好保存乱序/退出未刷盘**：独立后台任务可旧快照覆盖新快照；改单一 writer 线程 FIFO 合并最新快照，最后窗口关闭同步 flush；`preference_writer_coalesces_to_latest_and_flushes_before_ack`、`history_store_overwrites_only_known_preferences` 通过。
+- **R2-CN-6 [Should][部分/待办] UI 状态机缺自动化回归**：隐藏联调补了对话框取消→可再次打开/代次变化、无草稿关闭请求放行等步骤；Alert 按钮点击（取消确认后 busy 复位、401 重验、带草稿切服务器/关窗确认）与对话框 401 仍仅手动/单测；`live.rs` 探针/单测已加。
+- **R2-CN-7 [Nice][已验证] 非 ASCII/IDN 管理地址提示不明**：明确提示填写英文域名或 punycode（xn--），不新增依赖；测试覆盖。
+- **R2-CN-8 [Nice][已验证] live.sh 0 测试假通过**：`--exact --ignored` 未命中时 exit 0；`client/tests/live.sh`/`server/tests/live.sh` 改为输出 tee 并断言 `test result: ok. 1 passed;`；`bash -n` 通过（未在真实 GUI 跑）。
+- **R2-CN-9 [Nice][已验证] catalog v2 校验明显比服务端宽松**：补齐 search/span/导出 label+scope/preferences/chart/filter/command 字段/输入深度等约 40 组正负例；剩余：块级未知字段、部分可选文本类型、label/group 长度、login 品牌 Unicode 空白/C1 对齐，列待办。
+
+### 桌面端界面
+
+本轮报告 26 项（Must 1 / Should 15 / Nice 10），已修 24、待修 2（Nice），并完成 U2/SC-5 分批导入。主要已修：
+
+- **R2-UI-1 [Must][已验证] 对话框在途结果不绑定实例**：取消/关闭后仍弹确认并写库，旧结果关闭/污染新开对话框；新增 `DialogState.id` 与 `Studio.dialog_seq`，`Origin::{Command,Inline,Dialog(id)}` 贯穿 load/preflight/confirm/execute 回调，底部取消走 `dismiss_dialog` 立即清空/递增/close，窗口 X 只清匹配 id，旧结果仅 origin.live 时生效；隐藏探针步骤+单测通过。
+- **R2-UI-2 [Should][已验证] 重验证令牌不校验、错误无提示**：先用新 Remote 只读 `list_apps` 校验，成功才 renew+刷新，失败保留表单显示错误并聚焦令牌；重验时地址输入禁用。
+- **R2-UI-3 [Should][已验证] 任一命令成功重置所有页内表单默认值**：写成功改 `refresh_page_data`（只刷数据/摘要/$context.app），不丢其他分组未保存输入；筛选、重试、表格刷新保留页内输入（UI-32）。
+- **R2-UI-4 [Should][已验证] 批处理/分批部分失败处理**：partial failure 保留对话框并写回错误、`load_page_data` 刷新数据且保留勾选，chunk 取消已成功批次勾选并提示「已处理 N 项，随后失败…」；成功才关闭。
+- **R2-UI-5 [Should][已验证] CSV 公式注入**：`write_csv` 对 `=+-@\t\r'` 开头字符串加前导 `'`；server-app 导入端对 key/note 对称剥一个 `'`（仅 `'` 后紧跟危险字符或 `'`）；导出/转义/往返测试通过。
+- **R2-UI-6 [Should][已验证] 保存防重只记一个路径**：多标签轮流保存重复发送/假冲突；改每条文档在途 HashSet，回调只移除对应路径；`saving_tracks_each_document_independently` 通过。
+- **R2-UI-7 [Should][已验证] 筛选输入每按键即换槽导致非表格块 Spinner 抖动**：输入只留输入框，Enter/清空才提交 filters 并刷新；筛选订阅改用事件来源实体。
+- **R2-UI-8 [Should][已验证] 批处理在途 key 含 ids 可换勾选绕过**：`pending_key` 忽略本次勾选 ids；补测试。
+- **R2-UI-9 [Should][已验证] 「导出全部」在筛选下只导子集**：scope=="all" 忽略 `$filter`/`$local` 绑定（保留固定输入）；`export_all_ignores_page_filters` 通过；文档同步。
+- **R2-UI-10 [Should][已验证] 重载失败清空上一版可用目录/页面**：已有 catalog 时保留旧 catalog/page/center_label 并提示错误，首次加载失败用资源修复页；`failed_reload_keeps_a_loaded_catalog_and_first_load_gets_the_resource_page` 通过。
+- **R2-UI-11 [Should][已验证] 同一文本并发/重复打开覆盖草稿**：`doc_seq`/最后请求决定当前标签；测试通过。
+- **R2-UI-12 [Should][已验证] 重命名打开中的文件/目录缺校验**：与删除/移动一致先要求关闭相关标签；`tabs_under` 覆盖。
+- **R2-UI-13 [Should][已验证] Cloud edit/enable/delete 可用页面输入改写目标/旧修订**：强制当前软件 ID 与当前修订；`software_params` 覆盖。
+- **R2-UI-14 [Should][已验证] Cloud edit/enable 后标题栏软件列表未同步**：`apply_summary` 同步 `self.apps`。
+- **R2-UI-15 [Should][已验证] toggle 字段标签重复显示**：由复选框承担可见名称与读屏名称。
+- **R2-UI-16 [Should][已验证] UI-30..36 七项待办**：load/preflight 回调校验页面+对话框代次（切页/取消失效）；table_page 失败回滚 cursor/previous；手动刷新保留页内表单输入；bind 切换时关闭窗口层 dialog/sheet；image 块按需异步读取项目图片；CSV 导出确认覆盖直接替换（persist）；「更多操作」在无行 ID 时回退首列/标题/「该行」读屏名称。
+- **R2-UI-17 [Should/功能][已验证] U2/SC-5 导入分批（总量 2 MiB）**：解析命令 batch 声明（fields/max_items/max_bytes/max_total/sum/join）；TXT 非空行、CSV/TSV 引号感知按记录并每批重复表头（保留引号内换行、CRLF、剥离 BOM、UTF-8 字节计限）、JSON 数组/带 items 对象按条目序列化并保留顶层默认参数；超单记录/总量/批次数上界明确报错；逐批 preflight 汇总 sum/join 供确认，确认后每批用自身 plan 提交，失败提示「第 N 批预估失败（前 K 批已通过）」/「已处理 N/M 批、K 条，第 X 批失败」；6 个单测覆盖切批/表头/JSON/总量/汇总；未声明 batch 的命令仍单次提交。
+- **R2-UI-18 [Should/其他已验证]** 跨页导出所选单测、隐藏探针链接单测、导出可覆盖、重新验证地址禁用等均已落地。
+- **R2-UI-19 [Nice][待修] readonly number 字段**：对话框只读 number 仍以字符串写 values、内联只读 number 未存值；按 type 保留数字或解析。
+- **R2-UI-20 [Nice][待修] 绑定子路径与 `$local` 语义**：`$cursor.id` 取整个游标、`$form.a.b` 视为单键、`$local.<名>` 实为组件路径；需与 client-core 收紧 check_binding 并同步文档。
+- **其他待办**：explorer 与其它块并列/嵌套时只渲染 explorer（catalog/workbench 可限制 explorer 为页面唯一顶层组件）；`reload_scope` 在 scope_busy 时直接返回可能错过刚保存版本；批内跨批重复确认数量可能偏大（以实际提交 skipped 为准）；分批导入端到端（2 MiB、跨批重复、失败重试）未在临时空库实测。
+- 验证（client-ui 报告，主代理复验见下）：`cargo test --release --locked` 54 passed/2 ignored（复用旧计数时最终以主代理为准）；clippy `--all-targets --all-features -- --deny warnings` 通过；fmt 通过；配方 3 项通过；check-ai docs PASS。
+
+### Lua/C SDK
+
+二轮共 18 项（Must 0 / Should 13 / Nice 5），已修 17，保留待决 1：
+
+- **R2-SDK-1 [Should][已验证] 续期后等待中的业务调用被旧截止杀会话**（C/Lua 均有）：C `pthread_cond_timedwait` 超时即 break、until 不重算；Lua `pending:get` 单次等待；`realtime.read` 把略早于 clock 的 socket:read nil 当断线。修：每次等待按当前租约重算、仅 ETIMEDOUT 继续；read 以 nil=超时循环/""=关闭/errno 判定；假服务端续期：修前 Lua 1.99s 停止、C -2；修后 Lua 2.60s、C rc=0 且 stops=0。
+- **R2-SDK-2 [Should][已验证] 401 后 EOF 竞争报成网络错误**：C complete 对挂起请求 401 返回 401 给接收循环；Lua listen 先投递应答再以服务端原因 stop；修后 C on_stop 401、Lua on_stop「请重新登录」。
+- **R2-SDK-3 [Should][已验证] 识别新 `closed` 终态帧**：C 校验 status 400–599 并作为停止码；Lua 以 error 停止；无帧 EOF 仍兼容；探针通过。
+- **R2-SDK-4 [Should][已验证] C `traa_logout` 过期仍返回 0/on_stop(0)**：新增 had_session + 原子 stop_code；过期未停返 TRAA_SESSION，已停返保存原因，未登录/正常结束返 0；探针通过。
+- **R2-SDK-5 [Should][已验证] C confirm 200 缺/非法 valid_for 归为 SESSION**：先判 expiry==0 报 VERIFY，再判 old/end/CAS；CTest pending_cases。
+- **R2-SDK-6 [Should][已验证] C JSON 过宽**：接受 NUL 后尾随垃圾、NaN/Infinity/溢出；改为校验尾随仅 JSON 空白并递归拒绝非有限数；重复键保持 json-c 末值并注释；strict_cases 9 坏输入。
+- **R2-SDK-7 [Should][已验证] C logout/unbind 畸形 200 先 on_stop(0)**：置 done 前按共享校验函数验证 logged_out/unbound/remaining，非法 VERIFY 并返回 VERIFY；CTest 与假服务端通过。
+- **R2-SDK-8 [Should][已验证] C json-c 分配失败未检查**：新增 traa_detail_add 等检查并清理，失败返回 TRAA_SYSTEM；严格 C11 零警告+CTest（OOM 仅静态/逻辑）。
+- **R2-SDK-9 [Should][已验证] Lua 并发请求会话结束误报连接失败**：`link.stop_reason` 保存原因，current ~= link 时返回该原因；closed 探针返回「请重新登录」。
+- **R2-SDK-10 [Should][已验证] Lua logout 先 stop 后校验**：校验通过才 stop；畸形 200 on_stop「验证响应无效」；正常 true,nil,200。
+- **R2-SDK-11 [Should][已验证] Lua 登录协议/验签失败统一报连接失败**：区分验证响应无效/协议升级失败与连接/IO；错误公钥探针返回「验证响应无效」。
+- **R2-SDK-12 [Should][已验证] Lua call/unbind/logout 丢弃 status**：返回 `data/remaining/true, reason, status`（nil 本地/连接失败）；文档需同步（LUA-SDK.md 交 ops 后续补齐，见待办）。
+- **R2-SDK-13 [Should][已验证] Lua 参数顺序与数组/挑战校验**：call 先校验操作名/参数再 authorized；回调 params 要求 map；verify.challenge 校验 1–64 hex，非法 stop「验证响应无效」。
+- **R2-SDK-14 [Nice][已验证] C verify.challenge 超长/非 hex 曾 TRAA_INVALID**：改校验 1–64 hex 并报 TRAA_VERIFY。
+- **R2-SDK-15 [Nice][已验证] C unbind.remaining > INT_MAX 饱和接受**：按 int64 读取校验 0..UINT_MAX，超限 VERIFY。
+- **R2-SDK-16 [Nice][已验证] C 断线挂起 traa_call 返回 SESSION 而 on_stop NETWORK**：挂起请求返回 stop_code（无则 SESSION），与 on_stop 一致。
+- **R2-SDK-17 [Nice][已验证] CTest 覆盖扩展**：strict_cases（9 坏输入+空白+重复键）、pending_cases（坏/合法 confirm）、logout/unbind/remaining/challenge 用例；构建零警告、CTest 1/1 通过；clang-format dry-run 通过；luacheck sdk/lua 0/0；WSL 直跑 sdk-c.lua 与 Lua 套件 hpke/sdk-call/encrypted/online/duplex/sdk-timing 通过。
+- **R2-SDK-18 [Nice][待决]** Lua logout 在本地租约过期时返回 `nil,"请重新登录"`（C 返回 -4）：为两端一致保留现状，待产品统一；另两候选待办：`openssl.lua` 注释称密钥不经 Lua 环境不准确（X25519 共享密钥/HPKE key/AEAD 明文在 Lua 字符串中无法清零，应改注释/文档）；`events` 容量 16 满时 listen 无超时 put 阻塞，慢回调+≥16 推送会阻塞应答直到超时，待评估。
+- 文档同步点（待 ops 后续补）：`docs/LUA-SDK.md` 补第三返回值 status、closed 帧、on_stop 原因、challenge 校验、数组 params 拒绝、logout 过期返回约定；`sdk/c/README.md` 补重复 logout 返回上次终止原因；`sdk` 未在 CI 运行并发套件（见 R2-OPS-1）。
+
+### 脚本、发布、CI、文档
+
+二轮共 25 项（Must 1 / Should 19 / Nice 5），已修 24，待修 1（Must）：
+
+- **R2-OPS-1 [Must][待修] C11 并发/协议联调未进入 CI**：`sdk-c` job 仅 ctest（仅注册 lifecycle），`live.sh sdk-c`/`sdk-parallel`（8 线程×16 并发、回调替换）只在本地；尝试在 `traaauth:ci` 镜像编译因 Ubuntu 22.04 的 curl 7.81 < CMake 要求 7.85 失败，宿主机 24.04 编译产物又无法在 22.04 运行；已撤回会必挂的步骤。建议 sdk 在 `sdk/c/CMakeLists.txt` 注册 parallel 为 CTest，或改用满足 curl ≥7.85 的构建/运行镜像再接入；当前 CI 覆盖与文档声明不符。
+- **R2-OPS-2 [Should][已验证] AGENTS.md 产品契约过期**：「软件中心」「标签」等改为当前「管理软件」开始页、管理服务器页/已保存列表切换、现有页面清单；保留长期约束。
+- **R2-OPS-3 [Should][已验证] release.yml 校验和 glob**：显式数组 `sha256sum -- "${expected[@]}"` + `sha256sum --check --strict SHA256SUMS`；actionlint 0 发现。
+- **R2-OPS-4 [Should][已验证] run-container.sh 手动源码挂载仍依赖 rocks 源**：缺 `.rocks` 时校验 SHA-256 后从固定标签源码 `tt rocks make`；容器实测构建 lib.so 与 version.lua=1.9.1（最后 exec docker 因容器无 docker 未跑）。
+- **R2-OPS-5 [Should][已验证] traaauth wrapper 不读 service.env 的 TRAAUTH_DATA/TRAAUTH_CONTAINER**：设置 TRAAUTH_DATA 时 `sudo traaauth backup` 会绕过外部数据保护、生成缺数据库/签名身份的归档并报成功；自定义容器名使 status/healthy/backup 保护/https.sh docker port 用错容器。已让 wrapper 读取导出两变量，https.sh 用 `${TRAAUTH_CONTAINER:-traaauth}`；模拟 systemctl/docker 实测通过，README 同步。
+- **R2-OPS-6 [Should][已验证] backup.sh restore 解包失败留下半成品目录**：加失败清理 trap；模拟 tar 失败验证目录被删。
+- **R2-OPS-7 [Should][已验证] CI 抓不到部署/发布回归**：`server-test` 新增 `bash server/tests/live.sh deployment` 与 `scripts/package_server.sh + sha256sum -c`；本地实测发布包 OK；DEVELOPING 同步。
+- **R2-OPS-8 [Should][已验证] traaauth backup 被 SIGINT/SIGTERM 打断服务不恢复**（dash 不执行 EXIT trap）：加 `trap 'exit 130' HUP INT TERM`；以进程组发 TERM 实测退出码 130 且日志出现 `start traaauth.service`、「原服务已重新启动」。
+- **R2-OPS-9 [Should][已验证] backup 收进符号链接的 server/data/resources**：create 拒绝符号链接 data/resources，restore 检查归档内必须是目录条目且无同名符号链接/文件；两类归档均被拒且不创建目标目录。
+- **R2-OPS-10 [Should][已验证] install/https 先 APT 装旧版本再检查门槛**：不再 APT 安装旧 docker.io，Docker 缺失直接给官方安装指引；https.sh 安装任何包前检查 Certbot 5.4+ 与续期定时器；`check_docker` 对 24.0.7 stub 拒绝；README/QUICK-START/RELEASE 同步。
+- **R2-OPS-11 [Should][已验证] install_service 中途失败留下 traaauth 账户**：EXIT trap 在部署落地前删除本次创建的用户/组；README 中断表更新。
+- **R2-OPS-12 [Should][已验证] 基础镜像浮动 tag**：Dockerfile 两处 FROM 与 run-container.sh 固定 `tarantool/tarantool:3.9.0@sha256:e6550284…fb5e`（取自 RepoDigests），RELEASE 写明升级时获取与同步替换 digest 的方法；未实测新 digest 的 docker build。
+- **R2-OPS-13 [Should][已验证] PR 只跑 Ubuntu、打包脚本仅 tag 才跑**：CI 新增 `platform-smoke`（PR 时 Windows/macOS `cargo check --locked --workspace --all-targets`，30 分钟），Linux test 在 make build 后跑一次 `package_desktop.py`；ci-ok 纳入新 job（未在 GitHub 实测）。
+- **R2-OPS-14 [Nice][已验证] 禁用 IPv6 主机 https 写死 `listen [::]`**：按 `/proc/net/if_inet6` 决定是否生成；预览输出正常。
+- **R2-OPS-15 [Should][已验证] Release 安装说明绕过校验**：改为先下载 install.sh + SHA256SUMS、`sha256sum -c --ignore-missing SHA256SUMS` 再执行；README/QUICK-START 同步。
+- **R2-OPS-16~24 [Should/Nice][已验证] 文档-实现一致性 9 项**（deep-docs）：QUICK-START 验证授权改「在线会话」页/行更多菜单「断开会话」；「生成」改「生成卡密」；API dashboard `day` 为按 offset 本地日历日 `YYYY-MM-DD`、NATIVE 趋势口径同步；integration 仅校验地址格式不发起 TLS/网络；软件 ID/公钥入口改为管理软件列表与终端接入 signing_key；README「服务器工具」→「管理服务器」页「服务器资源」、「服务器日志」→「运行日志」；NATIVE 重新验证改为重取 `/api/login`、等待/失败显示通用连接表单并保留地址；NATIVE/README/ARCHITECTURE/ENGINEERING 单窗口单连接、并行需多开实例；NATIVE list 本地搜索改「显式声明 id_path」、README 备份表补 `package_desktop.py`、`TraaAuth.sh`、`NATIVE.md`。
+- **R2-OPS-25 [Should][已验证] 队友行为同步文档**：batch 命令声明与分批导入（2 MiB/每批 1000 条/24 KiB/失败提示/跨批重复跳过）、manage 输入 256 KiB、6M 指令、固定 4s slice、dashboard_items 缓存、max_devices 1–200 与 64 KiB、gsub 内存预算、启动校验、保存临时文件命名、上传空闲 3 分钟重计、免费模式不需卡密、plan 不透明令牌、终态 closed 帧、会话清理语义、CSV 公式防护与导出全部不受筛选、概览一次扫描等已同步 API/NATIVE/README/CHANGELOG；文档同步项中 `docs/LUA-SDK.md` 的 SDK 二轮新增返回值/closed 帧/on_stop 原因等尚未补（见 R2-SDK 待办）。
+- 验证：`bash -n`/`sh -n` 全部脚本通过；ShellCheck 0.10.0 0 发现；actionlint 1.7.7 0 发现；zizmor 1.33.1 无发现；typos 1.53.0 通过；链接检查 17 md 无问题；`python3 script/check-ai docs` PASS；package_server + sha256sum -c 通过；信号/备份/安装 stub 模拟测试通过。未验证：新 digest docker build、新 CI job 实际运行时间/结果、真实 systemd/Certbot/Nginx 与 GitHub Actions 全链路、最新代码下重跑 deployment。
+
+### 第 2 轮验证记录（主代理收尾）
+
+- 桌面端（Windows Rust 1.100.1，WSL 调 `cargo.exe`）：`cargo fmt --all -- --check` 0 差异；`cargo clippy --locked --all-targets --all-features -- --deny warnings` 通过；`cargo clippy --locked -p traaauth-recipes --all-targets --all-features -- --deny warnings` 通过；`cargo test --release --locked` **54 passed / 0 failed / 2 ignored**；`cargo test --release --locked -p traaauth-recipes` 3 个交互测试通过；`cargo build --release --locked` 通过。
+- 隐藏窗口联调（`TRAAUTH_TEST_HIDDEN=1 TRAAUTH_TEST_IMAGE=traaauth:audit-after2 bash client/tests/live.sh`）：`live::windows` 1 passed、`live::workbench` 1 passed（含新加对话框取消/代次/无草稿关闭探针步骤与既有全流程），`client_live_rc=0`。
+- 服务端（`TRAAUTH_TEST_IMAGE=traaauth:audit-after2 bash server/tests/live.sh data activity diagnostics hpke sandbox limits sdk-call workbench maintenance manage management projects online duplex encrypted sdk-timing`）：全部通过，`server_live_rc=0`；`bash server/tests/live.sh deployment` 通过（安装、发卡、备份、恢复一致、重启、独立目录恢复），`deployment_rc=0`。
+- 集成中发现并修复一个回归：logout/unbind 会唤醒推送使会话失效，新终态 `closed` 帧可能先于 logout 应答写出，客户端先收到 401 报「请重新登录」（`sdk-call.lua:199` 随机失败）；修复为 `link.ending` 期间推送收到 closed 时不再发送（由请求应答结束连接），复跑 sdk-call 与全套通过。
+- 依赖：`cargo-audit 0.23.0` exit 0（5 条 allowed warnings）；`cargo-deny 0.22.3 check advisories bans licenses sources` 全部 ok。
+- 文档与 Lua：`python3 script/check-ai docs` PASS（4 配方片段、6 个脚本单测）；`luacheck server sdk/lua` 0 warnings/0 errors（58 文件）；`stylua 2.7.0 --check server sdk/lua` 0 差异；`bash -n` 全脚本通过；typos/actionlint/zizmor/链接检查/ShellCheck 由 ops-docs 在收尾时实测通过；`scripts/package_server.sh` + `sha256sum -c` 通过。
+- 未在本地验证：新基础镜像 digest 的 `docker build`、新 CI 的 `platform-smoke` 与部署/打包步骤在 GitHub 上的实际运行、C11 SDK 并发套件（`live.sh sdk-c`/`sdk-parallel`）在 CI 的接入（见 R2-OPS-1）、真实 systemd/Certbot/Nginx 与公网链路、C SDK 的 Windows/macOS 构建、真实 GUI/读屏交互（隐藏联调已跑，Alert 按钮点击等仍为手动）、2 MiB 分批导入端到端大数据量实测。
+- 第 2 轮仍待修的高优先项：R2-SC-14（Lua 模式回溯可冻结 TX）、R2-T-14（自助解绑 1000+ 会话 500）、R2-T-15（4×9999 会话批量失效 422）、R2-SC-15（HTTP 头体超时/上限）、R2-SC-17/18（NaN/Inf、非 UTF-8 键值）、R2-SC-19（内部路径泄露）、R2-SC-16（登录限流）、R2-T-16/17（devices 空扫描、verify 放大）、R2-SC-20（测试缺口）与 R2-OPS-1（C11 并发进 CI）。

@@ -84,7 +84,7 @@ pub(super) fn render_list(
                             .label("重试")
                             .on_click(move |_, w, cx| {
                                 let entity = entity.clone();
-                                entity.update(cx, |s, cx| s.refresh_page(w, cx));
+                                entity.update(cx, |s, cx| s.refresh_page_data(w, cx));
                             }),
                     ),
             )
@@ -282,11 +282,16 @@ fn row_element(spec: &RowSpec, row: &Value, entity: &Entity<Studio>, cx: &App) -
     if !spec.actions.is_empty() {
         let commands = spec.actions.to_vec();
         let (entity, ctx, row) = (entity.clone(), ctx.clone(), row.clone());
-        let menu_label = if title.is_empty() {
-            "更多操作".to_owned()
+        let row_label = if title.is_empty() {
+            if id.is_empty() {
+                "该行".to_owned()
+            } else {
+                id.clone()
+            }
         } else {
-            format!("{title} 的更多操作")
+            title
         };
+        let menu_label = format!("{row_label} 的更多操作");
         trailing = trailing.child(
             Button::new(SharedString::from(format!("list-menu-{}-{id}", spec.at)))
                 .small()

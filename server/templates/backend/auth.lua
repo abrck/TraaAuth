@@ -5,12 +5,13 @@ local entitlement = require("backend.entitlement")
 local devices = require("backend.devices")
 
 local function login(ctx)
-    local key, device = ctx.input.key, devices.id(ctx)
-    if type(key) ~= "string" then
-        ctx.reject(403, "请输入卡密")
-    end
+    local device = devices.id(ctx)
     if ctx.settings.free_mode then
         return sessions.start(ctx, nil, device)
+    end
+    local key = ctx.input.key
+    if type(key) ~= "string" then
+        ctx.reject(403, "请输入卡密")
     end
     if #key < 1 or #key > 128 then
         ctx.reject(403, "授权无效")

@@ -1,4 +1,4 @@
--- 核心范围限额：public 输入 16 KiB、管理 invoke 输入 32 KiB，管理动作有更大的有界指令预算。
+-- 核心范围限额：public 输入 16 KiB、管理 invoke 输入 256 KiB，管理动作有更大的有界指令预算。
 local fio = require("fio")
 assert(not fio.stat("data") and not fio.stat("resources"), "请使用空白测试目录")
 assert(fio.mkdir("data"))
@@ -73,15 +73,26 @@ assert(
 )
 local _, over_status, over_reason = public("logout", input_of(16 * 1024 + 1))
 assert(over_status == 400 and over_reason:find("16 KiB", 1, true), tostring(over_reason))
--- 管理动作仍可超过 public 的 16 KiB，并恰好接受到 32 KiB。
+-- 管理动作仍可超过 public 的 16 KiB，并恰好接受到 256 KiB。
 local fine = assert(manage("activity", input_of(16 * 1024 + 1, { mode = "audit" })))
 assert(type(fine.items) == "table")
-local limit = assert(manage("activity", input_of(32 * 1024, { mode = "audit" })))
+local limit = assert(manage("activity", input_of(256 * 1024, { mode = "audit" })))
 assert(type(limit.items) == "table")
 local _, manage_status, manage_reason =
-    manage("activity", input_of(32 * 1024 + 1, { mode = "audit" }))
-assert(manage_status == 400 and manage_reason:find("32 KiB", 1, true), tostring(manage_reason))
+    manage("activity", input_of(256 * 1024 + 1, { mode = "audit" }))
+assert(manage_status == 400 and manage_reason:find("256 KiB", 1, true), tostring(manage_reason))
 
+-- JSON 数组不是对象参数：public 与管理动作都拒绝。
+local _, array_status, array_reason = public("logout", { "a", "b" })
+assert(
+    array_status == 400 and array_reason:find("JSON 对象参数", 1, true),
+    tostring(array_status) .. " " .. tostring(array_reason)
+)
+local _, manage_array, manage_array_reason = manage("activity", { "a", "b" })
+assert(
+    manage_array == 400 and manage_array_reason:find("JSON 对象参数", 1, true),
+    tostring(manage_array) .. " " .. tostring(manage_array_reason)
+)
 -- 指令预算：同一段循环在 public 用默认 20 万条拒绝，在管理动作可用更大预算完成。
 local sum = function(n)
     return (n * (n + 1)) / 2
@@ -97,5 +108,5 @@ assert(not over and over_code == 422 and tostring(over_limit):find("指令上限
 -- 超限回滚并恢复钩子：同一软件后续调用仍正常。
 assert(public("spin", { n = 10 }) and public("spin", { n = 10 }).total == 55)
 assert(apps.handle({ op = "delete", id = app.id, revision = app.revision }, app.id))
-print("Public 16 KiB / manage 32 KiB input limits and 200k / 6M instruction budgets verified")
+print("Public 16 KiB / manage 256 KiB input limits and 200k / 6M instruction budgets verified")
 os.exit(0)

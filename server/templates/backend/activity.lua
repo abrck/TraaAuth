@@ -62,20 +62,31 @@ function activity.record(ctx, secret, id, device, timeout, verify_interval, expi
     return session_id, slot
 end
 
--- 提前结束不改变保留截止时间。
-function activity.finish(ctx, info, status)
-    queue.clear(ctx, info.id)
+local function finish_session(ctx, info, status, queued)
+    if queued then
+        queue.clear(ctx, info.id)
+    end
     ctx.notify(info.id)
     info.status, info.ended = status, ctx.now
     ctx.live.set("recent:" .. info.id, info, info.deadline + 300 - ctx.now)
+end
+
+-- 提前结束不改变保留截止时间。
+function activity.finish(ctx, info, status)
+    finish_session(ctx, info, status, true)
 end
 
 function activity.invalidate(ctx, id)
     local prefix, rows, after = id .. "."
     repeat
         rows, after = ctx.live.page(prefix, after)
-        for _, row in ipairs(rows) do
-            activity.finish(ctx, row.value.info, "offline")
+        local keys = {}
+        for i, row in ipairs(rows) do
+            keys[i] = "pending:" .. row.value.info.id
+        end
+        local pending = ctx.live.get_many(keys)
+        for i, row in ipairs(rows) do
+            finish_session(ctx, row.value.info, "offline", pending[keys[i]] ~= nil)
         end
     until not after
     ctx.live.delete_prefix(prefix)
@@ -229,8 +240,7 @@ function activity.disconnect(ctx)
     end
     local info = ctx.live.get("recent:" .. id)
     local live = info and info.slot and ctx.live.get(info.slot)
-    local card = info and info.license and ctx.data.get("license:" .. info.license)
-    if not live or live.info.id ~= id or session_status(ctx, info, live, card) ~= "online" then
+    if not live or live.info.id ~= id then
         ctx.reject(409, "会话已结束")
     end
     activity.finish(ctx, info, "disconnected")

@@ -88,7 +88,11 @@ local fresh = login("A")
 invoke("client_call", call, 409)
 public(fresh, "reply", { items = { { id = pending.id, result = {} } } }, 409)
 assert(invoke("disconnect", { id = current("A").id }).closed)
-rt.closed(fresh, 0.6)
+local ended = rt.closed(fresh, 0.6)
+assert(
+    ended and ended.type == "closed" and ended.status == 401 and type(ended.error) == "string",
+    "主动断开的会话应收到终态帧"
+)
 print(
     "One-use confirmation, previous login invalidated, pending call cleared, disconnect observed OK"
 )

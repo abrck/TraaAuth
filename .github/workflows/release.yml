@@ -113,10 +113,12 @@ jobs:
         with:
           merge-multiple: true
           path: artifacts
-      - name: 生成合并校验和
+      - name: 生成并校验合并校验和
         run: |
           cd artifacts
-          sha256sum TraaAuth.exe *.zip install.sh > SHA256SUMS
+          expected=(TraaAuth.exe TraaAuth-Linux-portable.zip TraaAuth-SDK.zip install.sh)
+          sha256sum -- "${expected[@]}" > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
       - name: 发布 GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -126,12 +128,17 @@ jobs:
           Windows 用户下载 TraaAuth.exe 即可运行。先升级服务端，再连接新客户端。
 
           ## 在服务器上安装
-          在运行 systemd 的 Linux 服务器上，以 root 或有 sudo 权限的账户安装 $TAG。没有 APT 时，请先安装 Git 和 Docker Engine 28+ 并启动 Docker。请确认当前目录没有同名的 install.sh。
+          在运行 systemd 的 Linux 服务器上，以 root 或有 sudo 权限的账户安装 $TAG。请先安装并启动 Docker Engine 28+；缺少 Git 且系统有 APT 时安装器会补装，没有 APT 时请先安装 Git。请确认当前目录没有同名的 install.sh。
+
+          先下载安装脚本和校验和文件并核对，再运行安装器：
 
           ~~~bash
-          curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh && bash install.sh
+          curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh
+          curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/SHA256SUMS
+          sha256sum -c --ignore-missing SHA256SUMS
+          bash install.sh
           ~~~
 
-          公网管理需要 Nginx、curl、Certbot 5.4+ 和自动续期定时器。放行 TCP 80，向管理电脑开放 TCP 18080。按提示填写公网 IPv4 并输入 y 确认，保存管理地址和令牌。也可以先核对附件 install.sh 的 SHA-256 后用 Bash 运行。
+          其中 --ignore-missing 会跳过发布页上其他未下载的产物；只使用本次发布页的同名文件。公网管理需要 Nginx、curl、Certbot 5.4+ 和自动续期定时器。请先安装 Certbot 5.4+ 和自动续期定时器，Nginx 和 curl 可由安装器按需通过 APT 补装。放行 TCP 80，向管理电脑开放 TCP 18080。按提示填写公网 IPv4 并输入 y 确认，保存管理地址和令牌。
           EOF
           gh release create "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --notes-file install-notes.md --generate-notes --verify-tag

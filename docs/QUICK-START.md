@@ -12,20 +12,23 @@
 
 使用 root 或有 sudo 权限的账户登录 Linux 服务器。自动安装通过 systemd 管理服务。没有 systemd 时，按[从源码启动](#从源码启动)部署。
 
-- 公网管理需要 Nginx、curl、Certbot 5.4+ 和自动续期定时器。提前放行 TCP 80 供证书签发和续期，TCP 18080 建议只允许管理电脑的公网 IP。
+- 公网管理需要 Nginx、curl、Certbot 5.4+ 和自动续期定时器。Certbot 5.4+ 需预先按官方方式安装并配置自动续期；Nginx 和 curl 可由安装器按需通过 APT 补装。提前放行 TCP 80 供证书签发和续期，TCP 18080 建议只允许管理电脑的公网 IP。
 - 本机管理端口默认 8080，授权端口默认 8081，可[指定其他端口](../server/README.md#自动安装)。建议为 `/opt` 预留至少 2 GiB。已有 TraaAuth 实例请按[升级流程](../server/README.md#升级前检查数据和客户端)处理。
-- 发布版安装需要 Git 和 Docker Engine 28+。安装器可通过 APT 补装缺少的包。没有 APT 时，请先安装这两项并启动 Docker。
-- 构建需要访问 GitHub、Docker Hub、容器内的系统软件源和 Tarantool 软件源。基础镜像提供 amd64 和 arm64 版本。
+- 发布版安装需要 Docker Engine 28+，请先安装并启动；缺少 Git 且系统有 APT 时安装器会补装，没有 APT 时请先安装 Git。安装器不会升级或补装 Docker，版本低于 28 会直接退出并给出官方安装指引。
+- 构建需要访问 GitHub、Docker Hub、容器内的系统软件源和 Tarantool 软件源。基础镜像固定到 RepoDigest，提供 amd64 和 arm64 版本。
 
-在没有同名 `install.sh` 的目录中运行以下命令。
+在没有同名 `install.sh` 的目录中下载脚本和校验和，核对后运行：
 
 ```bash
-curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.sh && bash install.sh
+curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.sh
+curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/SHA256SUMS
+sha256sum -c --ignore-missing SHA256SUMS
+bash install.sh
 ```
 
 按提示填写服务器公网 IPv4 并输入 `y` 确认。安装器设置开机启动并申请证书。保存显示的管理地址和令牌。
 
-如需先校验安装脚本，请从同一发布页下载 `install.sh` 和 `SHA256SUMS`，[核对校验和](RELEASE.md#发布文件)后再用 Bash 运行脚本。
+`--ignore-missing` 会跳过发布页上其他未下载的产物；只使用本次发布页的同名文件，详见[核对校验和](RELEASE.md#发布文件)。
 
 使用完整源码时，在仓库根目录运行 `bash server/install.sh`。安装中断时先看[恢复步骤](../server/README.md#安装中断)。
 
@@ -35,7 +38,7 @@ curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.s
 
 1. Windows 直接运行 `TraaAuth.exe`。Linux 解压便携包，运行 `TraaAuth/TraaAuth`。桌面程序连接后向服务器获取工作台配置。
 2. 在同一窗口填写安装器显示的管理地址（如 `https://192.0.2.10:18080`），按 Enter 加载登录页，再填写管理令牌并点「连接」。进入「管理软件」后，点「新建软件」，填写软件名称，点「新建软件」。
-3. 在「管理软件」列表中点行尾箭头（或直接点该行）进入软件。在「卡密管理」点「生成卡密」，保留默认的 1 张和时长，点「生成」并复制测试卡。点标题栏的软件名称可切换软件，点「管理软件」返回。
+3. 在「管理软件」列表中点行尾箭头（或直接点该行）进入软件。在「卡密管理」点「生成卡密」，保留默认的 1 张和时长，再点对话框中的「生成卡密」并复制测试卡。点标题栏的软件名称可切换软件，点「管理软件」返回。
 
 首次成功登录会激活限时卡，默认还会绑定设备。请为客户另发新卡。
 
@@ -63,8 +66,8 @@ curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.s
 
 默认每张卡只有一个并发名额。先退出示例，再用自己的程序验证。C11 示例按回车退出，Lua 示例 12 秒后自动退出。
 
-1. **登录并续验**　用测试卡登录，确认能导出。在管理端打开「会话」，默认配置下等约 10 秒再点「刷新」。同一行的「最近活动」应晚于「登录时间」。
-2. **断开会话**　保持程序运行。在该行点「选择会话」，再点「断开会话」并确认。等 SDK 报告会话结束，再尝试导出，程序应提示重新登录。
+1. **登录并续验**　用测试卡登录，确认能导出。在软件工作区的「在线会话」页，默认配置下等约 10 秒再点「刷新」。同一行的「最近活动」应晚于「登录时间」。
+2. **断开会话**　保持程序运行。在该行点行尾的更多菜单，点「断开会话」并确认。等 SDK 报告会话结束，再尝试导出，程序应提示重新登录。
 3. **重新登录**　用原卡和同一设备标识登录，确认可以再次导出。断开会话会释放并发名额，保留设备绑定。
 
 ## 公网上线

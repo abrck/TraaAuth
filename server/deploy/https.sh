@@ -42,10 +42,12 @@ directory=/etc/letsencrypt/live/traaauth-$domain
 if [[ ! $backend =~ ^[1-9][0-9]{0,4}$ ]] || (( backend > 65535 )); then
     fail '上游端口须为 1 到 65535 的整数。'
 fi
+ipv6_listen='    listen [::]:80;'
+if [ ! -s /proc/net/if_inet6 ]; then ipv6_listen=''; fi
 http=$(cat <<EOF
 server {
     listen 80;
-    listen [::]:80;
+$ipv6_listen
     server_name $domain;
     location ^~ /.well-known/acme-challenge/ { root $webroot; }
     location / { return 404; }
@@ -62,8 +64,10 @@ if $management; then
 else
     block=$(sed -n '/^upstream traaauth_public {/,$p' "$template" |
         sed -e "s/api\.example\.test/$domain/g" \
-            -e "s/127\.0\.0\.1:8081;/127.0.0.1:$backend;/" \
-            -e '/listen 443 ssl;/a\    listen [::]:443 ssl;')
+            -e "s/127\.0\.0\.1:8081;/127.0.0.1:$backend;/")
+    if [ -s /proc/net/if_inet6 ]; then
+        block=$(sed -e '/listen 443 ssl;/a\    listen [::]:443 ssl;' <<< "$block")
+    fi
     [[ $block == *'/api/realtime'* && $block != *'/api/manage'* && $block != *'/api/login'* ]] || fail '请检查授权站点模板。'
 fi
 block=$(sed -e "s|/etc/nginx/traaauth/fullchain.pem|$directory/fullchain.pem|g" \
@@ -103,6 +107,23 @@ for path in "$site" "$directory"; do
     fi
     [[ ! -e $path && ! -L $path ]] || fail "$path 已存在，请按 --preview 的输出手动合并。"
 done
+renewal_timer=''
+if $management; then
+    command -v certbot >/dev/null ||
+        fail '公网管理需要预先安装 Certbot 5.4 或更高版本（https://certbot.eff.org/），再重新运行。'
+    version=$(certbot --version 2>&1)
+    if [[ ! $version =~ certbot[[:space:]]+([0-9]+)\.([0-9]+) ]] ||
+        (( BASH_REMATCH[1] < 5 || (BASH_REMATCH[1] == 5 && BASH_REMATCH[2] < 4) )); then
+        fail 'IP 证书需要 Certbot 5.4 或更高版本，请升级后重新运行。'
+    fi
+    for timer in certbot.timer certbot-renew.timer snap.certbot.renew.timer; do
+        if systemctl cat "$timer" >/dev/null 2>&1; then
+            renewal_timer=$timer
+            break
+        fi
+    done
+    [[ -n $renewal_timer ]] || fail 'IP 证书有效期短，请先配置 Certbot 自动续期定时器。'
+fi
 packages=()
 if command -v nginx >/dev/null; then
     check_site
@@ -123,7 +144,7 @@ if $management; then
     busy=$(ss -Hltn 'sport = :18080')
     [[ -z $busy ]] || fail '18080 已被占用。请先核对原服务，未修改配置。'
     if ! $prepare; then
-        [[ $(docker port traaauth 8080/tcp) == "127.0.0.1:$backend" ]] || fail '请核对管理端口的本机映射。'
+        [[ $(docker port "${TRAAUTH_CONTAINER:-traaauth}" 8080/tcp) == "127.0.0.1:$backend" ]] || fail '请核对管理端口的本机映射。'
     fi
     if ! $prepare; then echo "将配置 https://$domain:$tls_port 管理入口。"; fi
 else
@@ -137,19 +158,6 @@ if (( ${#packages[@]} )); then
     check_site
 fi
 if $management; then
-    version=$(certbot --version 2>&1)
-    if [[ ! $version =~ certbot[[:space:]]+([0-9]+)\.([0-9]+) ]] ||
-        (( BASH_REMATCH[1] < 5 || (BASH_REMATCH[1] == 5 && BASH_REMATCH[2] < 4) )); then
-        fail 'IP 证书需要 Certbot 5.4 或更高版本，请升级后重新运行。'
-    fi
-    renewal_timer=''
-    for timer in certbot.timer certbot-renew.timer snap.certbot.renew.timer; do
-        if systemctl cat "$timer" >/dev/null 2>&1; then
-            renewal_timer=$timer
-            break
-        fi
-    done
-    [[ -n $renewal_timer ]] || fail 'IP 证书有效期短，请先配置 Certbot 自动续期定时器。'
     if $prepare; then exit 0; fi
     systemctl enable --now "$renewal_timer"
 fi

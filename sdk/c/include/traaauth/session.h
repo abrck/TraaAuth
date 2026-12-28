@@ -9,6 +9,7 @@
 
 #include "callbacks.h"
 #include "transport.h"
+#include <limits.h>
 #ifdef _WIN32
 #include <process.h>
 #endif
@@ -36,6 +37,7 @@ typedef struct traa_detail_pending {
 static inline void traa_detail_stop(traa_client* c, int reason) {
     if (!atomic_exchange(&c->deadline, 0LL))
         return;
+    atomic_store(&c->stop_code, reason);
     traa_detail_lock(c);
 #ifdef _WIN32
     shutdown(c->wire.fd, SD_BOTH);
@@ -59,6 +61,25 @@ static inline long long traa_detail_expiry(json_object* data, long long start) {
                                            : 0;
 }
 
+/* logout/unbind 的 200 结果字段由接收线程与前台共用同一判断。 */
+static inline int traa_detail_logout_ok(json_object* data) {
+    return traa_detail_true_field(data, "logged_out");
+}
+
+static inline int traa_detail_unbind_ok(json_object* data,
+                                        unsigned* remaining) {
+    json_object* left= traa_detail_field(data, "remaining");
+    if (!traa_detail_true_field(data, "unbound") ||
+        !json_object_is_type(left, json_type_int))
+        return 0;
+    int64_t value= json_object_get_int64(left);
+    if (value < 0 || value > (int64_t)UINT_MAX)
+        return 0;
+    if (remaining)
+        *remaining= (unsigned)value;
+    return 1;
+}
+
 /* 写锁下分配请求 ID，避免与并发的整帧写入交错。 */
 static inline int traa_detail_next_id(traa_client* c) {
     c->next_id= c->next_id == INT32_MAX ? 1 : c->next_id + 1;
@@ -74,11 +95,13 @@ static inline int traa_detail_send(traa_client* c, const char* action,
     if (!input || strlen(traa_detail_json_text(input)) > 16384)
         return TRAA_INVALID;
     json_object* msg= json_object_new_object();
-    json_object_object_add(msg, "id", json_object_new_int(id));
-    json_object_object_add(msg, "action", json_object_new_string(action));
-    json_object_object_add(msg, "input", json_object_get(input));
-    int rc= traa_detail_write_frame(c, msg, 1, until);
-    json_object_put(msg);
+    int rc= TRAA_SYSTEM;
+    if (msg && traa_detail_add(msg, "id", json_object_new_int(id)) &&
+        traa_detail_add(msg, "action", json_object_new_string(action)) &&
+        traa_detail_add(msg, "input", json_object_get(input)))
+        rc= traa_detail_write_frame(c, msg, 1, until);
+    if (msg)
+        json_object_put(msg);
     return rc;
 }
 
@@ -87,6 +110,7 @@ static inline int traa_detail_exchange(traa_client* c, const char* action,
     traa_detail_pending req;
     req.action= action;
     req.result= NULL;
+    req.detail[0]= 0;
 #ifdef _WIN32
     InitializeConditionVariable(&req.ready);
 #else
@@ -103,7 +127,8 @@ static inline int traa_detail_exchange(traa_client* c, const char* action,
     if (init)
         return TRAA_SYSTEM;
 #endif
-    long long until= traa_detail_now_ms() + 5000;
+    long long start= traa_detail_now_ms();
+    long long until= start + 5000;
     long long expiry= atomic_load(&c->deadline);
     if (expiry < until)
         until= expiry;
@@ -126,11 +151,18 @@ static inline int traa_detail_exchange(traa_client* c, const char* action,
     } else {
         traa_detail_lock(c);
         while (req.id && traa_authorized(c)) {
-            long long ms= until - traa_detail_now_ms();
+            /* 等待期间的 confirm 可能续期：每次按当前租约截止与发起后 5
+             * 秒重算。
+             */
+            long long bound= atomic_load(&c->deadline);
+            if (bound > start + 5000)
+                bound= start + 5000;
+            long long ms= bound - traa_detail_now_ms();
             if (ms <= 0)
                 break;
 #ifdef _WIN32
-            if (!SleepConditionVariableCS(&req.ready, &c->lock, (DWORD)ms))
+            if (!SleepConditionVariableCS(&req.ready, &c->lock, (DWORD)ms) &&
+                GetLastError() != ERROR_TIMEOUT)
                 break;
 #else
             struct timespec when;
@@ -138,7 +170,8 @@ static inline int traa_detail_exchange(traa_client* c, const char* action,
             when.tv_nsec+= (long)(ms % 1000) * 1000000L;
             when.tv_sec+= (time_t)(ms / 1000 + when.tv_nsec / 1000000000L);
             when.tv_nsec%= 1000000000L;
-            if (pthread_cond_timedwait(&req.ready, &c->lock, &when))
+            int waited= pthread_cond_timedwait(&req.ready, &c->lock, &when);
+            if (waited && waited != ETIMEDOUT)
                 break;
 #endif
         }
@@ -146,7 +179,9 @@ static inline int traa_detail_exchange(traa_client* c, const char* action,
         while (*p != &req)
             p= &(*p)->next;
         *p= req.next;
-        rc= req.id ? (traa_authorized(c) ? TRAA_NETWORK : TRAA_SESSION)
+        int ended= atomic_load(&c->stop_code);
+        rc= req.id ? (traa_authorized(c) ? TRAA_NETWORK
+                                         : (ended ? ended : TRAA_SESSION))
                    : req.status;
         *out= req.result;
         if (rc > 0)
@@ -187,9 +222,11 @@ static inline int traa_detail_submit(traa_client* c, int confirm,
 static inline int traa_detail_send_replies(traa_client* c,
                                            json_object* replies) {
     json_object* input= json_object_new_object();
-    json_object_object_add(input, "items", json_object_get(replies));
-    int rc= traa_detail_submit(c, 0, input);
-    json_object_put(input);
+    int rc= TRAA_SYSTEM;
+    if (input && traa_detail_add(input, "items", json_object_get(replies)))
+        rc= traa_detail_submit(c, 0, input);
+    if (input)
+        json_object_put(input);
     return rc;
 }
 
@@ -201,6 +238,8 @@ static inline int traa_detail_handle_calls(traa_client* c, json_object* msg) {
     if (!count || count > 16)
         return TRAA_VERIFY;
     json_object* replies= json_object_new_array();
+    if (!replies)
+        return TRAA_SYSTEM;
     size_t overhead= strlen("{\"items\":[]}"), bytes= overhead;
     int rc= TRAA_OK;
     for (size_t i= 0; i < count; i++) {
@@ -221,14 +260,27 @@ static inline int traa_detail_handle_calls(traa_client* c, json_object* msg) {
             break;
         }
         json_object* reply= notify ? NULL : json_object_new_object();
-        traa_detail_dispatch(c, item, reply);
+        if (!notify && !reply) {
+            rc= TRAA_SYSTEM;
+            break;
+        }
+        if (traa_detail_dispatch(c, item, reply)) {
+            if (reply)
+                json_object_put(reply);
+            rc= TRAA_SYSTEM;
+            break;
+        }
         if (notify)
             continue;
         size_t len= strlen(traa_detail_json_text(reply));
         if (len + overhead > 16384) {
             json_object_object_del(reply, "result");
-            json_object_object_add(reply, "error",
-                                   json_object_new_string("result too large"));
+            if (!traa_detail_add(reply, "error",
+                                 json_object_new_string("result too large"))) {
+                json_object_put(reply);
+                rc= TRAA_SYSTEM;
+                break;
+            }
             len= strlen(traa_detail_json_text(reply));
         }
         if (bytes + len > 16384) {
@@ -239,14 +291,23 @@ static inline int traa_detail_handle_calls(traa_client* c, json_object* msg) {
             }
             json_object_put(replies);
             replies= json_object_new_array();
+            if (!replies) {
+                rc= TRAA_SYSTEM;
+                break;
+            }
             bytes= overhead;
         }
-        json_object_array_add(replies, reply);
+        if (json_object_array_add(replies, reply)) {
+            json_object_put(reply);
+            rc= TRAA_SYSTEM;
+            break;
+        }
         bytes+= len + 1;
     }
-    if (!rc && json_object_array_length(replies))
+    if (!rc && replies && json_object_array_length(replies))
         rc= traa_detail_send_replies(c, replies);
-    json_object_put(replies);
+    if (replies)
+        json_object_put(replies);
     return rc;
 }
 
@@ -256,14 +317,27 @@ static inline int traa_detail_handle_message(traa_client* c, json_object* msg) {
         return TRAA_VERIFY;
     if (!strcmp(type, "batch"))
         return traa_detail_handle_calls(c, msg);
-    if (strcmp(type, "verify") || !traa_detail_text_field(msg, "challenge"))
+    if (!strcmp(type, "closed")) {
+        json_object* status= traa_detail_field(msg, "status");
+        int code= json_object_get_int(status);
+        if (!json_object_is_type(status, json_type_int) || code < 400 ||
+            code > 599)
+            return TRAA_VERIFY;
+        return code;
+    }
+    const char* challenge= traa_detail_text_field(msg, "challenge");
+    if (strcmp(type, "verify") || !challenge || !*challenge ||
+        strlen(challenge) > 64 ||
+        strspn(challenge, "0123456789abcdefABCDEF") != strlen(challenge))
         return TRAA_VERIFY;
     json_object* input= json_object_new_object();
-    json_object_object_add(
-        input, "challenge",
-        json_object_get(traa_detail_field(msg, "challenge")));
-    int rc= traa_detail_submit(c, 1, input);
-    json_object_put(input);
+    int rc= TRAA_SYSTEM;
+    if (input &&
+        traa_detail_add(input, "challenge",
+                        json_object_get(traa_detail_field(msg, "challenge"))))
+        rc= traa_detail_submit(c, 1, input);
+    if (input)
+        json_object_put(input);
     return rc;
 }
 
@@ -286,10 +360,13 @@ static inline int traa_detail_complete(traa_client* c, json_object* msg,
         if (job->confirm) {
             if (!rc) {
                 long long old= atomic_load(&c->deadline),
-                          end= traa_detail_expiry(data, job->start);
-                if (old <= traa_detail_now_ms() ||
-                    end <= traa_detail_now_ms() ||
-                    !atomic_compare_exchange_strong(&c->deadline, &old, end))
+                          end= traa_detail_expiry(data, job->start),
+                          now= traa_detail_now_ms();
+                if (!end)
+                    rc= TRAA_VERIFY;
+                else if (old <= now || end <= now ||
+                         !atomic_compare_exchange_strong(&c->deadline, &old,
+                                                         end))
                     rc= TRAA_SESSION;
             }
         } else if (rc == 409)
@@ -312,12 +389,25 @@ static inline int traa_detail_complete(traa_client* c, json_object* msg,
     /* 唤醒调用方前移交结果，避免两个线程同时释放 json-c 的引用。 */
     if (req->result)
         json_object_object_del(msg, "data");
+    /* 结束动作的 200 结果在置 done 前校验，非法响应以 VERIFY 停止且前台同码。
+     */
+    if (!req->status && ((!strcmp(req->action, "logout") &&
+                          !traa_detail_logout_ok(req->result)) ||
+                         (!strcmp(req->action, "unbind") &&
+                          !traa_detail_unbind_ok(req->result, NULL)))) {
+        json_object_put(req->result);
+        req->result= NULL;
+        req->status= TRAA_VERIFY;
+    }
     *done= !req->status &&
            (!strcmp(req->action, "logout") || !strcmp(req->action, "unbind"));
+    int status= req->status;
     req->id= 0;
     traa_detail_signal(req);
     traa_detail_unlock(c);
-    return TRAA_OK;
+    /* 401 与验证失败由接收线程直接结束会话，避免随后读到 EOF 报成网络错误。
+     */
+    return status == 401 || status < 0 ? status : TRAA_OK;
 }
 
 #ifdef _WIN32

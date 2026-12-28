@@ -29,7 +29,7 @@ local function start_session(ctx, id, device, expires)
     }
 end
 
-local function check_session(ctx)
+local function valid_session(ctx)
     local session = ctx.session
     if type(session) ~= "string" or #session > 146 then
         ctx.reject(401, "请重新登录")
@@ -45,10 +45,18 @@ local function check_session(ctx)
     if not live or live.digest ~= ctx.sha256(secret) then
         ctx.reject(401, "请重新登录")
     end
+    return slot, live
+end
+
+local function check_session(ctx)
+    local slot, live = valid_session(ctx)
     local card
     if live.info.license then
         card = entitlement.check_license(ctx, live.info.license)
-        live.info.license_expires = card.expires
+        if live.info.license_expires ~= card.expires then
+            live.info.license_expires = card.expires
+            ctx.live.set(slot, live, live.info.deadline - ctx.now)
+        end
     end
     return slot, live, card
 end
@@ -72,7 +80,7 @@ local function for_license(ctx, id, after)
 end
 
 local function logout(ctx)
-    local slot, live = check_session(ctx)
+    local slot, live = valid_session(ctx)
     activity.finish(ctx, live.info, "logout")
     ctx.live.delete(slot)
     activity.audit(ctx, "退出", live.info.license, live.info.device, live.info.id)
@@ -80,7 +88,7 @@ local function logout(ctx)
 end
 
 local function close(ctx)
-    local slot, live = check_session(ctx)
+    local slot, live = valid_session(ctx)
     activity.finish(ctx, live.info, "offline")
     ctx.live.delete(slot)
     return { closed = true }

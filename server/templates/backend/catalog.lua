@@ -7,8 +7,8 @@ end
 
 local statuses = { unused = true, active = true, expired = true, frozen = true, banned = true }
 
-local function license_rows(ctx, after)
-    if after ~= nil and (type(after) ~= "string" or #after ~= 64 or after:find("[^%x]")) then
+local function license_rows(ctx, after, shared_counts)
+    if after ~= nil and (type(after) ~= "string" or #after ~= 64 or after:find("[^0-9a-f]")) then
         ctx.reject(400, "分页位置无效")
     end
     local rows, cursor = ctx.data.page("license:", after and "license:" .. after)
@@ -17,11 +17,11 @@ local function license_rows(ctx, after)
         local card = row.value
         card.id = row.key:sub(9)
         card.status = entitlement.license_status(card, ctx.now)
-        if card.status == "active" then
+        if not shared_counts and card.status == "active" then
             first, last = first or card.id, card.id
         end
     end
-    local counts = first and ctx.live.counts(first .. ".", last .. ".")
+    local counts = shared_counts or (first and ctx.live.counts(first .. ".", last .. "."))
     for index, row in ipairs(rows) do
         local card = row.value
         card.sessions = card.status == "active" and (counts[card.id .. "."] or 0) or 0
@@ -206,7 +206,7 @@ local function query_integer(value)
     return value
 end
 
-local function dashboard(ctx)
+local function dashboard_input(ctx)
     local days, offset = query_integer(ctx.input.days), query_integer(ctx.input.offset)
     if days == nil then
         days = 30
@@ -217,6 +217,10 @@ local function dashboard(ctx)
     if not integer(days, 1, 366) or not integer(offset, -840, 840) then
         ctx.reject(400, "请选择 1–366 天的时间范围")
     end
+    return days, offset
+end
+
+local function dashboard_scan(ctx, days, offset)
     local today = math.floor((ctx.now + offset * 60) / 86400)
     local start_day = today - days + 1
     local slots, items = {}, {}
@@ -230,10 +234,12 @@ local function dashboard(ctx)
     end
     local counts = { unused = 0, active = 0, expired = 0, banned = 0, frozen = 0 }
     local sessions, activated_count, total = ctx.live.count("free."), 0, 0
+    -- 一次取全范围按卡分组的在线会话数，避免每页卡密都做一次分组查询。
+    local live_counts = ctx.live.counts(string.rep("0", 64) .. ".", string.rep("f", 64) .. ".")
     local after
     repeat
         local rows
-        rows, after = license_rows(ctx, after)
+        rows, after = license_rows(ctx, after, live_counts)
         for _, card in ipairs(rows) do
             total = total + 1
             counts[card.status] = counts[card.status] + 1
@@ -260,4 +266,33 @@ local function dashboard(ctx)
     }
 end
 
-return { licenses = licenses, catalog = catalog, overview = overview, dashboard = dashboard }
+local DASHBOARD_TTL = 5
+
+local function dashboard_key(days, offset)
+    return "dashboard:" .. days .. ":" .. offset
+end
+
+local function dashboard(ctx)
+    local days, offset = dashboard_input(ctx)
+    local result = dashboard_scan(ctx, days, offset)
+    ctx.live.set(dashboard_key(days, offset), { items = result.items }, DASHBOARD_TTL)
+    return result
+end
+
+-- 概览页的趋势表紧随同名 dashboard 请求；短时复用该次扫描的按天明细，避免再扫全部卡密。
+local function dashboard_items(ctx)
+    local days, offset = dashboard_input(ctx)
+    local cached = ctx.live.get(dashboard_key(days, offset))
+    if cached then
+        return { items = cached.items }
+    end
+    return { items = dashboard_scan(ctx, days, offset).items }
+end
+
+return {
+    licenses = licenses,
+    catalog = catalog,
+    overview = overview,
+    dashboard = dashboard,
+    dashboard_items = dashboard_items,
+}

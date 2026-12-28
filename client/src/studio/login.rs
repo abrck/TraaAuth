@@ -267,18 +267,46 @@ impl Studio {
             let Some(current) = self.source.connection() else {
                 return;
             };
-            if let Err(error) = current.api.renew(&api) {
-                self.message = error;
-                self.focus_token(w, cx);
-                cx.notify();
-                return;
-            }
-            self.login = None;
+            let session_api = current.api.clone();
+            let verify = api.clone();
+            self.login_seq += 1;
+            let generation = self.login_seq;
+            self.scope_busy = true;
             self.message.clear();
-            self.reload_scope(w, cx);
-            // 401 失败的数据槽保留错误，目录未变时快照不会重载页面，这里重新请求当前页数据。
-            self.load_page_data(w, cx);
             cx.notify();
+            // 新令牌先用只读请求校验，确认有效后才替换当前会话凭据，错误令牌不生效。
+            self.run_async(
+                w,
+                cx,
+                move || verify.list_apps(None).map(|_| ()),
+                move |s, result, w, cx| {
+                    if s.login_seq != generation {
+                        return;
+                    }
+                    s.scope_busy = false;
+                    match result {
+                        Ok(()) => {
+                            if let Err(error) = session_api.renew(&api) {
+                                s.message = error;
+                                s.focus_token(w, cx);
+                                cx.notify();
+                                return;
+                            }
+                            s.login = None;
+                            s.message.clear();
+                            s.reload_scope(w, cx);
+                            // 401 失败的数据槽保留错误，目录未变时快照不会重载页面，这里重新请求当前页数据。
+                            s.load_page_data(w, cx);
+                            cx.notify();
+                        }
+                        Err(error) => {
+                            s.message = error;
+                            s.focus_token(w, cx);
+                            cx.notify();
+                        }
+                    }
+                },
+            );
             return;
         }
         self.login_seq += 1;
@@ -614,7 +642,7 @@ fn credentials(entity: &Entity<Studio>, label: &str, context: &LoginContext) -> 
                     Input::new(address)
                         .aria_label("管理地址")
                         .cleanable(!connected)
-                        .disabled(busy),
+                        .disabled(busy || connected),
                 ),
         )
         .child(

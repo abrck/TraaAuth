@@ -12,9 +12,17 @@ local function valid_name(name)
     return type(name) == "string" and #name <= 64 and name:match("^[%a_][%w_]*$")
 end
 
--- 回调结果须为具名字段的表（顶层键均为字符串），空表可接受。
+-- JSON 对象或顶层键均为字符串的普通表；解码的数组（__serialize="seq"）与强制数组化的表不接受。
 local function valid_object(value)
     if type(value) ~= "table" then
+        return false
+    end
+    local mt = getmetatable(value)
+    if
+        type(mt) == "table"
+        and rawget(mt, "__serialize") ~= nil
+        and rawget(mt, "__serialize") ~= "map"
+    then
         return false
     end
     for name in pairs(value) do
@@ -45,7 +53,7 @@ local function response(message)
     if type(message.data) ~= "table" then
         return nil, "验证响应无效"
     end
-    return message.data
+    return message.data, nil, 200
 end
 
 function sdk.new(app_id, options)
@@ -73,6 +81,7 @@ function sdk.new(app_id, options)
             return
         end
         current = nil
+        link.stop_reason = reason
         -- listen 阻塞在 socket 读取上，close 不会唤醒它；取消该 fiber 使其退出并释放旧连接。
         if link.listen and link.listen:id() ~= fiber.id() then
             pcall(link.listen.cancel, link.listen)
@@ -98,7 +107,8 @@ function sdk.new(app_id, options)
         if current ~= link or not client.authorized() then
             return nil, "请重新登录"
         end
-        local deadline = math.min(link.deadline, clock.monotonic() + 5)
+        local started = clock.monotonic()
+        local deadline = math.min(link.deadline, started + 5)
         -- 序号分配、加密和整帧写入共用一把锁。等待应答时释放，供其他 fiber 发包。
         if not link.writer:get(math.max(0, deadline - clock.monotonic())) then
             stop(link, "发送超时")
@@ -114,9 +124,26 @@ function sdk.new(app_id, options)
         link.pending[id] = { channel = pending, action = action }
         local ok = pcall(realtime.send, link, { id = id, action = action, input = input }, deadline)
         link.writer:put(true)
-        local message = ok and pending:get(math.max(0, deadline - clock.monotonic()))
+        local message
+        if ok then
+            while true do
+                -- confirm 可能续期租约：每次按当前租约截止和发起后 5 秒重算等待上限。
+                local wait_until = math.min(link.deadline, started + 5)
+                local now = clock.monotonic()
+                if wait_until <= now then
+                    break
+                end
+                message = pending:get(wait_until - now)
+                if message or current ~= link then
+                    break
+                end
+            end
+        end
         if not message then
             link.pending[id] = nil
+            if current ~= link then
+                return nil, link.stop_reason or "请重新登录"
+            end
             stop(link, "无法连接验证服务器")
             return nil, "无法连接验证服务器"
         end
@@ -147,7 +174,7 @@ function sdk.new(app_id, options)
             assert(
                 type(item) == "table"
                     and valid_name(item.method)
-                    and type(item.params) == "table"
+                    and valid_object(item.params)
                     and (
                         item.type == "notify" or (item.type == "call" and type(item.id) == "string")
                     )
@@ -212,6 +239,16 @@ function sdk.new(app_id, options)
                 then
                     return
                 end
+                -- 401 后服务端随即断开；由接收方按服务端原因结束会话，避免先读到 EOF 报成接收失败。
+                if msg.status == 401 then
+                    local _, reason = response(msg)
+                    stop(link, reason)
+                    return
+                end
+            elseif msg.type == "closed" then
+                -- 服务端主动终止会话的终态帧：按原因结束，不再当作网络错误。
+                stop(link, type(msg.error) == "string" and msg.error or "会话已结束")
+                return
             else
                 assert(msg.type == "batch" or msg.type == "verify")
                 -- 队列满时等待处理 fiber 消化，避免把本地背压误判为断线。
@@ -227,7 +264,14 @@ function sdk.new(app_id, options)
                 return
             end
             if msg.type == "verify" then
-                assert(type(msg.challenge) == "string")
+                if
+                    type(msg.challenge) ~= "string"
+                    or #msg.challenge < 1
+                    or #msg.challenge > 64
+                    or not msg.challenge:match("^%x+$")
+                then
+                    return stop(link, "验证响应无效")
+                end
                 local start = clock.monotonic()
                 local data, err = request(link, "confirm", { challenge = msg.challenge })
                 if not lease(link, data, start) then
@@ -271,7 +315,19 @@ function sdk.new(app_id, options)
             if link.socket then
                 pcall(link.socket.close, link.socket)
             end
-            return nil, err or (ok and "验证响应无效" or "无法连接验证服务器")
+            local reason = err
+            if not reason then
+                if ok then
+                    reason = "验证响应无效"
+                elseif type(msg) == "string" and msg:find("协议升级失败", 1, true) then
+                    reason = "协议升级失败"
+                elseif type(msg) == "string" and msg:find("验证响应无效", 1, true) then
+                    reason = "验证响应无效"
+                else
+                    reason = "无法连接验证服务器"
+                end
+            end
+            return nil, reason
         end
         link.writer, link.events = fiber.channel(1), fiber.channel(16)
         link.writer:put(true)
@@ -291,9 +347,6 @@ function sdk.new(app_id, options)
     end
 
     function client.call(action, input)
-        if not client.authorized() then
-            return nil, "请重新登录"
-        end
         if not valid_name(action) or internal[action] then
             return nil, "操作名无效或已保留"
         end
@@ -314,8 +367,11 @@ function sdk.new(app_id, options)
         if not ok or #encoded > max_input then
             return nil, "参数无效或过大"
         end
-        local data, reason = request(current, action, fields)
-        return data, reason
+        if not client.authorized() then
+            return nil, "请重新登录"
+        end
+        local data, reason, status = request(current, action, fields)
+        return data, reason, status
     end
 
     function client.unbind()
@@ -323,9 +379,9 @@ function sdk.new(app_id, options)
             return nil, "请重新登录"
         end
         local link = current
-        local result, reason = request(link, "unbind", setmetatable({}, object))
+        local result, reason, status = request(link, "unbind", setmetatable({}, object))
         if not result then
-            return nil, reason
+            return nil, reason, status
         end
         if
             result.unbound ~= true
@@ -334,10 +390,10 @@ function sdk.new(app_id, options)
             or result.remaining % 1 ~= 0
         then
             stop(link, "验证响应无效")
-            return nil, "验证响应无效"
+            return nil, "验证响应无效", status
         end
         stop(link, "设备已解绑")
-        return result.remaining
+        return result.remaining, nil, status
     end
 
     function client.logout()
@@ -345,15 +401,17 @@ function sdk.new(app_id, options)
             return true
         end
         local link = current
-        local result, reason = request(link, "logout", setmetatable({}, object))
-        stop(link, "已退出")
+        local result, reason, status = request(link, "logout", setmetatable({}, object))
         if not result then
-            return nil, reason
+            stop(link, reason or "已退出")
+            return nil, reason, status
         end
         if result.logged_out ~= true then
-            return nil, "验证响应无效"
+            stop(link, "验证响应无效")
+            return nil, "验证响应无效", status
         end
-        return true
+        stop(link, "已退出")
+        return true, nil, status
     end
     return client
 end

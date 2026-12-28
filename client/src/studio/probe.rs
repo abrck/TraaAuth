@@ -377,4 +377,33 @@ impl Studio {
     pub fn probe_pending(&self) -> usize {
         self.pending.len()
     }
+    pub fn probe_trigger_command(&mut self, cmd: &Value, w: &mut Window, cx: &mut Context<Self>) {
+        let ctx = CmdContext {
+            page: self.page.clone(),
+            table: None,
+            row: None,
+        };
+        self.trigger_command(cmd, ctx, w, cx);
+    }
+    pub fn probe_dialog_busy(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|dialog| dialog.busy)
+    }
+    pub fn probe_dialog_id(&self) -> Option<u64> {
+        self.dialog.as_ref().map(|dialog| dialog.id)
+    }
+    /// 取消当前对话框（等价底部「取消」），返回之前是否有打开的对话框。
+    pub fn probe_cancel_dialog(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        let open = self.dialog.is_some();
+        self.dismiss_dialog(w, cx);
+        open
+    }
+    /// 模拟平台关闭请求：有草稿时弹出丢弃确认并返回 true，否则返回 false。
+    pub fn probe_request_close(&mut self, w: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.documents.has_drafts(cx) {
+            self.close_window(w, cx);
+            true
+        } else {
+            false
+        }
+    }
 }

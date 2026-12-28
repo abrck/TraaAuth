@@ -1,11 +1,14 @@
 local entitlement = require("backend.entitlement")
+-- 卡密记录（含设备与使用信息）整体受单条 64 KiB 上限约束，留足最坏字段开销后的安全上限。
+local MAX_DEVICES = 200
 
 local function device_limit(ctx, card)
     if ctx.settings.free_mode then
         return nil
     end
     if ctx.settings.verify_device ~= false then
-        return card.max_devices or 1
+        local limit = card.max_devices or 1
+        return limit > MAX_DEVICES and MAX_DEVICES or limit
     end
 end
 
@@ -156,4 +159,4 @@ local function devices(ctx)
     return result()
 end
 
-return { limit = device_limit, id = device_id, bind = bind, list = devices }
+return { limit = device_limit, id = device_id, bind = bind, list = devices, max = MAX_DEVICES }

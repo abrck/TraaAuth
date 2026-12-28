@@ -24,6 +24,38 @@ do
     incompatible:drop()
     print("Six-field applications rejected without schema or row changes")
 end
+do
+    -- 数据空间沿用旧库或异构备份时在启动阶段明确拒绝，而不是运行期抛错。
+    local bad = box.schema.space.create("application_data", {
+        format = {
+            { name = "app_id", type = "string" },
+            { name = "key", type = "string" },
+            { name = "value", type = "map" },
+        },
+    })
+    bad:create_index("primary", { parts = { "app_id", "key" } })
+    local ok, reason = pcall(app_store.initialize)
+    assert(not ok and tostring(reason):find("不支持此 application_data 格式", 1, true))
+    assert(not box.space.application_live, "校验失败不应继续创建其他数据空间")
+    bad:drop()
+    local live = box.schema.space.create("application_live", {
+        format = {
+            { name = "app_id", type = "string" },
+            { name = "key", type = "string" },
+            { name = "value", type = "string" },
+            { name = "deadline", type = "number" },
+        },
+    })
+    live:create_index("primary", { parts = { "app_id", "key" } })
+    local live_ok, live_reason = pcall(app_store.initialize)
+    assert(
+        not live_ok and tostring(live_reason):find("不支持此 application_live 格式", 1, true),
+        tostring(live_reason)
+    )
+    assert(not box.space.application_data, "校验失败不应创建 application_data")
+    live:drop()
+    print("Incompatible data spaces rejected at startup without creating siblings")
+end
 app_store.initialize()
 assert(#box.space.applications:format() == 5)
 require("core.workspace").initialize()
@@ -366,6 +398,61 @@ end
 call(a, "delete")
 assert(call(b, "invoke", {}, "read_points").points == 900)
 call(b, "delete")
+do
+    local channel = require("core.channel")
+    local bad = box.schema.space.create("service_identity", {
+        format = {
+            { name = "name", type = "string" },
+            { name = "secret", type = "number" },
+        },
+    })
+    bad:create_index("primary", { parts = { "name" } })
+    bad:insert({ "ed25519", 123 })
+    local ok, reason = pcall(channel.initialize)
+    assert(
+        not ok and tostring(reason):find("不支持此 service_identity 格式", 1, true),
+        tostring(reason)
+    )
+    bad:drop()
+    channel.initialize()
+    local saved = box.space.service_identity:format()
+    assert(#saved == 2 and saved[1].name == "kind" and saved[2].name == "secret")
+    local row = box.space.service_identity:get("ed25519")
+    assert(row and #row[2] == 32 and channel.pin and #channel.pin > 0)
+    channel.initialize()
+    assert(
+        box.space.service_identity:get("ed25519")[2] == row[2],
+        "重启应复用同一签名身份"
+    )
+    -- 旧版没有显式格式、行字段类型不符时同样在启动阶段拒绝。
+    box.space.service_identity:drop()
+    local legacy = box.schema.space.create("service_identity")
+    legacy:create_index("primary", { parts = { 1, "string" } })
+    legacy:insert({ "ed25519", 123 })
+    local bad_ok, bad_reason = pcall(channel.initialize)
+    assert(
+        not bad_ok and tostring(bad_reason):find("不支持此 service_identity 格式", 1, true),
+        tostring(bad_reason)
+    )
+    legacy:drop()
+    print("Incompatible service_identity rejected; fresh identity persisted and reused")
+end
+-- 大记录量删除走存储引擎批量清理，不能在 fiber slice 或逐条 Lua 循环上失败。
+do
+    local app = assert(apps.handle({ op = "create", name = "Bulk clear" }))
+    local space = box.space.application_data
+    for i = 1, 150000 do
+        space:insert({ app.id, string.format("bulk:%06d", i), "[1]" })
+    end
+    assert(space:count({ app.id }) == 150000)
+    local started = require("clock").monotonic()
+    local result, code, reason =
+        apps.handle({ op = "delete", id = app.id, revision = app.revision }, app.id)
+    assert(result, tostring(code) .. " " .. tostring(reason))
+    assert(space:count({ app.id }) == 0, "批量清理后不应残留记录")
+    assert(require("clock").monotonic() - started < 4, "批量清理超出管理预算")
+    print("150000 records cleared through the storage engine without slice failure")
+end
 print(
     "Protected records, live session, scoped policy, public actions and deletion isolation verified"
 )
