@@ -365,6 +365,10 @@ read_loop:
         if (done)
             break;
     }
+    /* 先半关闭写出 FIN，稍候再 close，避免服务端仍有未读字节时以 RST
+     * 丢弃终态帧。 */
+    shutdown(fd, SHUT_WR);
+    sleep_ms(50);
 }
 
 static void* server_loop(void* arg) {
@@ -489,7 +493,14 @@ int main(void) {
     CHECK(traa_call(client, "deny", NULL, &out) == 403 && !out &&
           !strcmp(traa_last_error(client), "denied") &&
           traa_authorized(client));
-    CHECK(traa_call(client, "closed_test", NULL, &out) == 403 && !out);
+    int closed_rc= traa_call(client, "closed_test", NULL, &out);
+    if (closed_rc != 403 || out)
+        fprintf(stderr,
+                "closed_test rc=%d out=%p err=%s auth=%d stops=%d reason=%d\n",
+                closed_rc, (void*)out, traa_last_error(client),
+                traa_authorized(client), atomic_load(&stops),
+                atomic_load(&stop_reason));
+    CHECK(closed_rc == 403 && !out);
     /* 停止原因与 on_stop
      * 由接收线程收尾，等到回调完成再断言，避免与调用返回竞态。 */
     for (int i= 0; i < 200 && atomic_load(&stops) < 1; i++)
