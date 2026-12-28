@@ -9,6 +9,7 @@ local http = {}
 local channel = require("core.channel")
 local threads = require("threads")
 local socket = require("socket")
+local clock = require("clock")
 
 ffi.cdef([[unsigned int geteuid(void);]])
 
@@ -26,9 +27,27 @@ end
 local function read_message(request, limit)
     local length = tonumber(request.headers["content-length"])
     if not length or length <= 0 or length > limit then
+        -- 声明长度不可信时不读取，也不让 http rock 在响应后无超时排空请求体。
+        request._remaining = 0
         return nil, 413, "需要非空请求，最大 " .. (limit / 1024) .. " KiB"
     end
-    local raw = request:read()
+    -- 已认证请求体也要在限时内读完；半截请求不能长期占用连接或阻塞排空。
+    local chunks, got, deadline = {}, 0, clock.monotonic() + 10
+    while got < length do
+        local left = deadline - clock.monotonic()
+        if left <= 0 then
+            request._remaining = 0
+            return nil, 408, "读取请求超时"
+        end
+        local part = request:read(length - got, left)
+        if not part or #part == 0 then
+            request._remaining = 0
+            return nil, 408, "读取请求超时"
+        end
+        chunks[#chunks + 1] = part
+        got = got + #part
+    end
+    local raw = table.concat(chunks)
     local valid, message = pcall(json.decode, raw)
     if not valid or type(message) ~= "table" or not raw:match("^%s*{") then
         return nil, 400, "请求必须是 JSON 对象"
@@ -54,7 +73,6 @@ local function reply(handler, request)
 end
 
 -- 认证失败按对端地址做粗粒度限速，避免在线暴力尝试；成功一次即清除计数。
-local clock = require("clock")
 local same_secret
 local failures, failure_hosts = {}, 0
 local failure_window, failure_limit = 60, 10
@@ -193,6 +211,7 @@ function http.listen_public(host, port)
     local listener = server.new(host, port, {
         log_requests = false,
         handler = invoke,
+        idle_timeout = 20,
     })
     -- 同一端口按连接分配给网络线程。
     listener.tcp_server_f = function(address, number, options)
@@ -208,7 +227,7 @@ end
 
 function http.start(host, port, token, handle)
     if token then
-        local listener = server.new(host, port, { log_requests = false })
+        local listener = server.new(host, port, { log_requests = false, idle_timeout = 20 })
         -- 令牌是管理凭据，TCP 接口与私有套接字拥有相同能力，远程部署由 TLS 代理终止。
         register_api(listener, "Bearer " .. token, handle)
         assert(listener:start())
@@ -226,7 +245,7 @@ function http.start(host, port, token, handle)
             and bit.band(directory.mode, 511) == tonumber("700", 8),
         "请为运行服务的账户准备权限为 700 的套接字目录"
     )
-    local private = server.new("unix/", socket_path, { log_requests = false })
+    local private = server.new("unix/", socket_path, { log_requests = false, idle_timeout = 20 })
     register_api(private, nil, handle)
     assert(private:start())
     log.info("TraaAuth 桌面服务已启动 %s", socket_path)

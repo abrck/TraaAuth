@@ -361,7 +361,7 @@
 
 ## 第 3 轮（遗留高危项收口）
 
-第 2 轮遗留 23 项中：**关闭 14 项**（R2-SC-17/18/19/21/22/23、R2-T-14/15/16/18、R2-UI-19/20、R2-SDK-18、R2-OPS-1），**部分缓解 3 项**（R2-SC-14 模式回溯、R2-CN-4 原子导入、R2-CN-6 Alert 自动化），**仍待办 6 项**（R2-SC-15/16/20/24、R2-T-17/19）。另新增并处理若干跨端一致性项。第 3 轮共跟踪 34 项：已修 23、部分/沿用缓解 4、仍待办 7（含 1 项新发现 C logout 竞态；与上段按轮次口径略不同，以本表为准）。
+第 2 轮遗留 23 项中：**关闭 14 项**（R2-SC-17/18/19/21/22/23、R2-T-14/15/16/18、R2-UI-19/20、R2-SDK-18、R2-OPS-1），**部分缓解 3 项**（R2-SC-14 模式回溯、R2-CN-4 原子导入、R2-CN-6 Alert 自动化），**仍待办 6 项**（R2-SC-15/16/20/24、R2-T-17/19）。另新增并处理若干跨端一致性项，并在 CI 验证中发现 json-c 0.18 兼容缺陷（R3-SDK-6，已修）。第 3 轮共跟踪 35 项：已修 24、部分/沿用缓解 4、仍待办 7（与上段按轮次口径略不同，以本表为准）。
 
 ### 第 3 轮数量汇总
 
@@ -370,9 +370,9 @@
 | 服务端核心 | 12 | 1 | 7 | 4 | 7 | 5 |
 | 模板与工作台 | 6 | 1 | 5 | 0 | 4 | 2 |
 | 桌面端（网络/界面） | 9 | 0 | 7 | 2 | 7 | 2 |
-| Lua/C SDK | 4 | 0 | 1 | 3 | 2 | 2 |
+| Lua/C SDK | 5 | 1 | 1 | 3 | 3 | 2 |
 | 脚本、发布、CI、文档 | 3 | 1 | 2 | 0 | 3 | 0 |
-| **合计** | **34** | **3** | **22** | **9** | **23** | **11** |
+| **合计** | **35** | **4** | **22** | **9** | **24** | **11** |
 
 ### 服务端核心
 
@@ -385,7 +385,7 @@
 - **R3-SC-7 [Nice][已验证] 启动校验补齐**：data.check_space 断言 engine=="memtx" 与 `space.temporary==temporary`；store.initialize 对已有 applications 校验 engine/temporary、primary(id)/name(name) 索引列与唯一性；调整为先建索引再 data.initialize，失败启动不留无索引空间；data 套件通过。
 - **R3-SC-8 [Nice][已验证] 管理令牌时序与失败限速**：`http.lua` 令牌逐字节恒时风格比较（长度计入）；同一 peer 60s 内失败 >10 次返回 429「管理令牌尝试过于频繁，请稍后再试」，成功清零、表上限 1024（无自动化测试）。
 - **R3-SC-9 [Nice][已验证] x-real-ip 校验**：仅当可信代理命中且 `x-real-ip` 为合法 IPv4/IPv6 字面量（≤45、十六进制/点/冒号、至多一个 ::、IPv4 段 ≤255）时采信，否则用真实 peer.host。
-- **R3-SC-10 [Should·仍待办] HTTP 头/体无总上限与读超时**（R2-SC-15）：40 MiB 半头、半 body 永久阻塞；需 http 1.9.1 listener idle_timeout/头体上限，与 realtime 长连接隔离。
+- **R3-SC-10 [Should·部分] HTTP 头/体无总上限与读超时**（R2-SC-15）：40 MiB 半头、半 body 永久阻塞。已做：三个 listener（公共/管理 TCP/私有 Unix）设 `idle_timeout = 20`（请求头读取受限时）；`read_message` 按 Content-Length 在 10 秒内限时读完并校验长度（超时返回 408），长度超限时不读取并清零 `_remaining`，避免 http rock 响应后无超时排空请求体（实测 limits/manage/management/workbench/online/duplex/encrypted/sdk-call 套件通过）。**残余**：http 1.9.1 未使用 `max_header_size`，快速发送的超大请求头仍可在 20 秒内累积内存，需上游/代理限制（Nginx 默认头限制）或替换 http 层。
 - **R3-SC-11 [Should·仍待办] 登录握手限流**（R2-SC-16）：仅 48 并发信号量+每钥 131072 计数。
 - **R3-SC-12 [Should·仍待办] 测试缺口**（R2-SC-20）：时区/offset 自指、uploads 8MiB/256KiB/512KiB/transfer 边界、队列未投递 reply/TTL/未知 64hex、跨端 fixture、固定 sleep 用例；本轮未补。
 - **R3-SC-13 [Nice·仍待办] app 级唤醒惊群**（R2-SC-24）。
@@ -420,6 +420,7 @@
 - **R3-SDK-3 [Nice·部分] events 背压**：`events:put` 改为有界等待 `min(5s, 租约剩余)`，超时 `stop("回调积压")`，不再无限阻塞读循环；有待应答请求时其 5s 超时仍可能先触发，彻底方案（读/应答队列分离）列待办；CD 探针验证有界停止。
 - **R3-SDK-4 [Nice·仍待办] C 接收线程写回执时前台 logout 竞态**：服务端先关闭时回执写失败可能以 NETWORK 抢先停止会话，使 logout 返回 -2；真实新会话登录瞬间无排队需回执调用，不触发；列待办。
 - **R3-SDK-5 [Must][已验证] C11 并发/协议套件进入 CI**（R2-OPS-1）：见脚本/CI 节。
+- **R3-SDK-6 [Must][已验证] json-c 0.18 严格模式误拒多字节 UTF-8**：CI 的 `protocol` 测试收到带中文错误原因的 `closed` 终态帧时返回 `TRAA_VERIFY(-3)` 而非 403（本地 json-c 0.19 正常，Ubuntu 26.04 容器 json-c 0.18/OpenSSL 3.5.5 复现；根因是 json-c 0.18 的 `JSON_TOKENER_STRICT` 拒绝合法多字节 UTF-8）。修：`traa_detail_parse_object` 仅对纯 ASCII 输入启用 STRICT，非 ASCII 输入用 `VALIDATE_UTF8` + 尾随内容/非有限数字校验兜底；在 json-c 0.18 容器中 protocol 连续 10 次通过；另将协议测试的 `closed_test` 断言改为等待 on_stop 回调完成（原子 stops/stop_reason）并优雅半关闭连接。
 
 ### 脚本、发布、CI、文档
 
@@ -435,4 +436,6 @@
 - C11 SDK：`cmake -S sdk/c -B .changes/sdk-c-build && cmake --build ... && ctest --output-on-failure` → **2/2 passed**（lifecycle、protocol 0.86s）；protocol 覆盖假协议服务端 + 真实客户端（8 线程×16 并发、verify/confirm 续期、notify/call 回执、403、closed、重登、logout/unbind/on_stop）。
 - 文档与 Lua：`python3 script/check-ai docs` PASS；`luacheck server sdk/lua` 0 warnings/0 errors；`stylua 2.7.0 --check server sdk/lua` 0 差异；`bash -n` 全脚本通过；typos/actionlint/zizmor/链接检查/ShellCheck 由 ops-docs 实测通过。
 - 隐藏窗口联调（`TRAAUTH_TEST_HIDDEN=1 TRAAUTH_TEST_IMAGE=traaauth:audit-after2 bash client/tests/live.sh`）：`live::windows` 1 passed、`live::workbench` 1 passed（含新增「对话框内 401 → 重新验证 → 回原页并重载卡密列表」步骤与既有全流程），`client_live_rc=0`。
-- 未验证：GitHub Actions 上含 `protocol` CTest 的 `sdk-c` job 实际结果（命令未变，本地通过；推送后确认）、PR 的 `platform-smoke`、真实 systemd/Certbot/Nginx、真实 GUI/读屏、Alert 按钮确认子步骤、2 MiB 分批导入大数据量端到端。
+- HTTP 限时读取改动（R3-SC-10，提交 `1c27b9e` 之后本地）：`live.sh limits manage management workbench online duplex encrypted sdk-call` 通过（`http_tests_rc=0`），待随下一次推送由 CI 复验。
+- GitHub Actions CI：run `52266719653`（`39a2b6c`）C11 `protocol` 在 closed 帧断言失败（测试时序竞态，`ad9ffba` 等待 on_stop 完成 + 原子 stops；`89b7441` clang-format；`46a741d` 诊断与优雅半关闭）；run `52268390372` 暴露真实 SDK 缺陷：json-c 0.18 的 `JSON_TOKENER_STRICT` 误拒合法多字节 UTF-8（中文 `closed.error` 导致 `traa_call` 返回 -3），`1c27b9e` 仅对纯 ASCII 输入启用 STRICT 后修复（本地 json-c 0.18/OpenSSL 3.5.5 的 Ubuntu 26.04 容器内 protocol 连续 10 次通过）；**run `52280725744`（`1c27b9e`）全部任务 success**（含 sdk-c 的 lifecycle+protocol、服务端测试与部署/打包、三平台桌面端、audit/deny/shear、Lua lint、typos、配方脚本）。
+- 未验证：PR 专用 `platform-smoke`（push 时 skipped）、真实 systemd/Certbot/Nginx、真实 GUI/读屏、Alert 按钮确认子步骤、2 MiB 分批导入大数据量端到端、HTTP 头总大小的上游限制。
