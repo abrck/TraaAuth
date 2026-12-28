@@ -13,9 +13,9 @@
 | 桌面端网络层 | 7 | 1 | 2 | 4 | 3 | 3 | 4 |
 | 桌面端界面 | 36 | 8 | 19 | 9 | 29 | 29 | 7 |
 | Lua/C SDK | 10 | 0 | 8 | 2 | 10 | 10 | 0 |
-| 脚本、发布、CI、文档 | 18 | 2 | 14 | 2 | 15 | 15 | 3 |
+| 脚本、发布、CI、文档 | 20 | 4 | 14 | 2 | 17 | 17 | 3 |
 | 跨模块与依赖 | 1 | 1 | 0 | 0 | 1 | 1 | 0 |
-| **合计** | **90** | **19** | **51** | **20** | **72** | **72** | **18** |
+| **合计** | **92** | **21** | **51** | **20** | **74** | **74** | **18** |
 
 各模块报告与去重说明：server-core 报 7（含跨范围的 2 MiB 导入与资源名）；server-app 报 15（其中 D/B/E 的根因与 U1 已由 server-core 修复，D/B 计入服务端核心、E 并入 SC-2；U3 性能代价单列为 SA-11）；client-core 报 8（跨范围的 tree.scan 计入 SC-4）；client-ui 报 29 项全修 + 另记 7 项待办；sdk 报 10 项全修；ops-docs 报 17 项（deployment 测试归模板与工作台，实际去重后 18 项含后续补充）；主代理 1 项。
 
@@ -168,6 +168,8 @@
 - **OPS-16 [Should][待修] `AGENTS.md:16` 产品契约仍写「软件中心」「标签」**，实际开始页名为「管理软件」且当前模板无「标签」页面；不在 ops 写入范围，待 lead/产品确认后同步。
 - **OPS-17 [Nice][待修] `.github/workflows/release.yml:119` `sha256sum TraaAuth.exe *.zip install.sh` 被 actionlint 报 SC2035（info 级）**，无实际失败案例。
 - **OPS-18 [Nice][待修] `server/README.md:113` 与 `server/run-container.sh:9` 手动源码挂载仍要求 `tt rocks install http 1.9.1`**（依赖 rocks.tarantool.org；仅开发模式受影响），后续可统一到固定源码构建。
+- **OPS-19 [Must][已验证] 首次推送后 CI `make fmt` 失败（Linux rustfmt）**：`client/src/studio/render.rs:447/535`、`client/src/studio/session.rs:32` 的换行未按 rustfmt 规范化（Windows 侧检查误判为通过）；用 `rustfmt.exe --edition 2024 --config newline_style=Unix` 格式化后 `cargo fmt --all -- --check` 无差异。
+- **OPS-20 [Must][已验证] 首次推送后 CI `cargo shear` 报未使用直接依赖 `uuid`**：`client/Cargo.toml:25` 的 `uuid = "1"` 无源码引用（uuid 由 accesskit/gpui 传递依赖引入）；移除直接依赖并离线更新 `client/Cargo.lock`（仅删除根包依赖项），`cargo check --offline` 通过。
 - 验证：`live.sh deployment` 通过（发卡、维护、备份、恢复一致、重启、独立目录恢复）；`bash -n`/`sh -n` 全脚本 + ShellCheck 0.10.0 0 发现；`python3 script/check-ai docs` PASS、6 个单测 OK、17 个 md 链接检查通过；typos 1.53.0 通过；stylua 2.7.0 `--check` 通过；actionlint 仅 1 条 info；zizmor 1.33.1 无发现；`python3 scripts/release.py verify v0.2.0` 通过。
 
 ## 外部实践（BeautifulRust）

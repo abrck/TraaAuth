@@ -22,7 +22,6 @@ gpui-kit = { version = "1.1.0", default-features = false, features = [
     "tree-sitter-lua", "tree-sitter-rust", "tree-sitter-toml",
     "tree-sitter-markdown",
 ] }
-uuid = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 csv = "1.4"

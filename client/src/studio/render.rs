@@ -447,7 +447,10 @@ impl IfEmpty for String {
 
 fn key_down(studio: &mut Studio, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Studio>) {
     let key = normalize_shortcut(
-        event.keystroke.unparse(OperatingSystem::Windows).to_lowercase(),
+        event
+            .keystroke
+            .unparse(OperatingSystem::Windows)
+            .to_lowercase(),
         cfg!(target_os = "macos"),
     );
     if let Some(id) = studio
@@ -535,7 +538,10 @@ mod tests {
     #[test]
     fn command_shortcuts_match_on_macos() {
         assert_eq!(normalize_shortcut("win-r".into(), true), "ctrl-r");
-        assert_eq!(normalize_shortcut("win-shift-r".into(), true), "ctrl-shift-r");
+        assert_eq!(
+            normalize_shortcut("win-shift-r".into(), true),
+            "ctrl-shift-r"
+        );
         assert_eq!(normalize_shortcut("ctrl-r".into(), true), "ctrl-r");
         assert_eq!(normalize_shortcut("win-r".into(), false), "win-r");
     }

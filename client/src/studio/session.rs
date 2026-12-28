@@ -32,7 +32,14 @@ impl Studio {
         let note = self
             .source
             .connection()
-            .and_then(|conn| self.desk.borrow().history.server_notes.get(&conn.url).cloned())
+            .and_then(|conn| {
+                self.desk
+                    .borrow()
+                    .history
+                    .server_notes
+                    .get(&conn.url)
+                    .cloned()
+            })
             .unwrap_or_default();
         self.server_note_input
             .update(cx, |input, cx| input.set_value(note, w, cx));

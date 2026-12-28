@@ -7428,7 +7428,6 @@ dependencies = [
  "tempfile",
  "tokio",
  "tokio-rustls",
- "uuid",
  "walkdir 3.1.1",
 ]
 
