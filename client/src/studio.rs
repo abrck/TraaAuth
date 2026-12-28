@@ -3,6 +3,7 @@ mod blocks;
 mod explorer;
 mod forms;
 mod launcher;
+mod list;
 mod login;
 #[cfg(test)]
 mod probe;
@@ -369,6 +370,13 @@ impl Studio {
                         self.prepare_blocks(children, &at, refresh, w, cx);
                     }
                 }
+                "split" => {
+                    for (part, key) in ["main", "side"].into_iter().enumerate() {
+                        if let Some(children) = block[key].as_array() {
+                            self.prepare_blocks(children, &child_path(&at, part), refresh, w, cx);
+                        }
+                    }
+                }
                 "filter" => {
                     let name = block["name"].as_str().unwrap_or_default().to_owned();
                     let kind = block["type"].as_str().unwrap_or("text");
@@ -393,62 +401,11 @@ impl Studio {
                         }
                     }
                 }
-                "table" => {
-                    self.tables.entry(at.clone()).or_default();
-                    if let Some(search) = block["search"].as_object() {
-                        let name = search["name"].as_str().unwrap_or_default().to_owned();
-                        let placeholder = search["placeholder"].as_str().unwrap_or("").to_owned();
-                        if search["mode"].as_str() == Some("remote") {
-                            let key = format!("filter:{name}");
-                            let default = self.filter_default(&name, None, refresh);
-                            if refresh {
-                                if let Some(entity) = self.inputs.get(&key) {
-                                    entity.update(cx, |input, cx| {
-                                        input.set_value(default.clone(), w, cx)
-                                    });
-                                }
-                            } else if let std::collections::hash_map::Entry::Vacant(slot) =
-                                self.inputs.entry(key.clone())
-                            {
-                                let entity = cx.new(|cx| {
-                                    InputState::new(w, cx)
-                                        .placeholder(placeholder)
-                                        .default_value(default.clone())
-                                });
-                                Self::watch_filter_input(cx, w, &entity, name.clone(), key);
-                                slot.insert(entity);
-                            }
-                        } else {
-                            let key = format!("search:{at}");
-                            let value = self.local_search.get(&at).cloned().unwrap_or_default();
-                            if let std::collections::hash_map::Entry::Vacant(slot) =
-                                self.inputs.entry(key)
-                            {
-                                let entity = cx.new(|cx| {
-                                    InputState::new(w, cx)
-                                        .placeholder(placeholder)
-                                        .default_value(value)
-                                });
-                                let clean = at.clone();
-                                cx.subscribe_in(
-                                    &entity,
-                                    w,
-                                    move |s, _, event: &InputEvent, _, cx| {
-                                        if let InputEvent::Change = event {
-                                            let value = s.inputs[&format!("search:{clean}")]
-                                                .read(cx)
-                                                .value()
-                                                .to_string();
-                                            s.local_search.insert(clean.clone(), value);
-                                            cx.notify();
-                                        }
-                                    },
-                                )
-                                .detach();
-                                slot.insert(entity);
-                            }
-                        }
+                "table" | "list" => {
+                    if block["kind"].as_str() == Some("table") {
+                        self.tables.entry(at.clone()).or_default();
                     }
+                    self.prepare_search(block, &at, refresh, w, cx);
                     if let Some(filters) = block["filters"].as_array() {
                         for filter in filters {
                             let name = filter["name"].as_str().unwrap_or_default().to_owned();
@@ -462,6 +419,63 @@ impl Studio {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    fn prepare_search(
+        &mut self,
+        block: &Value,
+        at: &str,
+        refresh: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(search) = block["search"].as_object() else {
+            return;
+        };
+        let name = search["name"].as_str().unwrap_or_default().to_owned();
+        let placeholder = search["placeholder"].as_str().unwrap_or("").to_owned();
+        if search["mode"].as_str() == Some("remote") {
+            let key = format!("filter:{name}");
+            let default = self.filter_default(&name, None, refresh);
+            if refresh {
+                if let Some(entity) = self.inputs.get(&key) {
+                    entity.update(cx, |input, cx| input.set_value(default.clone(), w, cx));
+                }
+            } else if let std::collections::hash_map::Entry::Vacant(slot) =
+                self.inputs.entry(key.clone())
+            {
+                let entity = cx.new(|cx| {
+                    InputState::new(w, cx)
+                        .placeholder(placeholder)
+                        .default_value(default.clone())
+                });
+                Self::watch_filter_input(cx, w, &entity, name.clone(), key);
+                slot.insert(entity);
+            }
+        } else {
+            let key = format!("search:{at}");
+            let value = self.local_search.get(at).cloned().unwrap_or_default();
+            if let std::collections::hash_map::Entry::Vacant(slot) = self.inputs.entry(key) {
+                let entity = cx.new(|cx| {
+                    InputState::new(w, cx)
+                        .placeholder(placeholder)
+                        .default_value(value)
+                });
+                let clean = at.to_owned();
+                cx.subscribe_in(&entity, w, move |s, _, event: &InputEvent, _, cx| {
+                    if let InputEvent::Change = event {
+                        let value = s.inputs[&format!("search:{clean}")]
+                            .read(cx)
+                            .value()
+                            .to_string();
+                        s.local_search.insert(clean.clone(), value);
+                        cx.notify();
+                    }
+                })
+                .detach();
+                slot.insert(entity);
             }
         }
     }

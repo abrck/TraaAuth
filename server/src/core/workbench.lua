@@ -462,6 +462,18 @@ local function check_command(command, label)
     check_request(command.request, label)
 end
 
+local function check_search(search)
+    assert(type(search) == "table", "列表搜索格式无效")
+    only_keys(search, { name = true, placeholder = true, mode = true }, "列表搜索")
+    check_text(search.name, "列表搜索名称", 64)
+    assert(search.name:match("^[%a_][%w_]*$"), "列表搜索名称无效")
+    optional_text(search.placeholder, "列表搜索占位", 200)
+    assert(
+        search.mode == nil or search.mode == "local" or search.mode == "remote",
+        "列表搜索模式无效"
+    )
+end
+
 local function check_blocks(blocks, ids, state, depth)
     assert(type(blocks) == "table" and #blocks > 0, "页面缺少组件")
     assert(depth <= 8, "页面组件嵌套过深")
@@ -483,6 +495,10 @@ local function check_blocks(blocks, ids, state, depth)
         elseif kind == "row" then
             only_keys(block, { kind = true, blocks = true }, "行布局")
             check_blocks(block.blocks, ids, state, depth + 1)
+        elseif kind == "split" then
+            only_keys(block, { kind = true, main = true, side = true }, "分栏")
+            check_blocks(block.main, ids, state, depth + 1)
+            check_blocks(block.side, ids, state, depth + 1)
         elseif kind == "text" then
             only_keys(
                 block,
@@ -618,20 +634,7 @@ local function check_blocks(blocks, ids, state, depth)
             optional_bool(block.selectable, "列表选择")
             optional_text(block.empty, "列表空状态", 200)
             if block.search ~= nil then
-                only_keys(
-                    block.search,
-                    { name = true, placeholder = true, mode = true },
-                    "列表搜索"
-                )
-                check_text(block.search.name, "列表搜索名称", 64)
-                assert(block.search.name:match("^[%a_][%w_]*$"), "列表搜索名称无效")
-                optional_text(block.search.placeholder, "列表搜索占位", 200)
-                assert(
-                    block.search.mode == nil
-                        or block.search.mode == "local"
-                        or block.search.mode == "remote",
-                    "列表搜索模式无效"
-                )
+                check_search(block.search)
             end
             if block.filters ~= nil then
                 assert(type(block.filters) == "table", "列表筛选格式无效")
@@ -697,6 +700,65 @@ local function check_blocks(blocks, ids, state, depth)
                         "导出范围无效"
                     )
                 end
+            end
+        elseif kind == "list" then
+            only_keys(block, {
+                kind = true,
+                id = true,
+                data = true,
+                rows = true,
+                id_path = true,
+                icon = true,
+                title = true,
+                subtitle = true,
+                status = true,
+                search = true,
+                row_actions = true,
+                row_open = true,
+                empty = true,
+            }, "条目列表")
+            check_text(block.id, "列表 ID", 64)
+            assert(block.id:match("^[%w-]+$"), "列表 ID 无效")
+            assert(not state.tables[block.id], "同页列表 ID 重复 " .. block.id)
+            state.tables[block.id] = true
+            check_request(block.data, "列表")
+            if block.rows ~= nil then
+                check_pointer(block.rows, "列表行数据", true)
+            end
+            if block.id_path ~= nil then
+                check_pointer(block.id_path, "列表行标识")
+            end
+            check_pointer(block.title, "条目列表标题")
+            if block.subtitle ~= nil then
+                check_pointer(block.subtitle, "条目列表副标题")
+            end
+            if block.icon ~= nil then
+                assert(
+                    type(block.icon) == "string" and block.icon:match("^[%a][%w-]*$"),
+                    "条目列表图标无效"
+                )
+            end
+            if block.status ~= nil then
+                check_column(block.status, "条目列表状态")
+            end
+            optional_text(block.empty, "列表空状态", 200)
+            if block.search ~= nil then
+                check_search(block.search)
+            end
+            if block.row_actions ~= nil then
+                assert(type(block.row_actions) == "table", "行操作格式无效")
+                for _, command in ipairs(block.row_actions) do
+                    check_command(command, "行操作")
+                end
+            end
+            if block.row_open ~= nil then
+                check_command(block.row_open, "行主操作")
+            end
+        elseif kind == "menu" then
+            only_keys(block, { kind = true, items = true }, "操作菜单")
+            assert(type(block.items) == "table" and #block.items > 0, "操作菜单缺少操作")
+            for _, command in ipairs(block.items) do
+                check_command(command, "菜单操作")
             end
         elseif kind == "button" then
             local command = {}

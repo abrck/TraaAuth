@@ -105,6 +105,28 @@ fn render_block(
             }
             row.into_any_element()
         }
+        "split" => {
+            let main = block["main"].as_array().cloned().unwrap_or_default();
+            let side = block["side"].as_array().cloned().unwrap_or_default();
+            let main_view = render_blocks(s, page, &main, &child_path(at, 0), entity, narrow, cx);
+            let side_view = render_blocks(s, page, &side, &child_path(at, 1), entity, narrow, cx);
+            if narrow {
+                v_flex()
+                    .gap_4()
+                    .min_w_0()
+                    .child(main_view)
+                    .child(side_view)
+                    .into_any_element()
+            } else {
+                h_flex()
+                    .gap_6()
+                    .items_start()
+                    .min_w_0()
+                    .child(v_flex().flex_1().min_w_0().child(main_view))
+                    .child(v_flex().w_48().flex_shrink_0().child(side_view))
+                    .into_any_element()
+            }
+        }
         "text" => {
             let text = block["text"].as_str().unwrap_or_default().to_owned();
             let label = Label::new(text).whitespace_normal();
@@ -262,6 +284,8 @@ fn render_block(
             card.into_any_element()
         }),
         "table" => table::render_table(s, page, block, at, entity, cx),
+        "list" => list::render_list(s, page, block, at, entity, cx),
+        "menu" => list::render_menu(page, block, at, entity, cx),
         "button" => {
             let label = block["label"].as_str().unwrap_or_default().to_owned();
             let tone = block["tone"].as_str().unwrap_or("default").to_owned();

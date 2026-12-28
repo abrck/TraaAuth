@@ -114,7 +114,9 @@ end
 local function runtime_config()
     local main = first
     assert(main.config.home == "software" and #main.config.navigation == 7)
-    assert(main.config.bindings.software[1].kind == "table" and #main.commands == 4)
+    local home = main.config.bindings.software[1]
+    assert(home.kind == "split" and home.main[1].kind == "list" and home.side[1].kind == "menu")
+    assert(home.main[1].id == "software" and #home.side[1].items == 7 and #main.commands == 4)
     assert(not same.config)
     local editor = config("workbench", { index_only = true, version = first.version })
     assert(editor.stamps[entry] and not editor.config and not editor.commands)
@@ -254,6 +256,23 @@ local software_text = software_page:gsub("管理软件", "主工作台文件")
 save("/workbench/ui/Software.json", software_page, software_text)
 assert(snapshot().version ~= first.version)
 assert(config("workbench").config.navigation[1].label == "主工作台文件")
+local function bad_home(edit)
+    local page = json.decode(software_page)
+    edit(page.blocks[1])
+    save("/workbench/ui/Software.json", software_text, json.encode(page), 422)
+end
+bad_home(function(split)
+    split.main[1].title = nil
+end)
+bad_home(function(split)
+    split.main[1].row_open = { label = "进入", request = { op = "open_software" }, extra = true }
+end)
+bad_home(function(split)
+    split.side[1].items = {}
+end)
+bad_home(function(split)
+    split.side = nil
+end)
 save("/workbench/ui/Software.json", software_text, "{", 422)
 save(entry, first_text, '{"home":"software","pages":["Missing.json"]}', 422)
 save(

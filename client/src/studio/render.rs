@@ -219,6 +219,8 @@ pub(super) fn icon_for(name: &str) -> Option<IconName> {
         "copy" => IconName::Copy,
         "eye" => IconName::Eye,
         "search" => IconName::Search,
+        "frame" => IconName::Frame,
+        "ban" => IconName::Ban,
         _ => return None,
     })
 }
@@ -314,12 +316,7 @@ pub fn render(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
     let entity = cx.entity();
     let content = page_content(studio, &entity, narrow, cx);
     let inner = if matches!(studio.source, Workspace::Workbench(_)) {
-        h_flex()
-            .flex_1()
-            .min_h_0()
-            .items_stretch()
-            .child(launcher::quick_panel(studio, narrow, cx))
-            .child(content)
+        content
     } else {
         h_flex()
             .flex_1()
@@ -327,6 +324,7 @@ pub fn render(studio: &mut Studio, w: &mut Window, cx: &mut Context<Studio>) -> 
             .items_stretch()
             .child(sidebar(studio, narrow, cx))
             .child(content)
+            .into_any_element()
     };
     root.on_key_down(cx.listener(key_down))
         .child(body.child(inner))

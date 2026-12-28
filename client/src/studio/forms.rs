@@ -1041,6 +1041,15 @@ fn find_form_fields(blocks: &[Value], target: &str) -> Option<Vec<Value>> {
                         return Some(found);
                     }
                 }
+                Some("split") => {
+                    for (part, key) in ["main", "side"].into_iter().enumerate() {
+                        if let Some(found) =
+                            walk(block[key].as_array()?, &child_path(&at, part), target)
+                        {
+                            return Some(found);
+                        }
+                    }
+                }
                 Some("form") if at == target => {
                     return Some(block["fields"].as_array().cloned().unwrap_or_default());
                 }

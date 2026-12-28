@@ -61,6 +61,13 @@ pub(super) fn collect_requests(s: &Studio, blocks: &[Value]) -> Vec<RequestJob> 
                         walk(s, page, children, &at, out);
                     }
                 }
+                "split" => {
+                    for (part, key) in ["main", "side"].into_iter().enumerate() {
+                        if let Some(children) = block[key].as_array() {
+                            walk(s, page, children, &child_path(&at, part), out);
+                        }
+                    }
+                }
                 "table" => {
                     let cursor = s.tables.get(&at).and_then(|state| state.cursor.clone());
                     match data_request_slot(s, page, &at, &block["data"], cursor, true) {
@@ -74,7 +81,7 @@ pub(super) fn collect_requests(s: &Studio, blocks: &[Value]) -> Vec<RequestJob> 
                         }),
                     }
                 }
-                "metrics" | "description" | "chart" | "code" => {
+                "list" | "metrics" | "description" | "chart" | "code" => {
                     if let Ok((slot, prepared)) =
                         data_request_slot(s, page, &at, &block["data"], None, false)
                     {
@@ -94,19 +101,7 @@ pub(super) fn collect_requests(s: &Studio, blocks: &[Value]) -> Vec<RequestJob> 
 }
 
 pub(super) fn find_block(blocks: &[Value], target: &str) -> Option<Value> {
-    for (index, block) in blocks.iter().enumerate() {
-        let at = child_path("", index);
-        if at == target {
-            return Some(block.clone());
-        }
-        if matches!(block["kind"].as_str(), Some("section" | "row"))
-            && let Some(children) = block["blocks"].as_array()
-            && let Some(found) = find_at(children, &at, target)
-        {
-            return Some(found);
-        }
-    }
-    None
+    find_at(blocks, "", target)
 }
 
 fn find_at(blocks: &[Value], path: &str, target: &str) -> Option<Value> {
@@ -115,11 +110,24 @@ fn find_at(blocks: &[Value], path: &str, target: &str) -> Option<Value> {
         if at == target {
             return Some(block.clone());
         }
-        if matches!(block["kind"].as_str(), Some("section" | "row"))
-            && let Some(children) = block["blocks"].as_array()
-            && let Some(found) = find_at(children, &at, target)
-        {
-            return Some(found);
+        match block["kind"].as_str() {
+            Some("section" | "row") => {
+                if let Some(children) = block["blocks"].as_array()
+                    && let Some(found) = find_at(children, &at, target)
+                {
+                    return Some(found);
+                }
+            }
+            Some("split") => {
+                for (part, key) in ["main", "side"].into_iter().enumerate() {
+                    if let Some(children) = block[key].as_array()
+                        && let Some(found) = find_at(children, &child_path(&at, part), target)
+                    {
+                        return Some(found);
+                    }
+                }
+            }
+            _ => {}
         }
     }
     None

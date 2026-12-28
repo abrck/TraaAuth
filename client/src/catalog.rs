@@ -477,6 +477,20 @@ fn validate_blocks(
                     depth + 1,
                 )?;
             }
+            "split" => {
+                validate_blocks(
+                    block["main"].as_array().ok_or("分栏缺少主栏组件")?,
+                    ids,
+                    state,
+                    depth + 1,
+                )?;
+                validate_blocks(
+                    block["side"].as_array().ok_or("分栏缺少侧栏组件")?,
+                    ids,
+                    state,
+                    depth + 1,
+                )?;
+            }
             "text" | "notice" => {
                 if !block["text"].as_str().is_some_and(|s| !s.trim().is_empty()) {
                     return Err("文本组件缺少内容".into());
@@ -597,6 +611,48 @@ fn validate_blocks(
                         }
                     }
                 }
+            }
+            "list" => {
+                let id = block["id"].as_str().ok_or("列表缺少 ID")?;
+                if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+                    || !state.tables.insert(id.to_owned())
+                {
+                    return Err("列表 ID 无效或重复".into());
+                }
+                check_request(&block["data"], "列表")?;
+                if !block["title"].as_str().is_some_and(pointer_valid) {
+                    return Err("条目列表缺少标题路径".into());
+                }
+                for key in ["rows", "id_path", "subtitle"] {
+                    if let Some(path) = block.get(key).and_then(Value::as_str)
+                        && !(key == "rows" && path == "/")
+                        && !pointer_valid(path)
+                    {
+                        return Err("列表路径无效".into());
+                    }
+                }
+                if let Some(status) = block.get("status").filter(|value| value.is_object()) {
+                    check_column(status, "列表状态")?;
+                }
+                if let Some(actions) = block["row_actions"].as_array() {
+                    actions
+                        .iter()
+                        .try_for_each(|cmd| check_command(cmd, "行操作"))?;
+                }
+                if let Some(open) = block.get("row_open")
+                    && !open.is_null()
+                {
+                    check_command(open, "行主操作")?;
+                }
+            }
+            "menu" => {
+                let items = block["items"]
+                    .as_array()
+                    .filter(|items| !items.is_empty())
+                    .ok_or("操作菜单缺少操作")?;
+                items
+                    .iter()
+                    .try_for_each(|command| check_command(command, "菜单操作"))?;
             }
             "button" => {
                 let mut command = block.as_object().ok_or("按钮格式无效")?.clone();
@@ -886,6 +942,57 @@ mod tests {
         config["navigation"][0]["path"] = "ui/../App.json".into();
         let entries = ["ui/../App.json".to_owned()];
         assert!(Catalog::runtime(config, &entries, None, "1".into()).is_err());
+    }
+
+    #[test]
+    fn item_list_menu_and_split_validate() -> Result<(), String> {
+        let entries = ["ui/App.json".to_owned()];
+        let home = |blocks: Value| {
+            let mut config = server_config();
+            config["bindings"]["center"] = blocks;
+            config
+        };
+        let list = || {
+            serde_json::json!({
+                "kind":"list","id":"apps","data":{"op":"list"},"rows":"/apps","id_path":"/id",
+                "icon":"frame","title":"/name","subtitle":"/id",
+                "status":{"label":"状态","path":"/enabled","format":"tag","values":{"true":["已启用","success"]}},
+                "search":{"name":"q","placeholder":"搜索","mode":"local"},
+                "row_open":{"label":"进入","request":{"op":"open_software","input":{"id":"$row.id"}}},
+                "row_actions":[{"label":"复制","request":{"op":"copy","input":{"text":"$row.id"}}}]
+            })
+        };
+        let menu = || {
+            serde_json::json!({"kind":"menu","items":[
+                {"label":"新建","icon":"plus","tone":"primary","form":{"fields":[{"name":"name","label":"名称"}]},
+                 "request":{"op":"create","input":{"name":"$form.name"}}},
+                {"label":"打开","icon":"network","request":{"op":"navigate","input":{"page":"center"}}}
+            ]})
+        };
+        let split = |main: Value, side: Value| serde_json::json!({"kind":"split","main":[main],"side":[side]});
+        Catalog::runtime(
+            home(serde_json::json!([split(list(), menu())])),
+            &entries,
+            None,
+            "1".into(),
+        )?;
+        let mut missing_title = list();
+        missing_title.as_object_mut().expect("对象").remove("title");
+        let mut bad_status = list();
+        bad_status["status"]["format"] = "unknown".into();
+        for bad in [
+            serde_json::json!({"kind":"split","main":[list()]}),
+            split(list(), serde_json::json!([])),
+            split(missing_title, menu()),
+            split(bad_status, menu()),
+            split(list(), serde_json::json!({"kind":"menu","items":[]})),
+        ] {
+            assert!(
+                Catalog::runtime(home(serde_json::json!([bad])), &entries, None, "1".into())
+                    .is_err()
+            );
+        }
+        Ok(())
     }
 
     #[test]

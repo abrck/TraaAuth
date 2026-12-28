@@ -17,7 +17,7 @@
 | 终端 | [C11 SDK](../sdk/c/README.md)、[Lua SDK](LUA-SDK.md) | 更新接入程序，测试登录到退出 |
 | 安装与发布 | [安装器](../server/install.sh)、[启动脚本](../server/start.sh)、[运维工具](../server/deploy/)、[服务端打包](../scripts/package_server.sh)、[桌面打包](../scripts/package_desktop.py) | 从干净目录检查实际分发包 |
 
-原生端的入口按职责划分。`studio.rs` 持有当前服务器、页面、数据槽和操作上下文；`studio/login.rs` 处理登录页与重新验证，`studio/session.rs` 处理快照、软件切换、维护和命令；`catalog.rs` 校验页面规范并整理导航；`studio/blocks.rs` 与 `studio/table.rs` 渲染通用组件、列表、筛选和导出；`studio/forms.rs` 解析绑定、准备请求并执行表单、确认、批量与结果；`studio/explorer.rs` 管理资源工作区、草稿和传输；`studio/render.rs` 渲染标题栏、面包屑、侧栏、响应式断点和格式化，`studio/launcher.rs` 渲染连接后的软件快速跳转栏、「管理服务器」入口与服务器切换。
+原生端的入口按职责划分。`studio.rs` 持有当前服务器、页面、数据槽和操作上下文；`studio/login.rs` 处理登录页与重新验证，`studio/session.rs` 处理快照、软件切换、维护和命令；`catalog.rs` 校验页面规范并整理导航；`studio/blocks.rs` 渲染通用组件、`studio/list.rs` 渲染条目列表和操作菜单，`studio/table.rs` 渲染表格、筛选和导出；`studio/forms.rs` 解析绑定、准备请求并执行表单、确认、批量与结果；`studio/explorer.rs` 管理资源工作区、草稿和传输；`studio/render.rs` 渲染标题栏、面包屑、侧栏、响应式断点和格式化，`studio/launcher.rs` 渲染「管理服务器」页的服务器切换。
 
 授权判断写在软件业务 Lua 中，通过 `backend/main.lua` 注册。添加文件后要由对应入口引用。接口、事务和生效范围见[软件项目与接口](../server/API.md)。
 

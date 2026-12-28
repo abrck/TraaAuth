@@ -169,6 +169,7 @@ fn workbench() {
                     assert_eq!(s.probe_brand(), "TraaAuth");
                     assert_eq!(s.probe_center_label(), "管理软件");
                     assert!(!s.probe_login_page());
+                    assert!(s.probe_errors().is_empty(), "{:?}", s.probe_errors());
                     assert_eq!(s.probe_software_names().len(), 2);
                     assert!(s.probe_commands().contains(&"refresh".to_owned()));
                     assert_eq!(s.desk.borrow().windows[&url].0.window_id(), win.window_id());
@@ -189,7 +190,7 @@ fn workbench() {
                     cx.update(|cx| {
                         let s = view.read(cx);
                         assert_eq!(s.probe_page(), page);
-                        if page == "server" {
+                        if page == "server" || page == "software" {
                             assert!(s.probe_errors().is_empty(), "{:?}", s.probe_errors());
                         }
                     });
