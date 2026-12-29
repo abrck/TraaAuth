@@ -76,7 +76,7 @@ local function valid_name(name)
 end
 
 local function validate_change(path, source)
-    if within(path, "/workbench/") or path:match("/ui/.+%.json$") then
+    if path == "/workbench/ui/Login.json" then
         return workbench.validate(read_ui_file, path, source)
     end
     if script(path) then
@@ -150,7 +150,7 @@ local function protected(path, maintenance)
     then
         return true
     end
-    if path == "/templates/ui/App.json" or path == "/templates/backend/main.lua" then
+    if path == "/templates/backend/main.lua" then
         return true
     end
     for _, root in ipairs(writable) do
@@ -166,7 +166,6 @@ local function protected(path, maintenance)
     return relative == ""
         or relative == "backend/"
         or relative == "ui/"
-        or relative == "ui/App.json"
         or relative == "backend/main.lua"
         or relative == "config/"
         or relative == "config/policy.lua"

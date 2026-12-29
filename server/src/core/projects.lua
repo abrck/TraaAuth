@@ -2,7 +2,6 @@ local fio = require("fio")
 local utf8 = require("utf8")
 local fiber = require("fiber")
 local tree = require("core.tree")
-local workbench = require("core.workbench")
 local runtime = require("core.runtime")
 local store = require("core.store")
 local uuid = require("uuid")
@@ -117,21 +116,13 @@ function index.snapshot(scope, request)
     if known == project.version then
         return { version = known, software = scope, watch = true, project_error = project.issue }
     end
-    local delta = request.incremental == true and known ~= nil and project.previous == known
-    local result = {
+    return {
         software = scope,
         version = project.version,
         entries = project.entries,
+        stamps = project.stamps,
         project_error = project.issue,
     }
-    if request.index_only == true then
-        result.stamps = project.stamps
-        return result
-    end
-    return workbench.configure(result, function(path)
-        local item = project.files[path:sub(#root + 1)]
-        return item and item.text
-    end, root, project.stamps, delta and project.previous_stamps or nil)
 end
 
 function index.contains(id, path)

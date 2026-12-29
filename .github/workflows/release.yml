@@ -11,10 +11,6 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: false
 
-env:
-  CARGO_TERM_COLOR: always
-  CARGO_PROFILE_DEV_DEBUG: "0"
-
 jobs:
   verify:
     name: 发布校验
@@ -31,7 +27,7 @@ jobs:
         run: python3 scripts/release.py verify "$TAG"
 
   package:
-    name: 打包（${{ matrix.name }}）
+    name: 打包桌面端（${{ matrix.name }}）
     needs: verify
     strategy:
       fail-fast: false
@@ -39,46 +35,41 @@ jobs:
         include:
           - os: windows-latest
             name: Windows
-            artifact: TraaAuth.exe
+            target: --win portable
           - os: ubuntu-latest
             name: Linux
-            artifact: TraaAuth-Linux-portable.zip
+            target: --linux AppImage
+          - os: macos-latest
+            name: macOS
+            target: --mac dmg
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
-      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          toolchain: "1.100"
-          components: rustfmt, clippy
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          workspaces: client
-          lookup-only: true
-      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
-        with:
-          python-version: "3.12"
-      - name: 安装 Linux 依赖
-        if: runner.os == 'Linux'
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y \
-            libx11-dev libx11-xcb-dev libxkbcommon-dev libxkbcommon-x11-dev \
-            libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libxcb-cursor-dev \
-            libwayland-dev libxi-dev libxcursor-dev libglib2.0-dev libfontconfig-dev
-      - name: 校验格式并运行单元测试
-        if: runner.os == 'Linux'
-        run: make fmt test
-      - name: 打包
-        run: |
-          python scripts/package_desktop.py
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: client/package-lock.json
+      - name: 安装依赖
+        working-directory: client
+        run: npm ci
+      - name: 类型检查与单元测试
+        working-directory: client
+        run: npm run typecheck && npm test
+      - name: 构建并打包
+        working-directory: client
+        run: npm run build && npx electron-builder ${{ matrix.target }} --publish never
       - name: 上传产物
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: portable-${{ matrix.name }}
-          path: dist/${{ matrix.artifact }}
+          name: desktop-${{ matrix.name }}
+          path: |
+            client/release/*.exe
+            client/release/*.AppImage
+            client/release/*.dmg
           if-no-files-found: error
 
   server:
@@ -116,8 +107,7 @@ jobs:
       - name: 生成并校验合并校验和
         run: |
           cd artifacts
-          expected=(TraaAuth.exe TraaAuth-Linux-portable.zip TraaAuth-SDK.zip install.sh)
-          sha256sum -- "${expected[@]}" > SHA256SUMS
+          sha256sum -- * > SHA256SUMS
           sha256sum --check --strict SHA256SUMS
       - name: 发布 GitHub Release
         env:
@@ -125,12 +115,10 @@ jobs:
           TAG: ${{ github.ref_name }}
         run: |
           cat > install-notes.md <<EOF
-          Windows 用户下载 TraaAuth.exe 即可运行。先升级服务端，再连接新客户端。
+          下载对应平台的 TraaAuth 桌面端安装包运行即可。先升级服务端，再连接新客户端。
 
           ## 在服务器上安装
           在运行 systemd 的 Linux 服务器上，以 root 或有 sudo 权限的账户安装 $TAG。请先安装并启动 Docker Engine 28+；缺少 Git 且系统有 APT 时安装器会补装，没有 APT 时请先安装 Git。请确认当前目录没有同名的 install.sh。
-
-          先下载安装脚本和校验和文件并核对，再运行安装器：
 
           ~~~bash
           curl -fsSLO https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG/install.sh
@@ -138,7 +126,5 @@ jobs:
           sha256sum -c --ignore-missing SHA256SUMS
           bash install.sh
           ~~~
-
-          其中 --ignore-missing 会跳过发布页上其他未下载的产物；只使用本次发布页的同名文件。公网管理需要 Nginx、curl、Certbot 5.4+ 和自动续期定时器。请先安装 Certbot 5.4+ 和自动续期定时器，Nginx 和 curl 可由安装器按需通过 APT 补装。放行 TCP 80，向管理电脑开放 TCP 18080。按提示填写公网 IPv4 并输入 y 确认，保存管理地址和令牌。
           EOF
           gh release create "$TAG" artifacts/* --repo "$GITHUB_REPOSITORY" --notes-file install-notes.md --generate-notes --verify-tag

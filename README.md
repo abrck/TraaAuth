@@ -23,7 +23,7 @@
 - **实时会话**　查看在线设备，断开指定会话，向程序发送通知或调用已注册的函数并查询回执。
 - **按软件定制**　每款软件都有独立的数据和可编辑的工作台。用 Lua 修改登录规则，下次登录即生效，其他软件不受影响。
 
-Windows 客户端只分发 `TraaAuth.exe`。连接后从服务器获取导航、组件绑定和命令配置。页面源码和 Lua 脚本留在服务器，管理员打开文件时才按需读取。管理协议与数据格式已变更，已有部署请先看[切换条件](server/README.md#升级前检查数据和客户端)。
+桌面管理端基于 Electron + React + TypeScript 构建，面向 Windows、macOS 与 Linux。管理界面由桌面端内置提供；每款软件同时可在 `ui/pages/` 目录下编写沙箱化自定义页面（`.tsx` / `.jsx` / `.html`），保存即在当前窗口热刷新生效。管理协议与数据格式已变更，已有部署请先看[切换条件](server/README.md#升级前检查数据和客户端)。
 
 ## 快速安装
 
@@ -46,6 +46,6 @@ bash install.sh
 2. 用授权地址、软件 ID 和签名公钥[接入 C11 或 Lua SDK](docs/QUICK-START.md#接入你的程序)，在执行受保护的操作前检查授权状态。
 3. [验证登录、续验和断开会话](docs/QUICK-START.md#验证授权)，再配置 [HTTPS 授权域名](server/README.md#公网授权)。
 
-Windows 桌面端只需一个 `TraaAuth.exe`。在同一窗口填写管理地址和管理令牌，点「连接」。验证成功后，原窗口展开为工作台。一个窗口一次连接一台服务器，切换服务器会替换当前连接；需要并行连接时另开程序实例。桌面端按服务端配置组合内置组件，管理令牌只留在当前进程。关闭桌面管理端后，服务器仍可独立提供授权。
+桌面管理端在同一窗口填写管理地址和管理令牌，点「连接」。验证成功后进入「管理软件」工作台；一个窗口一次连接一台服务器，管理令牌只留在进程内存，不会写入磁盘。关闭桌面管理端后，服务器仍可独立提供授权。
 
-[桌面手册](docs/NATIVE.md) · [自定义业务](server/API.md#自定义业务) · [全项目架构](docs/ARCHITECTURE.md) · [开发指南](docs/DEVELOPING.md) · [参与贡献](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [AGPL-3.0](LICENSE)
+[自定义业务](server/API.md#自定义业务) · [全项目架构](docs/ARCHITECTURE.md) · [开发指南](docs/DEVELOPING.md) · [参与贡献](CONTRIBUTING.md) · [更新日志](CHANGELOG.md) · [AGPL-3.0](LICENSE)

@@ -66,9 +66,8 @@ preflight() {
 
 prepare_server() {
     local source=$stage/source root image
-    local files=(.dockerignore LICENSE rust-toolchain.toml
-        scripts/package_desktop.py scripts/TraaAuth.sh docs/NATIVE.md
-        client/{src,assets,licenses,examples,app.rc,build.rs,Cargo.toml,Cargo.lock,clippy.toml,deny.toml}
+    local files=(.dockerignore LICENSE
+        client/{src,assets,licenses,package.json,package-lock.json,electron.vite.config.ts,tsconfig.json,tsconfig.node.json,tsconfig.web.json,vitest.config.ts}
         server/Dockerfile server/src sdk/lua sdk/c server/workbench server/templates server/start.sh server/run-container.sh
         server/deploy/{traaauth,traaauth.service,nginx.conf,https.sh,backup.sh})
     if [[ -n $revision ]]; then

@@ -1,8 +1,10 @@
 [files]
 extend-exclude = [
-    "Cargo.lock",
-    "target/",
+    "package-lock.json",
+    "node_modules/",
+    "out/",
     "dist/",
+    "release/",
     "*.svg",
     "*.ico",
     "*.zip",

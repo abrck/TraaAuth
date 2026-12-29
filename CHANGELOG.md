@@ -66,7 +66,7 @@
 - CI 在 PR 上增加 Windows/macOS `cargo check --locked --workspace --all-targets` 冒烟，Linux 测试任务打包一次便携包；`server-test` 运行部署测试并校验服务端发布包。
 - 恢复解包失败时删除本次创建的新目录，不保留半成品；手动源码挂载 `sh server/run-container.sh` 缺少 `server/.rocks` 时按与镜像相同的方式校验 SHA-256 并从固定标签源码构建 http rock。
 - CI 的 `server-test` 新增安装/恢复部署测试与服务端发布包校验（`scripts/package_server.sh` 与 `sha256sum -c`），部署和打包回归在合并前即可发现。
-- 工程规范 `AGENTS.md` 产品契约改为当前「管理软件」开始页与现有页面；`docs/NATIVE.md`、`docs/API.md`、`server/README.md` 同步 `batch` 分批导入、可覆盖导出、恢复清理、容器名/数据目录和启动校验。
+- 工程规范 `AGENTS.md` 产品契约改为当前「管理软件」开始页与现有页面；`docs/NATIVE.md`、`server/API.md`、`server/README.md` 同步 `batch` 分批导入、可覆盖导出、恢复清理、容器名/数据目录和启动校验。
 
 ## [0.2.0] - 2026-12-27
 

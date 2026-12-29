@@ -141,7 +141,7 @@ function workspace.workbench(request)
             return result
         end
         result.entries = entries
-        workbench.configure(result, files.read_ui_file)
+        result.stamps = stamps
         return workbench.attach(result, files.read_ui_file)
     end
     local path = op == "create_source" and request.parent or request.path
@@ -158,11 +158,7 @@ function workspace.handle(request, scope)
     local op = request.op
     if op == "runtime_config" then
         local result, status, reason = index.snapshot(scope, request)
-        if
-            result
-            and not request.index_only
-            and (result.entries or request.include_commands == true)
-        then
+        if result and not request.index_only and result.entries then
             workbench.attach(result, files.read_ui_file)
         end
         return result, status, reason

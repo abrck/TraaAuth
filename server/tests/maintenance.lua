@@ -7,9 +7,9 @@ assert(
     "请使用空白测试目录并设置 TRAAUTH_PROJECT=project"
 )
 assert(fio.mktree("project/server/src/core"))
-assert(fio.mktree("project/client/src"))
-local host = assert(io.open("project/client/src/main.rs", "wb"))
-assert(host:write("fn main() {}") and host:close())
+assert(fio.mktree("project/client/src/main"))
+local host = assert(io.open("project/client/src/main/index.ts", "wb"))
+assert(host:write("export const ok = true\n") and host:close())
 for _, file in ipairs({ "init.lua", "apps.lua", "core/store.lua" }) do
     assert(fio.copyfile(file, "project/server/src/" .. file))
 end
@@ -54,14 +54,14 @@ assert(
 )
 assert(
     table.concat(snap.writableFiles, ",")
-        == "/server/src/init.lua,/server/src/apps.lua,/server/src/core/store.lua,/client/src/main.rs"
+        == "/server/src/init.lua,/server/src/apps.lua,/server/src/core/store.lua,/client/src/main/index.ts"
 )
-local rust = "/client/src/main.rs"
-local changed = "fn main() { /* test */ }"
-assert(save(rust, read(rust), changed).effect == "client_build")
-assert(read(rust) == changed)
-save(rust, "fn main() {}", changed, 409)
-assert(not apps.handle({ op = "read_resource", path = rust }, a.id))
+local client_entry = "/client/src/main/index.ts"
+local changed = "export const ok = false\n"
+assert(save(client_entry, read(client_entry), changed).effect == "client_build")
+assert(read(client_entry) == changed)
+save(client_entry, "export const ok = true\n", changed, 409)
+assert(not apps.handle({ op = "read_resource", path = client_entry }, a.id))
 -- 默认运行应为 restart；rebuild 分支由 live.sh 带 -e TRAAUTH_REBUILD=1 启动同一套件验证。
 if os.getenv("TRAAUTH_REBUILD") == "1" then
     assert(snap.coreEffect == "rebuild")
@@ -75,7 +75,6 @@ end
 for _, path in ipairs({
     "/server/src/apps.lua",
     "/server/src/core/store.lua",
-    "/templates/ui/App.json",
     "/templates/backend/main.lua",
     "/templates/config/",
     "/templates/config/policy.lua",
@@ -174,9 +173,9 @@ local renamed = maintain({
 }).path
 maintain({ op = "delete_source", path = renamed })
 
-local ui, main = "/templates/ui/Overview.json", "/templates/backend/main.lua"
+local ui, main = "/templates/ui/pages/README.md", "/templates/backend/main.lua"
 local before, source = read(ui), read(main)
-local after = before:gsub("总卡密", "卡密总数")
+local after = before .. "\n<!-- custom -->\n"
 assert(before ~= after and save(ui, before, after).effect == "new")
 save(ui, before, "", 409)
 save(main, source, "return {", 422)
@@ -194,9 +193,9 @@ assert(runtime.defaults().session_timeout == 40)
 local c = assert(apps.handle({ op = "create", name = "C" }))
 assert(runtime.defaults(a.id).session_timeout == 30)
 assert(runtime.defaults(c.id).session_timeout == 40)
-local function verify(app, overview, output)
-    local path = "/resources/" .. app.id .. "/ui/Overview.json"
-    assert(apps.handle({ op = "read_resource", path = path }, app.id).text == overview)
+local function verify(app, readme, output)
+    local path = "/resources/" .. app.id .. "/ui/pages/README.md"
+    assert(apps.handle({ op = "read_resource", path = path }, app.id).text == readme)
     assert(apps.handle({ op = "run", id = app.id, input = "" }, app.id).output == output)
 end
 verify(a, before, "A 已就绪")

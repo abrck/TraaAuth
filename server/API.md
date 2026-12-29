@@ -14,7 +14,7 @@
 
 | 项目相对路径 | 默认职责 |
 | --- | --- |
-| `ui/App.json` | [工作台入口和页面](../docs/NATIVE.md#编辑界面) |
+| `ui/pages/` | 沙箱化自定义页面目录（`.tsx` / `.jsx` / `.html`），支持新增独立页或替换内置页 |
 | `backend/main.lua` | [注册操作](templates/backend/main.lua)，引用同目录下的登录、设备、会话和卡密模块 |
 | `config/settings.lua` | [验证间隔和会话有效期](templates/config/settings.lua)。软件选项中显式指定的值优先 |
 | `config/policy.lua` | [选项校验、会话重置和管理操作限制](templates/config/policy.lua) |
@@ -49,9 +49,7 @@
 
 ## 管理接口
 
-在受信管理网络的管理监听器上，`GET /api/login` 只返回 `traaauth/2` 信封和 `data.brand`、`data.blocks`。此请求无需令牌，禁止缓存。服务端只读取 `workbench/ui/Login.json`，不解析目标地址、操作、路径或脚本。文件缺失或无效返回 503。公开授权监听器不提供此路由。
-
-登录定义上限 16 KiB，名称不超过 96 字节，最多四层、32 个组件。允许 `section`（`title`、`description`、`blocks`）、`row`（`blocks`）、`text`（`text`、`muted`、`selectable`）或 `notice`（`text`、`tone`），必须且只能有一个 `credentials`（`label` 指定按钮名称）。宿主在同一表单绑定管理地址和管理令牌，校验登录描述后才向用户确认的同一地址提交凭据。登录描述无法访问输入值或改写目标。
+在受信管理网络的管理监听器上，`GET /api/login` 只返回 `traaauth/2` 信封和 `data.brand`。此请求无需令牌，禁止缓存。服务端只读取 `workbench/ui/Login.json`（上限 16 KiB，品牌名称不超过 96 字符）。文件缺失或无效返回 503。公开授权监听器不提供此路由。
 
 发送 `POST /api/manage`，使用 `Content-Type: application/json` 和 `Authorization: Bearer <管理令牌>`。非空 JSON 对象须包含 `op`，整个请求体最多 512 KiB，包含旧原文、新内容和转义开销。
 
@@ -116,19 +114,13 @@
 | `delete_source` | `path` | 删除前检查依赖。Lua 试加载失败返回 422 |
 | `import_resource` | `path, size, offset, source` | 主工作台或软件项目分块上传，覆盖已有文件时附原标记 `expected` |
 
-### 运行配置
+### 运行配置与资源索引
 
-主工作台使用 `workbench` 范围，软件工作区使用软件 ID。`runtime_config` 返回范围、`version`、目录 `entries`、命令 `commands` 和 `config`。`config` 包含首页 `home`、有序导航 `navigation`（每项含 `id`、`label`、`group`、`icon`、`description`、`path`）、按页面 ID 分组的组件绑定 `bindings` 和差量标志 `delta`。页面格式与[页面规范](../docs/NATIVE.md#页面规范)一致：`ui/App.json` 的 `pages` 中每项是页面文件路径，或者完整的页面对象。页面只接受通用组件；旧版专用组件在校验、保存、导入和加载时返回错误，桌面端提示按最新模板升级。运行配置不包含文件原文。
+主工作台使用 `workbench` 范围，软件工作区使用软件 ID。`runtime_config` 返回范围、`version`、`brand`、目录 `entries` 和文件标记 `stamps`（不包含文件原文）。常规刷新时，版本相同可省略目录。需要编辑或导出某一文件时单独调用 `read_resource`。
 
-包含 `explorer` 的页面只允许 `blocks` 恰为 `[{"kind":"explorer"}]`，与其它块并列、多个或嵌套在 `section`/`row`/`split` 内保存返回 422。
+软件工作区可用 `watch: true` 等待该软件的变更。磁盘重扫无法试装 Lua 业务时，`project_error` 说明原因，本次热加载不替换运行实例。
 
-常规刷新时，版本相同可省略目录和配置。软件请求指定 `incremental: true` 和上一版本号时，可以在 `config.delta: true` 下只返回新版本中改变的页面，未变化的页面按页面 ID 沿用；入口变化或缺少差量基线时返回完整配置。`index_only: true` 用于导入预检，即使版本相同也立即返回目录和文件标记，不附带运行配置和命令。需要编辑或导出某一文件时单独调用 `read_resource`。
-
-工作台使用 `brand` 同步当前服务器的品牌名，维护快照的 `page` 读取 `ui/Maintenance.json`。主工作台命令由服务端执行 `workbench/commands/main.lua` 生成，每项含 `menu, id, title, keys`。页面命令还可以声明 `batch` 让桌面端分批提交长文本，字段与校验见[命令](../docs/NATIVE.md#数据请求和命令)。入口与命令不可删除。主工作台、软件项目和界面模板共用页面校验。保存和导入必须通过入口及引用检查，移走或删除引用中的文件、目录会返回 422。未引用的普通文件不解析为页面。快捷键重复或命令执行失败时保留原文。磁盘上的错误可通过 `page_error`、`command_error` 定位，返回给管理端的错误原因不带内部源码路径与行号，诊断与日志保留原文。
-
-软件工作区可用 `watch: true` 等待该软件的变更，`include_commands: true` 同时刷新服务器命令。磁盘重扫无法试装时，`project_error` 说明原因，本次热加载不替换运行实例。重启后需恢复有效文件。
-
-`maintenance` 范围返回 `entries`、`stamps`、`writable`、`writableFiles`、`protected`、`coreEffect` 和命令。保存模板返回 `new`，服务核心返回 `restart` 或 `rebuild`，原生源码返回 `client_build`。维护操作不接受分块导入。
+`maintenance` 范围返回 `entries`、`stamps`、`writable`、`writableFiles`、`protected` 和 `coreEffect`。保存模板返回 `new`，服务核心返回 `restart` 或 `rebuild`，客户端源码返回 `client_build`。维护操作不接受分块导入。
 
 普通文件最多 8 MiB，原生界面源码最多 512 KiB，运行时加载的单个业务 Lua 模块最多 64 KiB。资源名最多 200 字节的 UTF-8 文本，不能以 `.` 或 `id_` 开头，不能以空格或点结尾，不能包含控制字符或 `/ \ : * ? " < > |`，也不能以 `.pem`、`.key`、`.p12`、`.pfx` 结尾；扫描、读取、创建和上传使用同一规则，外部写入的不合规名称不发布。分块的 `source` 是 Base64，解码后每块最多 256 KiB。主工作台和每款软件各保留一个未完成的上传，3 分钟没有接受新分块后过期（每次接受分块重新计时）。
 
@@ -171,7 +163,7 @@
 
 新软件将近期会话的索引与原记录设为同时到期，审计索引和原记录同属 `audit:` 保留前缀，环形表覆盖第 501 条时同时撤掉第 1 条的关联。不要把新版 `activity.lua` 单独复制到已有软件，旧记录没有相应索引。
 
-随机卡长 8–64 位，前缀后至少留 6 位随机字符。指定卡密为 1–128 字节，不含空白、逗号和控制字符。页面可以一次申请多张，服务端每批最多接受 100 张；桌面端批量操作按页面声明的每批数量依次提交。[续期、解绑与导入的影响](../docs/NATIVE.md#管理卡密和设备)见桌面手册。
+随机卡长 8–64 位，前缀后至少留 6 位随机字符。指定卡密为 1–128 字节，不含空白、逗号和控制字符。页面可以一次申请多张，服务端每批最多接受 100 张；桌面端批量操作按每批 20 张依次提交。
 
 批量管理动作 `ban`、`revoke`、`freeze`、`unbind` 以及涉及失效的 `edit_license`（`adjust` 非 `keep` 或提供 `max_devices`/`max_sessions`/`unbinds`）在变更前汇总所选卡密当前的在线会话数；超过 20000 时整笔返回 409「所选卡密的在线会话数过多，请分批操作或先结束会话」，不写入、不封禁、不记审计。管理员后台解绑不受终端自助解绑的 500 会话限制，但同样受该 20000 批量上限约束。
 
@@ -214,7 +206,7 @@ SDK 通过 `GET /api/realtime` 升级连接，检查签名和临时公钥的有�
 
 ### 按卡密通知一页在线终端
 
-把下面的函数放在[默认入口](templates/backend/main.lua)的管理分支内，与 `manage.client_call` 同级。可从[卡密行操作](../docs/NATIVE.md#给卡密或会话添加操作)传入 `license_id`。终端需注册 `refresh_config`。
+把下面的函数放在[默认入口](templates/backend/main.lua)的管理分支内，与 `manage.client_call` 同级，可在业务模块调试台或自定义页面中调用并传入 `license_id`。终端需注册 `refresh_config`。
 
 ```lua
 manage.refresh_config = function(ctx)

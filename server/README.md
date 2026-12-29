@@ -150,7 +150,7 @@ sudo sha256sum /opt/traaauth-backup.tar.gz
 
 | 归档包含 | 需要另存 |
 | --- | --- |
-| `server/`（含镜像、数据库、签名身份、主工作台、模板及软件项目）、`sdk/`、`client/` 构建输入、`.dockerignore`、`LICENSE`、`rust-toolchain.toml`、`scripts/package_desktop.py`、`scripts/TraaAuth.sh`、`docs/NATIVE.md` | `service.env`、系统服务、TLS 配置与证书、外部数据目录和桌面端用户偏好 |
+| `server/`（含镜像、数据库、签名身份、主工作台、模板及软件项目）、`sdk/`、`client/` 源码与清单、`.dockerignore`、`LICENSE` | `service.env`、系统服务、TLS 配置与证书、外部数据目录和桌面端用户偏好 |
 
 ### 在空目录演练同版恢复
 
@@ -180,7 +180,7 @@ sudo traaauth status
 ### 源码部署的备份
 
 1. 记录服务账户、版本和启动参数，停止容器。
-2. 同一次停服期间备份 `server/`、`sdk/`、`client/`、根目录的 `.dockerignore`、`LICENSE`、`rust-toolchain.toml` 和实际的 `TRAAUTH_DATA`。确保包含数据库、签名身份、主工作台、软件项目和定制模板。构建缓存和桌面偏好单独处理。
+2. 同一次停服期间备份 `server/`、`sdk/`、`client/`、根目录的 `.dockerignore`、`LICENSE` 和实际的 `TRAAUTH_DATA`。确保包含数据库、签名身份、主工作台、软件项目和定制模板。构建缓存和桌面偏好单独处理。
 3. 恢复到独立目录，核对权限。若数据目录在项目外，显式指定恢复后的路径。保持原服务停止，按原方式启动并核对数据。
 
 ### 升级前检查数据和客户端
@@ -188,9 +188,9 @@ sudo traaauth status
 | 检查对象 | 切换条件 |
 | --- | --- |
 | 数据库 | 空库，或同版 `applications`（`id, name, enabled, revision, settings`，类型 `string, string, boolean, unsigned, map`）、`application_data`、`application_live`、`service_identity` 的字段格式、引擎/临时属性与索引。格式、属性或索引不匹配时拒绝启动，不进行转换 |
-| 软件项目 | 启动时检查每个已登记软件的 `ui/App.json`、`backend/main.lua`、`config/policy.lua`、`config/settings.lua` 是否存在，缺失时拒绝启动。切换前检查 `ui/App.json`、全部页面引用、`backend/main.lua` 操作表、`config/policy.lua`、`config/settings.lua` 与[概览字段](API.md#软件与卡密)。各模块使用项目根目录下的完整名称 |
+| 软件项目 | 启动时检查每个已登记软件的 `backend/main.lua`、`config/policy.lua`、`config/settings.lua` 是否存在，缺失时拒绝启动。切换前检查 `backend/main.lua` 操作表、`config/policy.lua`、`config/settings.lua` 与[概览字段](API.md#软件与卡密)。各模块使用项目根目录下的完整名称 |
 | 授权链路 | 服务端、代理、Lua 和 C11 终端同步使用 TraaAuth/3。验证登录、续验、下发、回执、退出和重新登录 |
-| 桌面端 | 管理接口使用 `traaauth/2`。按[升级与修复](../docs/NATIVE.md#升级与修复)在独立目录验证配套客户端和服务端后切换 |
+| 桌面端 | 管理接口使用 `traaauth/2`。按[升级前检查](../docs/RELEASE.md#升级前检查)在独立目录验证配套客户端和服务端后切换 |
 
 任何一项不符都应暂停切换。回退前停新服务，另存新增数据，再恢复同一时点的服务端、数据、项目及配套代理、桌面和 SDK。回退到备份时点会丢失之后的写入。
 
@@ -204,7 +204,7 @@ sudo traaauth status
 
 ## 服务器资源
 
-`server/workbench/` 持久挂载到 `/work/workbench`。普通管理连接可以编辑该服务器的主页面和命令。服务账户需要读写权限。备份时保留 `ui/App.json`、引用的页面、`commands/main.lua` 和工作台资源。
+`server/workbench/` 持久挂载到 `/work/workbench`，保存登录品牌配置 `ui/Login.json` 与工作台资源。服务账户需要读写权限。
 
 维护权限允许修改下次以服务身份执行的代码。默认关闭。先停服备份，只在可信维护时段设置 `TRAAUTH_MAINTENANCE=1` 并重启。主工作台在「管理服务器」页点「服务器资源」进入维护页面（页面标题为「服务器资源」）。
 

@@ -29,10 +29,10 @@ case "${1:-}" in
         }
         tmp=$(mktemp -- "$dest.XXXXXXXX")
         trap 'rm -f -- "$tmp"' EXIT
-        tar -C "$server/.." -czf "$tmp" server sdk .dockerignore LICENSE rust-toolchain.toml \
-            scripts/package_desktop.py scripts/TraaAuth.sh docs/NATIVE.md \
-            client/src client/assets client/licenses client/examples client/app.rc client/build.rs client/Cargo.toml \
-            client/Cargo.lock client/clippy.toml client/deny.toml
+        tar -C "$server/.." -czf "$tmp" server sdk .dockerignore LICENSE \
+            client/src client/assets client/licenses client/package.json client/package-lock.json \
+            client/electron.vite.config.ts client/tsconfig.json client/tsconfig.node.json \
+            client/tsconfig.web.json client/vitest.config.ts
         tar -tzf "$tmp" >/dev/null
         ln -T -- "$tmp" "$dest"
         echo "已创建备份 $dest。文件含签名私钥和卡密，请妥善保存。"
@@ -59,12 +59,10 @@ case "${1:-}" in
             fi
         done
         tar -tzf "$2" server/image.id server/image.tar server/resources server/data \
-            server/src/init.lua server/workbench/ui/App.json server/workbench/ui/Login.json \
-            server/workbench/ui/Maintenance.json server/templates/backend/main.lua \
-            server/workbench/commands/main.lua server/templates/ui/App.json server/templates/config/policy.lua \
-            sdk/lua/traaauth.lua client/Cargo.toml client/Cargo.lock client/src/main.rs client/build.rs \
-            client/examples/ai_recipes/Cargo.toml \
-            scripts/package_desktop.py scripts/TraaAuth.sh docs/NATIVE.md LICENSE rust-toolchain.toml >/dev/null
+            server/src/init.lua server/workbench/ui/Login.json \
+            server/templates/backend/main.lua server/templates/config/policy.lua \
+            sdk/lua/traaauth.lua client/package.json client/package-lock.json \
+            client/src/main/index.ts LICENSE >/dev/null
         mkdir -m 700 -- "$3"
         trap 'rm -rf -- "$3"' EXIT
         tar -C "$3" -xzf "$2" --keep-old-files

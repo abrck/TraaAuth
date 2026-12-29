@@ -10,16 +10,16 @@
 
 [创建项目](../server/src/core/projects.lua)时复制模板。之后按软件 ID 加载自己的项目。保存前核对原文和依赖，校验失败时保留上次可用实例。验证时先创建 A，再改模板、创建 B，确认 A 不受影响。
 
-[项目隔离测试](../server/tests/projects.lua) · [升级与修复](NATIVE.md#升级与修复)
+[项目隔离测试](../server/tests/projects.lua) · [升级前检查](RELEASE.md#升级前检查)
 
 ## 窗口、数据和连接各归谁
 
 | 问题 | 做法 | 验证入口 |
 | --- | --- | --- |
-| 两台服务器有同名软件 | 同一窗口一次连接一台服务器，切换服务器替换当前连接；按服务器与软件 ID 隔离工作区。草稿、选择和回调跟随业务标识 | [窗口联调](../client/src/live.rs) |
-| 服务器响应晚于窗口切换 | 宿主在后台处理网络和文件，校验响应后只更新对应工作区 | [管理连接](../client/src/remote.rs) |
-| 表格翻页后行号改变 | 选择按行标识保留。行操作只绑定当前行标识 | [表格](../client/src/studio/table.rs) |
-| 界面频繁刷新 | 加载时整理分组菜单与导航，建立资源索引。数据请求按签名去重，渲染读取现成数据 | [资源工作区](../client/src/studio/explorer.rs) · [页面与命令](../client/src/catalog.rs) |
+| 两台服务器有同名软件 | 同一窗口一次连接一台服务器，切换服务器替换当前连接；按服务器与软件 ID 隔离工作区。草稿、选择和回调跟随业务标识 | [全局状态](../client/src/renderer/src/store/useAppStore.ts) |
+| 服务器响应晚于窗口切换 | 主进程代理网络请求，严格校验 `traaauth/2` 响应并按作用域隔离 | [协议客户端](../client/src/renderer/src/lib/api.ts) |
+| 表格翻页后行号改变 | 勾选与详情按卡密/记录业务标识关联，不按行索引绑定 | [卡密管理](../client/src/renderer/src/pages/software/LicensesPage.tsx) |
+| 自定义页面安全与热更新 | 自定义页面运行在严格隔离的 `sandbox="allow-scripts"` iframe 中，仅通过 `window.traa` 访问当前软件作用域，切走即销毁 | [自定义页面宿主](../client/src/renderer/src/pages/software/CustomPageView.tsx) |
 | 业务异常含敏感信息 | 公开响应、软件诊断和服务器日志分别控制可见内容 | [错误记录](../server/src/core/events.lua) · [诊断测试](../server/tests/diagnostics.lua) |
 
 ## 为什么授权判断只在 Lua 业务里
@@ -59,16 +59,12 @@
 
 下列链接固定到参考版本。具体实现以仓库锁定的依赖和当前源码为准。
 
-- [GPUI Kit 组件约定][kit]与[窗口测试][a11y]用于核对组件组合、焦点和可访问性。
 - [Zedis 的视图边界][views]和[诊断设计][diagnostics]用于区分连接、展示和日志职责。
 - [PostHog 的模块边界][scope]和 [Sentry 的查询实践][queries]用于核对接口范围及按批读取的成本。
-- [Zed 的工作区实现][workspace]和 [Argus 的测量方法][performance]用于核对窗口生命周期和同条件对照。
+- [Argus 的测量方法][performance]用于核对同条件对照测量。
 
-[kit]: https://github.com/longbridge/gpui-kit/blob/cdd12bfc3f744a39e615bf3cc522c8b8fdf63254/skills/gpui-kit/references/coding-guides.md
-[a11y]: https://github.com/longbridge/gpui-kit/blob/cdd12bfc3f744a39e615bf3cc522c8b8fdf63254/docs/ACCESSIBILITY-UI-TESTING.md
 [views]: https://github.com/vicanso/zedis/blob/3813c77e17331c1c78fad9383a07e0f017c653a6/docs/adr/0010-views-do-not-speak-redis-and-the-browser-still-does.md
 [diagnostics]: https://github.com/vicanso/zedis/blob/3813c77e17331c1c78fad9383a07e0f017c653a6/docs/adr/0019-a-troubleshooting-report-reads-the-server-once-and-keeps-no-values.md
 [scope]: https://github.com/PostHog/posthog/blob/91bf421c3992a75773e7b2a5194978f76b57fa22/products/architecture.md
 [queries]: https://github.com/getsentry/sentry/blob/76497ba7c7069e393e3a049c6d468f7e8aafd46f/.agents/skills/django-queries/SKILL.md
-[workspace]: https://github.com/zed-industries/zed/blob/424843ec7fd80495be12ed3d7daaa4f4dbc4dacf/crates/workspace/src/workspace.rs
 [performance]: https://github.com/Ray-lea/Argus/blob/ba6eb76d79d1e57e1ac72b8105a07c55b1237c76/docs/development/performance.md

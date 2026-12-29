@@ -1,6 +1,6 @@
 # 发布与升级
 
-[下载与校验](#发布文件) · [安装脚本与 SDK](#构建服务端安装脚本) · [桌面打包](#构建原生桌面包) · [发布版本](#发布版本) · [升级检查](#升级前检查)
+[下载与校验](#发布文件) · [安装脚本与 SDK](#构建服务端安装脚本) · [桌面打包](#构建桌面端安装包) · [发布版本](#发布版本) · [升级检查](#升级前检查)
 
 ## 发布文件
 
@@ -15,8 +15,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 | 文件 | 在哪里用 |
 | --- | --- |
 | `install.sh` | 在使用 systemd 的 Linux 服务器上首次安装。脚本固定源码提交，安装需联网 |
-| `TraaAuth.exe` | Windows 直接运行，帮助、许可和第三方依赖清单已内置 |
-| `TraaAuth-Linux-portable.zip` | 运行 `TraaAuth/TraaAuth`，需要兼容的图形环境及 XCB、xkbcommon、xkbcommon-x11 等运行库 |
+| `TraaAuth-*.exe` / `.AppImage` / `.dmg` | Windows / Linux / macOS 桌面管理端安装包或便携程序 |
 | `TraaAuth-SDK.zip` | 解压后从 `TraaAuth/sdk/c/README.md` 或 `TraaAuth/docs/LUA-SDK.md` 开始 |
 
 用户安装见[快速开始](QUICK-START.md)。以下打包命令从干净的仓库根目录执行。
@@ -40,31 +39,29 @@ TRAAUTH_TEST_INSTALLER="$PWD/build/server-release/install.sh" \
 
 CI 的 `server-test` 会在合并前运行同一部署测试，并校验 `package_server.sh` 生成的安装器与 `SHA256SUMS`。
 
-## 构建原生桌面包
+## 构建桌面端安装包
 
-准备 Python 3.11+ 和[桌面开发环境](DEVELOPING.md#桌面客户端)。在 Windows Git Bash 或 Linux Bash 运行。
+准备 Node.js 22+ 与[桌面开发环境](DEVELOPING.md#桌面客户端)。在目标平台执行：
 
 ```sh
-python scripts/package_desktop.py
-(cd dist && sha256sum -c SHA256SUMS)
+cd client
+npm ci
+npm run typecheck
+npm test
+npm run build
+npx electron-builder --publish never
 ```
 
-[打包程序](../scripts/package_desktop.py)在独立平台构建机上从 `client/` 的已审查版本按锁文件构建，产物写入仓库根目录的 `dist/`。
-
-从服务器备份构建时，只将审核过的 `client/`、`LICENSE`、`rust-toolchain.toml`、`scripts/package_desktop.py`、`scripts/TraaAuth.sh` 和 `docs/NATIVE.md` 按原相对路径复制到独立构建目录。备份内的服务数据和凭据留在服务器。
-
-- Windows 只分发 `TraaAuth.exe`。打包时在仅含该程序的临时目录执行 `--licenses`，核对许可和依赖。检查首屏同时提供管理地址和管理令牌。一次提交连接到临时服务器的「管理软件」开始页，进入软件后在同一窗口切换页面，切换另一台服务器时检查令牌清空、F1 手册和返回「管理软件」。
-- Linux 便携包含程序、手册、转发脚本、锁文件和许可。解压后核对 `NATIVE.md` 文内跳转。
-- 先部署支持 `GET /api/login` 和 `runtime_config` 的服务器，并同步管理代理。核对桌面端只加载运行配置，明确打开或导出文件才请求原文。不得随客户端分发工作台、Rust 和 Lua 源码、连接历史、凭据或业务数据。对外发布时另行提供对应版本的完整源码。
+产物输出在 `client/release/`。不得随客户端分发服务端数据、连接历史、管理令牌或业务数据。
 
 只分发在目标平台验证过的包。记录源码提交、系统、工具链和哈希，保留上一版及校验和。
 
 ## 发布版本
 
-1. 将面向用户的变更写入[更新日志](../CHANGELOG.md)的「未发布」。运行 `python scripts/release.py bump X.Y.Z`，使用高于当前版本的实际版本号。
-2. 确认 `client/Cargo.toml`、`Cargo.lock` 和更新日志一起更新。完成[对应检查](DEVELOPING.md#按改动选择验证)，合入 `main`。
-3. 更新 `origin/main`，在待发布提交上运行 `python scripts/release.py verify vX.Y.Z`。通过后创建并推送同名标签。
-4. [Release 工作流](../.github/workflows/release.yml)校验版本和提交，构建 Windows 单文件程序、Linux 桌面包、SDK 和安装脚本，汇总 `SHA256SUMS`。发布后重新下载，按本页开头核对。
+1. 将面向用户的变更写入[更新日志](../CHANGELOG.md)的「未发布」。运行 `python3 scripts/release.py bump X.Y.Z`，使用高于当前版本的实际版本号。
+2. 确认 `client/package.json`、`client/package-lock.json` 和更新日志一起更新。完成[对应检查](DEVELOPING.md#按改动选择验证)，合入 `main`。
+3. 更新 `origin/main`，在待发布提交上运行 `python3 scripts/release.py verify vX.Y.Z`。通过后创建并推送同名标签。
+4. [Release 工作流](../.github/workflows/release.yml)校验版本和提交，构建 Windows、Linux、macOS 桌面包以及 SDK 和安装脚本，汇总 `SHA256SUMS`。发布后重新下载，按本页开头核对。
 
 已推送的标签保持不变。修复缺陷时发布补丁版本。需要撤回时将问题版本标为预发布，恢复上一版为 Latest，保留原标签和文件供追溯。
 

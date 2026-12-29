@@ -41,7 +41,6 @@ function store.initialize()
         )
         for _, row in apps:pairs() do
             for _, entry in ipairs({
-                "ui/App.json",
                 "backend/main.lua",
                 "config/policy.lua",
                 "config/settings.lua",

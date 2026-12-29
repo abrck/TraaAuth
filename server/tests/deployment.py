@@ -29,7 +29,7 @@ def login_page(port):
         response = conn.getresponse()
         assert response.status == 200
         login = json.load(response)["data"]
-        assert set(login) == {"brand", "blocks"}
+        assert set(login) == {"brand"}
         return login
     finally:
         conn.close()
@@ -98,20 +98,17 @@ def main():
         check_https(server)
         assert not list(server.rglob("*.py"))
         assert (root / "sdk/lua/login.lua").is_file()
-        desktop_inputs = ("scripts/package_desktop.py", "scripts/TraaAuth.sh", "docs/NATIVE.md")
-        for item in desktop_inputs:
-            assert (root / item).read_bytes() == Path(item).read_bytes()
-        for name in ("Cargo.toml", "Cargo.lock", "src/main.rs", "assets/traaauth.ico",
+        for name in ("package.json", "package-lock.json", "src/main/index.ts", "assets/traaauth.ico",
                      "licenses/Lucide.txt", "licenses/Apache-2.0.txt"):
             assert (host / name).read_bytes() == (Path("client") / name).read_bytes()
-        for name in ("target", ".local", "dist", "workspace", "tests"):
+        for name in ("node_modules", "out", "dist", "release", "target"):
             assert not (host / name).exists()
         assert (server / "src/core/management.lua").is_file()
         if not os.getuid():
             for directory in (server / "src", host, server / "templates"):
                 for item in [directory, *directory.rglob("*")]:
                     os.chown(item, uid, gid)
-        for name in ("workbench", "workbench/ui", "workbench/commands"):
+        for name in ("workbench", "workbench/ui"):
             folder = server / name
             if not os.getuid():
                 os.chown(folder, uid, gid)
@@ -142,16 +139,17 @@ def main():
                 assert [field["name"] for field in fields] == ["id", "name", "enabled", "revision", "settings"]
                 config = manage(endpoint, "runtime_config", workspace="workbench")
                 login = login_page(endpoint)
-                assert login["brand"] == config["brand"] and login["blocks"]
-                assert config["brand"] == "TraaAuth" and config["config"]["home"] == "software"
-                for page in ("Login.json", "Maintenance.json", "Manual.json"):
-                    assert f"/workbench/ui/{page}" in config["entries"]
-                path = "/workbench/ui/App.json"
+                assert login["brand"] == config["brand"]
+                assert config["brand"] == "TraaAuth"
+                assert "/workbench/ui/Login.json" in config["entries"]
+                path = "/workbench/ui/Login.json"
                 original = manage(endpoint, "read_resource", workspace="workbench", path=path)["text"]
-                custom = original.replace('"home": "software"', '"home": "manual"')
-                assert original != custom and config["commands"] and "contents" not in config
+                custom = original.replace('"TraaAuth"', '"TraaAuth Custom"')
+                assert original != custom and "contents" not in config
                 manage(endpoint, "save_source", workspace="workbench", path=path,
                        expected=original, source=custom)
+                login = login_page(endpoint)
+                assert login["brand"] == "TraaAuth Custom"
                 software = manage(endpoint, "create", name="安装验证")
                 scope = {"id": software["id"], "revision": software["revision"]}
                 pin = manage(endpoint, "signing_key")["public_key"]
@@ -172,8 +170,8 @@ def main():
                 assert "/server/src/core/management.lua" in tree["writableFiles"]
                 for remote, local, effect in (
                     ("/server/src/apps.lua", server / "src/apps.lua", "rebuild"),
-                    ("/client/src/main.rs", host / "src/main.rs", "client_build"),
-                    ("/templates/ui/App.json", server / "overrides/ui/App.json", "new"),
+                    ("/client/src/main/index.ts", host / "src/main/index.ts", "client_build"),
+                    ("/templates/ui/pages/README.md", server / "overrides/ui/pages/README.md", "new"),
                 ):
                     resource = manage(endpoint, "read_resource", workspace="maintenance", path=remote)
                     assert resource["path"] == remote
@@ -182,10 +180,10 @@ def main():
                                     expected=text, source=text + "\n")
                     assert result["effect"] == effect, result
                     assert local.read_bytes() == (text + "\n").encode()
-                print("维护模式下服务源码、原生源码和定制模板可独立保存，默认模板未变。", flush=True)
-                assert (server / "templates/ui/App.json").read_bytes() == (source / "templates/ui/App.json").read_bytes()
+                print("维护模式下服务源码、客户端源码和定制模板可独立保存，默认模板未变。", flush=True)
+                assert (server / "templates/ui/pages/README.md").read_bytes() == (source / "templates/ui/pages/README.md").read_bytes()
             (root / "service.env").touch()
-            for excluded in ("target", ".local", "workspace", "dist"):
+            for excluded in ("node_modules", "out", "release", "dist"):
                 (host / excluded).mkdir()
             backup = root / "backup.tar.gz"
             subprocess.run(["sh", "deploy/backup.sh", "create", backup], cwd=server, env=env, check=True)
@@ -194,16 +192,16 @@ def main():
             refused = subprocess.run(["sh", "deploy/backup.sh", "restore", backup, restored],
                                      cwd=server, env=env, capture_output=True)
             assert refused.returncode and "已存在" in refused.stderr.decode()
-            for item in (*desktop_inputs, ".dockerignore", "LICENSE", "rust-toolchain.toml", "client/Cargo.lock",
-                         "client/src/main.rs", "client/licenses/Lucide.txt", "sdk/lua/traaauth.lua", "sdk/c/include/traaauth.h"):
+            for item in (".dockerignore", "LICENSE", "client/package.json", "client/package-lock.json",
+                         "client/src/main/index.ts", "client/licenses/Lucide.txt", "sdk/lua/traaauth.lua", "sdk/c/include/traaauth.h"):
                 assert (restored / item).read_bytes() == (root / item).read_bytes()
             assert not (restored / "service.env").exists()
-            for excluded in ("target", ".local", "workspace", "dist"):
+            for excluded in ("node_modules", "out", "release", "dist"):
                 assert not (restored / "client" / excluded).exists()
-            print("恢复后的原生工程和构建输入一致，未带入凭据、偏好、旧工作台或构建目录。", flush=True)
+            print("恢复后的客户端工程和构建输入一致，未带入凭据、偏好或构建目录。", flush=True)
             for folder in (server, restored / "server"):
                 with running(folder, env) as (endpoint, public):
-                    assert (folder / "overrides/ui/App.json").read_bytes() == (server / "overrides/ui/App.json").read_bytes()
+                    assert (folder / "overrides/ui/pages/README.md").read_bytes() == (server / "overrides/ui/pages/README.md").read_bytes()
                     assert (folder / "src/apps.lua").read_bytes() == (server / "src/apps.lua").read_bytes()
                     assert login_page(endpoint) == login
                     assert manage(endpoint, "read_resource", workspace="workbench", path=path)["text"] == custom

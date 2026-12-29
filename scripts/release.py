@@ -1,64 +1,74 @@
 """版本号与发布校验。用法：python scripts/release.py bump X.Y.Z | verify vX.Y.Z"""
 from datetime import date
 from pathlib import Path
+import json
 import re
 import subprocess
 import sys
 
 ROOT = Path(__file__).resolve().parent.parent
-CARGO = ROOT / "client/Cargo.toml"
-LOCK = ROOT / "client/Cargo.lock"
+PKG = ROOT / "client/package.json"
+LOCK = ROOT / "client/package-lock.json"
 CHANGELOG = ROOT / "CHANGELOG.md"
 
 SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
 
 
-def read(path):
+def read_text(path: Path) -> str:
     return path.read_text(encoding="utf-8")
 
 
-def write(path, text):
+def write_text(path: Path, text: str) -> None:
     path.write_text(text, encoding="utf-8", newline="\n")
 
 
-def cargo_version_entry():
-    match = re.search(r'^version = "([^"]+)"$', read(CARGO), re.MULTILINE)
-    if not match:
-        raise SystemExit("client/Cargo.toml 缺少 version")
-    return match
+def read_json(path: Path) -> dict:
+    return json.loads(read_text(path))
 
 
-def lock_version_entry():
-    match = re.search(
-        r'\[\[package\]\]\nname = "traaauth"\nversion = "([^"]+)"', read(LOCK)
-    )
-    if not match:
-        raise SystemExit("client/Cargo.lock 缺少 traaauth 条目")
-    return match
+def package_version() -> str:
+    version = read_json(PKG).get("version")
+    if not isinstance(version, str) or not SEMVER.match(version):
+        raise SystemExit("client/package.json 缺少有效的 version")
+    return version
 
 
-def bump(version):
+def lock_version() -> str:
+    data = read_json(LOCK)
+    top = data.get("version")
+    root_pkg = (data.get("packages") or {}).get("", {}).get("version")
+    if top != root_pkg or not isinstance(top, str):
+        raise SystemExit("client/package-lock.json 版本字段不一致")
+    return top
+
+
+def bump(version: str) -> None:
     if not SEMVER.match(version):
         raise SystemExit(f"版本必须形如 X.Y.Z：{version}")
-    cargo = cargo_version_entry()
-    current = cargo[1]
+    current = package_version()
     if version == current:
         raise SystemExit(f"版本已是 {version}")
     if tuple(map(int, version.split("."))) < tuple(map(int, current.split("."))):
         raise SystemExit(f"版本 {version} 低于当前版本 {current}，不允许降级")
 
-    changelog = read(CHANGELOG)
+    changelog = read_text(CHANGELOG)
     marker = "## [未发布]\n"
     if marker not in changelog:
         raise SystemExit("CHANGELOG.md 缺少「## [未发布]」段")
     if re.search(rf"^## \[{re.escape(version)}\]", changelog, re.MULTILINE):
         raise SystemExit(f"CHANGELOG.md 已包含 {version}")
 
-    lock = lock_version_entry()
-    for path, entry in ((CARGO, cargo), (LOCK, lock)):
-        start, end = entry.span(1)
-        write(path, entry.string[:start] + version + entry.string[end:])
-    write(
+    pkg = read_json(PKG)
+    pkg["version"] = version
+    write_text(PKG, json.dumps(pkg, indent=2, ensure_ascii=False) + "\n")
+
+    lock = read_json(LOCK)
+    lock["version"] = version
+    if isinstance(lock.get("packages"), dict) and "" in lock["packages"]:
+        lock["packages"][""]["version"] = version
+    write_text(LOCK, json.dumps(lock, indent=2, ensure_ascii=False) + "\n")
+
+    write_text(
         CHANGELOG,
         changelog.replace(
             marker, f"{marker}\n## [{version}] - {date.today().isoformat()}\n", 1
@@ -67,17 +77,17 @@ def bump(version):
     print(f"已更新版本为 {version}，请检查差异后提交并推送 v{version} 标签")
 
 
-def verify(tag):
+def verify(tag: str) -> None:
     if not tag.startswith("v") or not SEMVER.match(tag[1:]):
         raise SystemExit(f"标签必须形如 vX.Y.Z：{tag}")
     version = tag[1:]
     problems = []
-    for path, entry in ((CARGO, cargo_version_entry()), (LOCK, lock_version_entry())):
-        if entry[1] != version:
-            name = path.relative_to(ROOT).as_posix()
-            problems.append(f"{name} 版本为 {entry[1]}，与标签 {tag} 不一致")
+    if package_version() != version:
+        problems.append(f"client/package.json 版本为 {package_version()}，与标签 {tag} 不一致")
+    if lock_version() != version:
+        problems.append(f"client/package-lock.json 版本为 {lock_version()}，与标签 {tag} 不一致")
     if not re.search(
-        rf"^## \[{re.escape(version)}\]", read(CHANGELOG), re.MULTILINE
+        rf"^## \[{re.escape(version)}\]", read_text(CHANGELOG), re.MULTILINE
     ):
         problems.append(f"CHANGELOG.md 缺少 {version} 的条目")
     origin = subprocess.run(
@@ -96,7 +106,7 @@ def verify(tag):
     print(f"标签 {tag} 与版本 {version}、变更日志一致")
 
 
-def main():
+def main() -> None:
     args = sys.argv[1:]
     if len(args) != 2 or args[0] not in ("bump", "verify"):
         raise SystemExit(__doc__)

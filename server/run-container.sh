@@ -57,7 +57,7 @@ if [ "${TRAAUTH_MAINTENANCE:-}" = 1 ] && [ ! -d overrides/ui ]; then
 fi
 ui=templates/ui
 if [ -d overrides/ui ]; then ui=overrides/ui; fi
-[ -f "$ui/App.json" ] || { echo "缺少 $ui/App.json" >&2; exit 1; }
+[ -d "$ui" ] || { echo "缺少 $ui 目录" >&2; exit 1; }
 health='curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8081/health && curl -fsS --max-time 3 -o /dev/null --unix-socket /run/traaauth/manager.sock http://localhost/health'
 if [ -n "${TRAAUTH_TOKEN:-}" ]; then
     health="$health && curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8080/health"

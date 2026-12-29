@@ -8,7 +8,7 @@
 
 ## 安装服务端
 
-从[最新发布版](https://github.com/abrck/TraaAuth/releases/latest)下载 Windows 单文件程序 `TraaAuth.exe` 或 Linux 便携包，以及 `TraaAuth-SDK.zip`，按[发布文件](RELEASE.md#发布文件)核对校验和。
+从[最新发布版](https://github.com/abrck/TraaAuth/releases/latest)下载对应平台的桌面端安装包以及 `TraaAuth-SDK.zip`，按[发布文件](RELEASE.md#发布文件)核对校验和。
 
 使用 root 或有 sudo 权限的账户登录 Linux 服务器。自动安装通过 systemd 管理服务。没有 systemd 时，按[从源码启动](#从源码启动)部署。
 
@@ -36,9 +36,9 @@ bash install.sh
 
 在管理电脑上直接打开桌面端。可在服务器运行 `sudo traaauth status` 查看已配置的地址。
 
-1. Windows 直接运行 `TraaAuth.exe`。Linux 解压便携包，运行 `TraaAuth/TraaAuth`。桌面程序连接后向服务器获取工作台配置。
-2. 在同一窗口填写安装器显示的管理地址（如 `https://192.0.2.10:18080`），按 Enter 加载登录页，再填写管理令牌并点「连接」。进入「管理软件」后，点「新建软件」，填写软件名称，点「新建软件」。
-3. 在「管理软件」列表中点行尾箭头（或直接点该行）进入软件。在「卡密管理」点「生成卡密」，保留默认的 1 张和时长，再点对话框中的「生成卡密」并复制测试卡。点标题栏的软件名称可切换软件，点「管理软件」返回。
+1. 启动桌面管理端。
+2. 在「快速开始」页填写安装器显示的管理地址（如 `https://192.0.2.10:18080`），填写管理令牌并点「连接」。进入「管理软件」后，点「新建软件」，填写软件名称并创建。
+3. 在「管理软件」卡片中点「进入软件」。在「卡密管理」点「生成卡密」，保留默认的 1 张并生成，复制测试卡。点标题栏的软件名称可切换软件，点品牌图标或侧栏「返回管理软件」回到开始页。
 
 首次成功登录会激活限时卡，默认还会绑定设备。请为客户另发新卡。
 
@@ -93,7 +93,8 @@ bash install.sh
 
 ```sh
 cd client
-cargo run --release --locked
+npm install
+npm run dev
 ```
 
 手动部署需要远程连接时请[配置 HTTPS 代理](../server/README.md#反向代理)。同机运行时，管理地址填 `127.0.0.1:8080`，授权地址填 `http://127.0.0.1:8081`。手动部署的停服和重启见[服务端手册](../server/README.md#手动部署)。

@@ -54,7 +54,7 @@ call({ op = "server_logs" }, 200)
 call({ op = "runtime_config" }, 403, nil, { ["x-traaauth-software"] = "maintenance" })
 -- 省略软件头时写服务器文件同样受维护开关约束，不能绕过作用域改写模板。
 call(
-    { op = "save_source", path = "/templates/ui/App.json", expected = "原文", source = "篡改" },
+    { op = "save_source", path = "/templates/ui/pages/README.md", expected = "原文", source = "篡改" },
     403
 )
 call({ op = "workspace" }, 400)

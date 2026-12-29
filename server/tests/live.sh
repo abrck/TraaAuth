@@ -75,55 +75,5 @@ if (( $# )); then
     done
     exit 0
 fi
-# 两个独立的空库分别持有管理令牌，测试窗口与服务器的绑定。
-containers=()
-cleanup_instances() {
-    if (( ${#containers[@]} )); then
-        docker stop -t 3 "${containers[@]}" >/dev/null 2>&1 || true
-    fi
-}
-trap cleanup_instances EXIT
-for instance in A B; do
-    container=$(docker run "${mounts[@]}" -d \
-      -p 127.0.0.1::8080 -e TRAAUTH_HOST=0.0.0.0 -e TRAAUTH_MAINTENANCE=1 \
-      "$image" -ec '
-        test ! -e data && test ! -e resources
-        mkdir -pm 700 /run/traaauth
-        cp -R /seed/templates /seed/workbench .
-        exec env -u TT_INSTANCE_NAME -u TT_CONFIG tarantool init.lua
-      ')
-    containers+=("$container")
-    port=$(docker port "$container" 8080/tcp | head -1 | cut -d: -f2)
-    if [[ $instance == A ]]; then
-        export TRAAUTH_TEST_PORT="$port" TRAAUTH_TEST_TOKEN="$TRAAUTH_TOKEN"
-        TRAAUTH_TOKEN=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-    else
-        export TRAAUTH_PEER_PORT="$port" TRAAUTH_PEER_TOKEN="$TRAAUTH_TOKEN"
-    fi
-done
-unset TRAAUTH_TOKEN
-for port in "$TRAAUTH_TEST_PORT" "$TRAAUTH_PEER_PORT"; do
-    for ((i=0;i<100;i++)); do
-        if curl -fsS --max-time 1 "http://127.0.0.1:$port/health" -o /dev/null 2>/dev/null; then
-            break
-        fi
-        sleep .1
-    done
-    curl -fsS --max-time 2 "http://127.0.0.1:$port/health" -o /dev/null
-    [[ $(curl -sS --max-time 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$port/") == 404 ]]
-done
-cd client
-if command -v cargo.exe >/dev/null && [[ $PWD == /mnt/* ]]; then
-    export WSLENV="${WSLENV:+$WSLENV:}TRAAUTH_TEST_TOKEN:TRAAUTH_TEST_PORT:TRAAUTH_PEER_TOKEN:TRAAUTH_PEER_PORT:TRAAUTH_TEST_HIDDEN:RUSTUP_HOME:RUSTUP_TOOLCHAIN"
-    log=$(mktemp)
-    cargo.exe test --release --locked live::workbench -- --ignored --exact --nocapture 2>&1 | tee "$log"
-else
-    log=$(mktemp)
-    cargo test --release --locked live::workbench -- --ignored --exact --nocapture 2>&1 | tee "$log"
-fi
-grep -q 'test result: ok. 1 passed;' "$log" || {
-    rm -f "$log"
-    echo "live::workbench 未实际运行 1 个测试，请检查测试名与过滤条件" >&2
-    exit 1
-}
-rm -f "$log"
+echo '请指定至少一个服务端测试套件，例如：bash server/tests/live.sh workbench projects maintenance' >&2
+exit 2

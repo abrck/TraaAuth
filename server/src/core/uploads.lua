@@ -115,7 +115,14 @@ function transfer.receive(request, id)
     then
         return nil, 409, "文件已变化，请刷新后重新导入"
     end
-    if path:sub(#root + 1):match("^ui/.+%.json$") or path:match("%.lua$") then
+    local rel = path:sub(#root + 1)
+    if
+        path:match("%.lua$")
+        or rel == "ui/Login.json"
+        or rel:match("^ui/pages/.+%.tsx$")
+        or rel:match("^ui/pages/.+%.jsx$")
+        or rel:match("^ui/pages/.+%.html$")
+    then
         if size > 512 * 1024 then
             return nil, 413, "代码不能超过 512 KiB"
         end

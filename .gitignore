@@ -3,6 +3,11 @@
 /target/
 /dist/
 /client/target/
+/client/node_modules/
+/client/out/
+/client/dist/
+/client/release/
+*.tsbuildinfo
 /.vscode/settings.json
 /server/.rocks/
 /server/data/

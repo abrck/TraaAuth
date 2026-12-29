@@ -127,16 +127,24 @@ local function scan(directory, maintenance)
                 for _, name in ipairs({
                     "src",
                     "assets",
-                    "Cargo.toml",
-                    "Cargo.lock",
-                    "build.rs",
-                    "app.rc",
-                    "clippy.toml",
-                    "deny.toml",
+                    "licenses",
+                    "package.json",
+                    "package-lock.json",
+                    "electron.vite.config.ts",
+                    "tsconfig.json",
+                    "tsconfig.node.json",
+                    "tsconfig.web.json",
+                    "vitest.config.ts",
                 }) do
                     local file = root .. "/" .. name
                     local stat = fio.lstat(file)
-                    if stat and ((name == "src" or name == "assets") or stat:is_reg()) then
+                    if
+                        stat
+                        and (
+                            (name == "src" or name == "assets" or name == "licenses")
+                            or stat:is_reg()
+                        )
+                    then
                         visit(file, "/client/" .. name)
                     end
                 end
