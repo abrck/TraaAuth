@@ -4,6 +4,7 @@ local crypto = require("sdk.lua.openssl")
 local wire = require("sdk.lua.transport")
 local json = require("json")
 local threads = require("threads")
+local throttle = require("core.throttle")
 local channel = {}
 local fiber = require("fiber")
 local signer, current, previous
@@ -57,6 +58,36 @@ end
 
 -- 长期签名密钥、重放记录和业务事务只在 TX 线程中使用。
 function channel.bind(apps)
+    -- 未认证登录按来源与全局各设一个令牌桶。突发容量允许重启后整批终端同时重连；
+    -- 每秒补充限制持续洪泛，避免大量登录事务挤占 TX。默认值可用环境变量调整。
+    local source_limit = throttle.parse(
+        os.getenv("TRAAUTH_LOGIN_LIMIT"),
+        { burst = 256, rate = 20 }
+    )
+    assert(source_limit, "TRAAUTH_LOGIN_LIMIT 需为 <突发次数>/<每秒补充次数>，如 256/20")
+    local global_limit = throttle.parse(
+        os.getenv("TRAAUTH_LOGIN_GLOBAL_LIMIT"),
+        { burst = 1000, rate = 100 }
+    )
+    assert(global_limit, "TRAAUTH_LOGIN_GLOBAL_LIMIT 需为 <突发次数>/<每秒补充次数>，如 1000/100")
+    local global_bucket = throttle.new(global_limit.burst, global_limit.rate)
+    local source_buckets, source_count = {}, 0
+    local function admitted(client, now)
+        local host = client and client.ip or "?"
+        local bucket = source_buckets[host]
+        if not bucket then
+            if source_count >= 4096 then
+                -- 来源表有界：超出时整体清空重新计数，内存不随来源数无限增长。
+                source_buckets, source_count = {}, 0
+            end
+            source_count = source_count + 1
+            bucket = throttle.new(source_limit.burst, source_limit.rate)
+            source_buckets[host] = bucket
+        end
+        -- 来源超限时不消耗全局令牌；全局超限时来源令牌已扣减，持续洪泛的来源不会更宽松。
+        return throttle.allow(bucket, now) and throttle.allow(global_bucket, now)
+    end
+
     threads.export("traaauth.keys", function()
         rotate()
         local keys = { { offer = current.offer, seed = current.seed } }
@@ -70,7 +101,10 @@ function channel.bind(apps)
         if not slot or slot.offer.key ~= key or slot.offer.expires <= clock.time() then
             return { refused = 400 }
         end
-        if slot.count >= 131072 then
+        if not admitted(client, clock.monotonic()) then
+            return { refused = 429 }
+        end
+        if slot.count >= 4096 then
             return { refused = 503 }
         end
         if slot.seen[enc] then

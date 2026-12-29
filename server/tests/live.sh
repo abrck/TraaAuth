@@ -41,6 +41,11 @@ if (( $# )); then
             # 本套件会改写临时界面模板，走和线上相同的维护开关。
             projects) extra+=(-e WITH_SERVER=1 -e TRAAUTH_MAINTENANCE=1) ;;
             workbench|manage|management|online|duplex|encrypted|sdk-timing) extra+=(-e WITH_SERVER=1) ;;
+            # 用小额度验证登录握手令牌桶：来源与全局均不补充，便于精确计数。
+            throttle)
+                extra+=(-e WITH_SERVER=1 -e TRAAUTH_LOGIN_LIMIT=5/0
+                    -e TRAAUTH_LOGIN_GLOBAL_LIMIT=20/0 -e TRAAUTH_TRUSTED_PROXY=127.0.0.1)
+                ;;
             sdk-c)
                 dir=${TRAAUTH_TEST_C_DIR:?请指定 Linux C11 测试程序目录}
                 [[ -x "$dir/first-login" && -x "$dir/sdk-parallel" ]] || {

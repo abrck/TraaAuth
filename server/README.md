@@ -126,6 +126,8 @@ sudo certbot renew --cert-name traaauth-api.example.com --dry-run
 | `TRAAUTH_SOCKET_DIR` | `/run/traaauth` | 私有套接字目录，权限 `0700`。首次创建可能需要 sudo |
 | `TRAAUTH_NOFILE` | `65536` | 容器进程的文件描述符上限 |
 | `TRAAUTH_TRUSTED_PROXY` | 未设置 | 可信代理地址 |
+| `TRAAUTH_LOGIN_LIMIT` | `256/20` | 公开授权登录每来源的令牌桶 `<突发次数>/<每秒补充次数>`，按来源 IP（可信代理时用 `X-Real-IP`）。超出后直接关闭连接 |
+| `TRAAUTH_LOGIN_GLOBAL_LIMIT` | `1000/100` | 公开授权登录的全局令牌桶，所有来源共用，防止批量尝试挤占事务线程 |
 | `TRAAUTH_MAINTENANCE` | 关闭 | 设为 `1` 后允许[维护服务器资源](#服务器资源) |
 
 ## 停止、备份与升级
