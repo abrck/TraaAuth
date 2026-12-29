@@ -206,6 +206,62 @@ assert(public(winner, "logout").logged_out)
 rt.closed(winner)
 print("Concurrent single-card login: one session, one audit record, 15 expected conflicts OK")
 
+-- 队列边界：只接受已投递调用的回执，未知调用 ID 与到期的消息/结果按失效处理。
+do
+    local client = { ip = "192.0.2.9" }
+    local extra = invoke("issue", { days = 1 })
+    local session = assert(
+        apps.public(app.id, "login", { key = extra.key, device = "queue" }, client)
+    ).session
+    local row
+    for _, item in ipairs(invoke("activity", { mode = "sessions" }).items) do
+        if item.online and item.device == digest.sha256_hex("queue") then
+            row = item
+        end
+    end
+    assert(row)
+    local call = { session_id = row.id, method = "refresh", params = {} }
+    local job = invoke("client_call", call)
+    -- 尚未经 push 投递给终端的调用不能回执。
+    local rejected, status = apps.public(
+        app.id,
+        "reply",
+        { items = { { id = job.id, result = {} } } },
+        client,
+        session
+    )
+    assert(not rejected and status == 409, tostring(status))
+    assert(invoke("client_result", { id = string.rep("ab", 32) }).status == "expired")
+    invoke("client_result", { id = "short" }, 400)
+    local batch = assert(apps.push(app.id, session, client))
+    assert(batch.type == "batch" and batch.items[1].id == job.id)
+    assert(
+        apps.public(
+            app.id,
+            "reply",
+            { items = { { id = job.id, result = { ok = true } } } },
+            client,
+            session
+        ).accepted
+    )
+    assert(invoke("client_result", job).result.ok)
+    -- 回执结果记录到期后按失效处理。
+    assert(box.space.application_live:get({ app.id, "result:" .. job.id }))
+    box.space.application_live:update({ app.id, "result:" .. job.id }, { { "=", 4, 0 } })
+    assert(invoke("client_result", job).status == "expired")
+    -- 未投递消息的队列记录到期后，下一次投递跳过该项，结果保持待定直至自身到期。
+    local stale = invoke("client_call", call)
+    assert(box.space.application_live:get({ app.id, "message:" .. stale.id }))
+    box.space.application_live:update({ app.id, "message:" .. stale.id }, { { "=", 4, 0 } })
+    local waiting = assert(apps.push(app.id, session, client))
+    assert(waiting.type ~= "batch", "到期消息不应再投递")
+    assert(invoke("client_result", stale).status == "pending")
+    box.space.application_live:update({ app.id, "result:" .. stale.id }, { { "=", 4, 0 } })
+    assert(invoke("client_result", stale).status == "expired")
+    assert(apps.public(app.id, "logout", {}, client, session).logged_out)
+    print("Undelivered replies, unknown call IDs and expired queue records OK")
+end
+
 -- 在软件自己的 Lua 业务里按卡密查会话，验证可选通知失败不会撤销业务写入。
 app = other
 local main = "/resources/" .. app.id .. "/backend/main.lua"
