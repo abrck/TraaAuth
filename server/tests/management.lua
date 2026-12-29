@@ -487,6 +487,50 @@ do
         assert(not result and code == 400)
     end
     print("Overview: 1/7/30/366 days, current totals and range validation OK")
+    -- 日界桶独立校验：把卡密创建时间固定到 UTC 23:59，offset 必须改变所在日桶，
+    -- 而不是由响应中的 today 自证。
+    do
+        local clock = require("clock")
+        local boundary = manage("create", { name = "Day boundary" })
+        local card = assert(apps.handle({
+            op = "invoke",
+            id = boundary.id,
+            revision = boundary.revision,
+            action = "issue",
+            input = {},
+        }, boundary.id))
+        local records = require("core.data").open(boundary.id, clock.time())
+        local record = assert(records.get("license:" .. card.id))
+        local utc_today = math.floor(clock.time() / 86400)
+        record.created = utc_today * 86400 - 60
+        records.set("license:" .. card.id, record)
+        local function position(offset)
+            local today = math.floor((clock.time() + offset * 60) / 86400)
+            local result = assert(apps.handle({
+                op = "invoke",
+                id = boundary.id,
+                revision = boundary.revision,
+                action = "overview",
+                input = { offset = offset, start_day = today - 9, end_day = today },
+            }, boundary.id))
+            assert(result.today == today and result.start_day == today - 9 and #result.created == 10)
+            local day = math.floor((record.created + offset * 60) / 86400)
+            assert(day >= today - 9 and day <= today)
+            local index = day - (today - 9) + 1
+            for i = 1, 10 do
+                assert(
+                    result.created[i] == (i == index and 1 or 0),
+                    "offset " .. offset .. " 第 " .. i .. " 日"
+                )
+            end
+            return day
+        end
+        local utc = position(0)
+        assert(utc == utc_today - 1)
+        assert(position(-840) == utc, "UTC-14 时 23:59 UTC 仍属于同一日")
+        assert(position(840) == utc + 1, "UTC+14 时 23:59 UTC 应落入下一日")
+        print("Day boundary bucketing follows the offset independent of the server timezone")
+    end
     for _, action in ipairs({ "overview", "catalog" }) do
         local after, online = nil, 0
         repeat
