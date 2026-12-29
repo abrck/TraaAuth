@@ -848,4 +848,129 @@ do
     execute(app.id, "delete", { id = app.id, revision = app.revision })
     print("Binding grammar and page label/group limits match the desktop")
 end
+-- 文件导入分块协议：大小上限、分块上限、代码文本约束、传输令牌与原文冲突。
+do
+    local digest = require("digest")
+    local app = execute(nil, "create", { name = "Uploads" })
+    local base = root(app) .. "docs/"
+    execute(app.id, "create_source", { parent = root(app), name = "docs", folder = true })
+    local function chunk(bytes)
+        return digest.base64_encode(bytes, { nowrap = true })
+    end
+    local function upload(fields)
+        fields.op = "import_resource"
+        return apps.handle(fields, app.id)
+    end
+    local function rejected(status, fields)
+        local result, code = upload(fields)
+        assert(not result and code == status, tostring(fields.path) .. " " .. tostring(code))
+    end
+    -- 上限按原始字节计：8 MiB 整体上限、单块 256 KiB、代码 512 KiB。
+    rejected(413, { path = base .. "big.bin", size = 8 * 1024 * 1024 + 1, offset = 0, source = chunk("x") })
+    rejected(400, { path = base .. "neg.bin", size = -1, offset = 0, source = chunk("x") })
+    rejected(400, { path = base .. "fraction.bin", size = 1.5, offset = 0, source = chunk("x") })
+    rejected(400, {
+        path = base .. "wide.bin",
+        size = 256 * 1024 + 1,
+        offset = 0,
+        source = chunk(string.rep("x", 256 * 1024 + 1)),
+    })
+    rejected(400, { path = base .. "over.bin", size = 2, offset = 0, source = chunk("abc") })
+    rejected(400, { path = base .. "empty.bin", size = 2, offset = 0, source = "" })
+    rejected(400, { path = base .. "loose.bin", size = 1, offset = 0, source = "eA" })
+    rejected(400, { path = base .. "a:b.txt", size = 1, offset = 0, source = chunk("x") })
+    rejected(400, { path = root(app) .. "missing/a.txt", size = 1, offset = 0, source = chunk("x") })
+    rejected(409, { path = base .. "mid.bin", size = 3, offset = 1, source = chunk("x") })
+    rejected(400, { path = base .. "bad.lua", size = 1, offset = 0, source = chunk("\255") })
+    rejected(400, { path = base .. "nul.lua", size = 1, offset = 0, source = chunk("\0") })
+    -- 8 MiB 恰好允许开始传输；随后小文件单块上传会取消这次未完成的传输。
+    local started = execute(app.id, "import_resource", {
+        path = base .. "exact.bin",
+        size = 8 * 1024 * 1024,
+        offset = 0,
+        source = chunk("x"),
+    })
+    assert(started.transfer and started.offset == 1)
+    local hello = execute(app.id, "import_resource", {
+        path = base .. "hello.txt",
+        size = 5,
+        offset = 0,
+        source = chunk("hello"),
+    })
+    assert(hello.path == base .. "hello.txt")
+    assert(read(app, base .. "hello.txt") == "hello")
+    -- 分块续传：令牌与偏移必须一致，完成后原子替换并重新索引。
+    local part1 = execute(app.id, "import_resource", {
+        path = base .. "blob.bin",
+        size = 300 * 1024,
+        offset = 0,
+        source = chunk(string.rep("A", 200 * 1024)),
+    })
+    assert(part1.transfer and part1.offset == 200 * 1024)
+    rejected(409, {
+        path = base .. "blob.bin",
+        size = 300 * 1024,
+        offset = 200 * 1024,
+        source = chunk(string.rep("B", 100 * 1024)),
+        transfer = "wrong",
+    })
+    rejected(409, {
+        path = base .. "blob.bin",
+        size = 300 * 1024,
+        offset = 199 * 1024,
+        source = chunk(string.rep("B", 100 * 1024)),
+        transfer = part1.transfer,
+    })
+    local done = execute(app.id, "import_resource", {
+        path = base .. "blob.bin",
+        size = 300 * 1024,
+        offset = 200 * 1024,
+        source = chunk(string.rep("B", 100 * 1024)),
+        transfer = part1.transfer,
+    })
+    assert(done.path == base .. "blob.bin")
+    local binary = execute(app.id, "read_resource", { path = base .. "blob.bin", binary = true })
+    assert(digest.base64_decode(binary.source) == string.rep("A", 200 * 1024) .. string.rep("B", 100 * 1024))
+    -- 多块代码文件按总大小检查 512 KiB 上限。
+    local code_size = 512 * 1024 + 1
+    local code1 = execute(app.id, "import_resource", {
+        path = base .. "big.lua",
+        size = code_size,
+        offset = 0,
+        source = chunk(string.rep("x", 256 * 1024)),
+    })
+    local code2 = execute(app.id, "import_resource", {
+        path = base .. "big.lua",
+        size = code_size,
+        offset = 256 * 1024,
+        source = chunk(string.rep("x", 256 * 1024)),
+        transfer = code1.transfer,
+    })
+    rejected(413, {
+        path = base .. "big.lua",
+        size = code_size,
+        offset = 512 * 1024,
+        source = chunk("x"),
+        transfer = code2.transfer,
+    })
+    -- 覆盖已有文件必须携带当前版本标识。
+    local stamps = execute(app.id, "runtime_config", { index_only = true }).stamps
+    rejected(409, {
+        path = base .. "hello.txt",
+        size = 5,
+        offset = 0,
+        source = chunk("world"),
+        expected = "stale",
+    })
+    local updated = execute(app.id, "import_resource", {
+        path = base .. "hello.txt",
+        size = 5,
+        offset = 0,
+        source = chunk("world"),
+        expected = stamps[base .. "hello.txt"],
+    })
+    assert(updated.path == base .. "hello.txt" and read(app, base .. "hello.txt") == "world")
+    execute(app.id, "delete", { id = app.id, revision = app.revision })
+    print("Chunked upload limits, transfer tokens, code checks and overwrite conflicts verified")
+end
 print("Invalid modules rejected, project reload, scoped resources and single main.lua verified")
