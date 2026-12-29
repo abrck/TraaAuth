@@ -33,13 +33,31 @@ function apps.push(id, session, client)
     return dispatch(id, "internal", "push", {}, client, session)
 end
 
-function apps.next_event(id, session, client)
+-- 唤醒可携带下一次等待秒数；连续提示时继续等待，普通唤醒或超时后回到 push。
+-- 返回 false 表示同一会话已有等待方。
+local function await(id, watch, resumed)
+    while type(resumed) == "number" do
+        resumed = signals.wait(id, watch, resumed)
+        if resumed == false then
+            break
+        end
+    end
+    return resumed
+end
+
+-- follow 来自上一条事件随帧带回的等待计划，先按它等待再进入 push，避免挑战帧后空转一次 push。
+function apps.next_event(id, session, client, follow)
+    if follow then
+        if await(id, follow.watch, signals.wait(id, follow.watch, follow.wait)) == false then
+            return nil, 409, "会话已在等待消息"
+        end
+    end
     while true do
         local result, status, reason = apps.push(id, session, client)
         if not result or not result.wait then
             return result, status, reason
         end
-        if not signals.wait(id, result.watch, result.wait) then
+        if await(id, result.watch, signals.wait(id, result.watch, result.wait)) == false then
             return nil, 409, "会话已在等待消息"
         end
     end

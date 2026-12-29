@@ -199,6 +199,43 @@ print(
     "同卡双设备、定向验证续期、退出重登、单次结束、审查关联与跨软件隔离通过"
 )
 
+-- 稳态验证的频率优化：verify 帧带回等待计划，确认的唤醒携带下一次间隔，
+-- 两者都省去一次空转 push。用 verify_interval=1 统计完整两轮确认期间的 push 次数。
+do
+    local runtime = require("core.runtime")
+    local app = create("Pacing")
+    local card = assert(invoke(app, "issue"))
+    local session = login(app, card, "pacing")
+    local original, pushes = runtime.invoke, 0
+    runtime.invoke = function(target, scope, action, ...)
+        if scope == "internal" and action == "push" then
+            pushes = pushes + 1
+        end
+        return original(target, scope, action, ...)
+    end
+    local verify = assert(apps.next_event(app.id, session, client))
+    assert(verify.type == "verify" and type(verify.follow) == "table")
+    assert(verify.follow.watch and verify.follow.wait > 1 and verify.follow.wait <= 15)
+    -- 等待期满的 push 发出挑战，共 2 次 push。
+    assert(pushes == 2, pushes)
+    local done = fiber.channel(1)
+    fiber.create(function()
+        done:put(apps.next_event(app.id, session, client, verify.follow))
+    end)
+    fiber.sleep(0.2)
+    -- 等待计划接管后续等待，确认前不触发额外 push。
+    assert(pushes == 2, pushes)
+    local confirmed = apps.public(app.id, "confirm", { challenge = verify.challenge }, client, session)
+    assert(confirmed.valid_for == 15 and pushes == 2, pushes)
+    local next_verify = done:get(5)
+    assert(next_verify and next_verify.type == "verify" and next_verify.challenge ~= verify.challenge)
+    -- 确认的唤醒携带下一次间隔，续等后仅一次 push 产生下一轮挑战。
+    assert(pushes == 3 and next_verify.follow, pushes)
+    runtime.invoke = original
+    assert(apps.public(app.id, "logout", {}, client, session).logged_out)
+    print("Steady-state confirmation reuses the wake-up interval without redundant push calls")
+end
+
 -- 导入即将到期的测试卡，不改服务器时钟或会话期限。余量留足避免慢机误判过期。
 local c = create("Activity C")
 local short = { key = require("uuid").str(), expires = clock.time() + 5 }

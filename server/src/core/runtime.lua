@@ -378,9 +378,10 @@ function runtime.invoke(app, scope, action, input, client, session)
         public_key = channel.pin,
         json_size = json_size,
         json_object = json_object,
-        notify = function(id)
+        notify = function(id, wait)
             if type(id) == "string" then
-                notifications[id] = true
+                -- 可选 wait 为该会话下一次检查前的等待秒数，随唤醒交给等待方。
+                notifications[id] = type(wait) == "number" and wait or true
             end
         end,
         data = records,
@@ -414,8 +415,8 @@ function runtime.invoke(app, scope, action, input, client, session)
             transaction(scope, limited, dispatch, app, scope, action, ctx, issue, env)
     end
     if result then
-        for id in pairs(notifications) do
-            signals.wake(app.id, id)
+        for id, wait in pairs(notifications) do
+            signals.wake(app.id, id, type(wait) == "number" and wait or nil)
         end
     end
     if status == 500 and issue and issue.message then

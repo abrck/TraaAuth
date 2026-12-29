@@ -85,8 +85,8 @@ function channel.bind(apps)
         local data, status, reason = apps.public(id, message.action, message.input, client, session)
         return { id = message.id, status = status or 200, data = data, error = reason }
     end)
-    threads.export("traaauth.next_event", function(id, session, client)
-        local result, status, reason = apps.next_event(id, session, client)
+    threads.export("traaauth.next_event", function(id, session, client, follow)
+        local result, status, reason = apps.next_event(id, session, client, follow)
         if result then
             return result
         end
@@ -182,7 +182,17 @@ end
 local function push(link)
     while not link.closed do
         local event =
-            threads.call("tx", "traaauth.next_event", { link.id, link.session, link.client })[1][1]
+            threads.call(
+                "tx",
+                "traaauth.next_event",
+                { link.id, link.session, link.client, link.follow }
+            )[1][1]
+        -- 随帧带回的等待计划不进线协议，仅用于下一次 next_event 先等待再检查。
+        local follow = event and event.follow
+        if follow then
+            event.follow = nil
+        end
+        link.follow = follow
         if not event then
             return
         end

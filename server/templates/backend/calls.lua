@@ -19,16 +19,21 @@ function calls.push(ctx)
         interval = interval - spread * tonumber(info.id:sub(1, 4), 16) / 65535
     end
     local delay = info.touched + interval - ctx.now
+    local expires = info.license_expires or math.huge
     if delay <= 0 and not live.challenge then
         live.challenge = ctx.random()
         ctx.live.set(slot, live, remaining)
-        return { type = "verify", challenge = live.challenge }
+        -- 挑战发出后连接进入等待确认；随帧带回等待上限，下一轮无需先空跑一次 push 才进入等待。
+        return {
+            type = "verify",
+            challenge = live.challenge,
+            follow = { watch = info.id, wait = math.min(remaining, expires - ctx.now) },
+        }
     end
     local request = queue.deliver(ctx, info.id)
     if request then
         return request
     end
-    local expires = info.license_expires or math.huge
     -- 挑战发出后仍可下发调用。只有有效确认才会更新租约并唤醒下一轮。
     return {
         watch = info.id,
@@ -44,8 +49,10 @@ function calls.confirm(ctx)
     live.challenge = nil
     local timeout = sessions.timeout(ctx)
     local expires = live.info.license_expires
-    activity.touch(ctx, slot, live, timeout, sessions.interval(ctx))
-    ctx.notify(live.info.id)
+    local interval = sessions.interval(ctx)
+    activity.touch(ctx, slot, live, timeout, interval)
+    -- 续期后的下一次检查间隔随唤醒交给等待方，省去确认提交后的空转 push。
+    ctx.notify(live.info.id, math.min(interval, timeout, (expires or math.huge) - ctx.now))
     return { valid_for = math.min(timeout, (expires or math.huge) - ctx.now) }
 end
 
