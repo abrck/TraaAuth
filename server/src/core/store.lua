@@ -164,7 +164,7 @@ function store.write(app, reset_live)
     end
     return box.atomic(function()
         if reset_live or not app.enabled then
-            data.clear(app.id, false)
+            data.clear(app.id)
         end
         local row = apps:replace({ app.id, app.name, app.enabled, app.revision + 1, app.settings })
         return summary(row)
@@ -172,10 +172,12 @@ function store.write(app, reset_live)
 end
 
 function store.delete(id)
+    -- 软件行先提交：删除立即生效，清理期间所有请求按软件不存在处理。
     box.atomic(function()
-        data.clear(id, true)
+        data.clear(id)
         apps:delete(id)
     end)
+    data.clear_records(id)
     return { id = id }
 end
 

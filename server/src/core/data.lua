@@ -480,17 +480,35 @@ function data.manage(id, op, input, reject)
     return { key = key, source = row.value }
 end
 
--- 大记录量清理需要超过默认 1 秒 fiber slice 的预算；固定上限而非累加扩展，
--- 清理本身仍在一个事务里，失败整体回滚。
-function data.clear(id, include_records)
-    fiber.set_slice({ warn = 8, err = 8 })
+-- 临时记录（会话、队列等）在内存空间里，没有 WAL 写入，一次事务清完即可。
+function data.clear(id)
     for _, row in live:pairs({ id }) do
         live:delete({ id, row.key })
     end
-    if include_records then
+end
+
+-- 持久记录按批删除：每批独立事务并在批间让出执行权，避免数万行在单个事务里
+-- 因 WAL 写入长时间阻塞事务线程。调用前软件行已删除，清理期间该软件不可访问；
+-- 中途崩溃只会留下按已删除软件 ID 存放、无法到达的孤儿记录。
+local clear_batch = 1000
+function data.clear_records(id)
+    while true do
+        local keys = {}
         for _, row in records:pairs({ id }) do
-            records:delete({ id, row.key })
+            keys[#keys + 1] = { id, row.key }
+            if #keys >= clear_batch then
+                break
+            end
         end
+        if #keys == 0 then
+            return
+        end
+        box.atomic(function()
+            for _, key in ipairs(keys) do
+                records:delete(key)
+            end
+        end)
+        fiber.sleep(0)
     end
 end
 
