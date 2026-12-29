@@ -31,7 +31,8 @@ case "${1:-}" in
         trap 'rm -f -- "$tmp"' EXIT
         tar -C "$server/.." -czf "$tmp" server sdk .dockerignore LICENSE \
             client/src client/assets client/licenses client/package.json client/package-lock.json \
-            client/electron.vite.config.ts client/tsconfig.json client/tsconfig.node.json \
+            client/components.json client/electron.vite.config.ts client/vite.sandbox.config.ts \
+            client/vite.web.config.ts client/tsconfig.json client/tsconfig.node.json \
             client/tsconfig.web.json client/vitest.config.ts
         tar -tzf "$tmp" >/dev/null
         ln -T -- "$tmp" "$dest"

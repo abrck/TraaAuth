@@ -26,7 +26,7 @@ if $management; then
     octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
     [[ $domain =~ ^($octet\.){3}$octet$ ]] || fail '请提供公网 IPv4，不含协议、端口和路径。'
     site=/etc/nginx/conf.d/traaauth-manage.conf
-    upstream=traaauth_token
+    upstream=traaauth_manage
     tls_port=18080
     backend=${TRAAUTH_PORT:-8080}
     cert_args=(--preferred-profile shortlived --ip-address "$domain")
@@ -180,7 +180,7 @@ fi
 trap - EXIT
 if $management; then
     echo "管理地址 https://$domain:$tls_port"
-    echo '本机 HTTPS 登录检查通过。请在管理电脑上填写管理地址和令牌，点「连接」。'
+    echo '本机 HTTPS 登录检查通过。请在浏览器打开管理地址或在桌面端添加服务器，首次访问将引导创建管理员账号。'
     echo "已启用 $renewal_timer 。请运行 sudo certbot renew --cert-name traaauth-$domain --dry-run 验证续期。"
     exit 0
 fi

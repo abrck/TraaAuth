@@ -3,6 +3,7 @@ import type {
   HttpRequestOptions,
   HttpResponsePayload,
   OpenedFileResult,
+  SavedCredentials,
   SaveFileResult
 } from '../shared/types'
 
@@ -15,8 +16,17 @@ export interface TraaHostApi {
   }>
   getPreferences: () => Promise<HostPreferences>
   savePreferences: (next: HostPreferences) => Promise<HostPreferences>
+  canStoreCredentials: () => Promise<boolean>
+  getSavedCredentials: (url: string) => Promise<SavedCredentials | null>
+  saveCredentials: (url: string, cred: SavedCredentials) => Promise<boolean>
+  deleteCredentials: (url: string) => Promise<void>
+  listSavedCredentialUrls: () => Promise<string[]>
   httpRequest: (options: HttpRequestOptions) => Promise<HttpResponsePayload>
-  windowControl: (action: 'minimize' | 'toggle-maximize' | 'close') => Promise<{ maximized: boolean }>
+  windowControl: (
+    action: 'minimize' | 'toggle-maximize' | 'close' | 'force-close'
+  ) => Promise<{ maximized: boolean }>
+  setWindowMode: (mode: 'login' | 'workspace') => Promise<void>
+  setUnsaved: (dirty: boolean) => Promise<void>
   openFile: (opts?: {
     binary?: boolean
     maxBytes?: number
@@ -27,9 +37,8 @@ export interface TraaHostApi {
     content: string
     base64?: boolean
   }) => Promise<SaveFileResult>
-  openExternal: (url: string) => Promise<boolean>
-  onWindowState: (listener: (state: { maximized: boolean }) => void) => () => void
   onSystemTheme: (listener: (state: { dark: boolean }) => void) => () => void
+  onConfirmClose: (listener: () => void) => () => void
 }
 
 declare global {

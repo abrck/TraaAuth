@@ -10,7 +10,6 @@ StartLimitBurst=3
 Type=exec
 WorkingDirectory=/opt/traaauth/server
 EnvironmentFile=/opt/traaauth/service.env
-ExecStartPre=/usr/bin/install -d -m 0700 -o traaauth -g traaauth /run/traaauth
 ExecStart=/bin/sh start.sh --offline --foreground
 ExecStartPost=/bin/sh start.sh --wait
 Restart=always

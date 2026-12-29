@@ -1,16 +1,49 @@
 import React, { useEffect, useRef } from 'react'
-import { EditorState, Compartment } from '@codemirror/state'
-import { EditorView, keymap, lineNumbers, highlightActiveLine, highlightActiveLineGutter } from '@codemirror/view'
+import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
+import {
+  Decoration,
+  EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  keymap,
+  lineNumbers,
+  type DecorationSet
+} from '@codemirror/view'
 import { defaultKeymap, history, historyKeymap, indentWithTab } from '@codemirror/commands'
-import { searchKeymap, highlightSelectionMatches } from '@codemirror/search'
-import { bracketMatching, indentOnInput, StreamLanguage, syntaxHighlighting, HighlightStyle } from '@codemirror/language'
-import { tags } from '@lezer/highlight'
+import { highlightSelectionMatches, search, searchKeymap } from '@codemirror/search'
+import {
+  bracketMatching,
+  defaultHighlightStyle,
+  indentOnInput,
+  StreamLanguage,
+  syntaxHighlighting
+} from '@codemirror/language'
+import { oneDarkHighlightStyle } from '@codemirror/theme-one-dark'
 import { javascript } from '@codemirror/lang-javascript'
 import { json } from '@codemirror/lang-json'
 import { html } from '@codemirror/lang-html'
 import { css } from '@codemirror/lang-css'
 import { markdown } from '@codemirror/lang-markdown'
 import { lua } from '@codemirror/legacy-modes/mode/lua'
+
+const setRevealLine = StateEffect.define<number>()
+const revealLineDeco = Decoration.line({ class: 'cm-traa-reveal-line' })
+const revealLineField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    let next = value.map(tr.changes)
+    for (const effect of tr.effects) {
+      if (effect.is(setRevealLine)) {
+        next =
+          effect.value >= 0
+            ? Decoration.set([revealLineDeco.range(effect.value)])
+            : Decoration.none
+      }
+    }
+    return next
+  },
+  provide: (field) => EditorView.decorations.from(field)
+})
 
 function languageForPath(path: string) {
   const lower = path.toLowerCase()
@@ -26,71 +59,33 @@ function languageForPath(path: string) {
   return []
 }
 
-function buildEditorTheme(dark: boolean) {
-  const highlight = HighlightStyle.define(
-    dark
-      ? [
-          { tag: tags.keyword, color: '#c678dd' },
-          { tag: [tags.name, tags.deleted, tags.character, tags.macroName], color: '#e2e8f0' },
-          { tag: [tags.function(tags.variableName), tags.labelName], color: '#61afef' },
-          { tag: [tags.color, tags.constant(tags.name), tags.standard(tags.name)], color: '#d19a66' },
-          { tag: [tags.definition(tags.name), tags.separator], color: '#cbd5e1' },
-          { tag: [tags.typeName, tags.className, tags.number, tags.changed, tags.annotation], color: '#e5c07b' },
-          { tag: [tags.operator, tags.operatorKeyword, tags.url, tags.escape, tags.regexp], color: '#56b6c2' },
-          { tag: [tags.meta, tags.comment], color: '#64748b', fontStyle: 'italic' },
-          { tag: [tags.string, tags.special(tags.string)], color: '#98c379' },
-          { tag: tags.bool, color: '#d19a66' },
-          { tag: tags.propertyName, color: '#38bdf8' }
-        ]
-      : [
-          { tag: tags.keyword, color: '#8b2fc9' },
-          { tag: [tags.name, tags.deleted, tags.character, tags.macroName], color: '#1e293b' },
-          { tag: [tags.function(tags.variableName), tags.labelName], color: '#0369a1' },
-          { tag: [tags.color, tags.constant(tags.name), tags.standard(tags.name)], color: '#b45309' },
-          { tag: [tags.typeName, tags.className, tags.number, tags.changed, tags.annotation], color: '#0f766e' },
-          { tag: [tags.operator, tags.operatorKeyword, tags.url, tags.escape, tags.regexp], color: '#087887' },
-          { tag: [tags.meta, tags.comment], color: '#94a3b8', fontStyle: 'italic' },
-          { tag: [tags.string, tags.special(tags.string)], color: '#15803d' },
-          { tag: tags.bool, color: '#c2410c' },
-          { tag: tags.propertyName, color: '#0284c7' }
-        ]
-  )
-
-  const chrome = EditorView.theme(
-    {
-      '&': {
-        color: 'var(--traa-fg)',
-        backgroundColor: 'transparent',
-        height: '100%'
+function createEditorTheme(dark: boolean) {
+  return [
+    EditorView.theme(
+      {
+        '&': {
+          height: '100%',
+          color: 'var(--foreground)',
+          backgroundColor: 'var(--background)',
+          fontSize: '13px',
+          lineHeight: '1.6'
+        },
+        '.cm-gutters': {
+          backgroundColor: 'var(--background)',
+          color: 'var(--muted-foreground)',
+          border: 'none'
+        },
+        '.cm-traa-reveal-line': {
+          backgroundColor: 'var(--accent)'
+        },
+        '&.cm-focused': {
+          outline: 'none'
+        }
       },
-      '.cm-content': {
-        caretColor: 'var(--traa-brand)',
-        padding: '12px 0'
-      },
-      '.cm-cursor, .cm-dropCursor': {
-        borderLeftColor: 'var(--traa-brand)'
-      },
-      '.cm-gutters': {
-        backgroundColor: 'transparent',
-        color: 'var(--traa-muted)',
-        border: 'none',
-        paddingRight: '8px'
-      },
-      '.cm-activeLine': {
-        backgroundColor: dark ? 'rgba(255,255,255,0.035)' : 'rgba(15,23,42,0.03)'
-      },
-      '.cm-activeLineGutter': {
-        backgroundColor: 'transparent',
-        color: 'var(--traa-fg)'
-      },
-      '&.cm-focused .cm-selectionBackground, .cm-selectionBackground': {
-        backgroundColor: dark ? 'rgba(18, 159, 178, 0.28)' : 'rgba(8, 120, 135, 0.16)'
-      }
-    },
-    { dark }
-  )
-
-  return [chrome, syntaxHighlighting(highlight)]
+      { dark }
+    ),
+    syntaxHighlighting(dark ? oneDarkHighlightStyle : defaultHighlightStyle, { fallback: true })
+  ]
 }
 
 export function CodeEditor({
@@ -112,6 +107,7 @@ export function CodeEditor({
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const viewRef = useRef<EditorView | null>(null)
+  const revealTimerRef = useRef<number | null>(null)
   const themeComp = useRef(new Compartment())
   const langComp = useRef(new Compartment())
   const readOnlyComp = useRef(new Compartment())
@@ -128,10 +124,12 @@ export function CodeEditor({
         lineNumbers(),
         highlightActiveLine(),
         highlightActiveLineGutter(),
+        revealLineField,
         history(),
         bracketMatching(),
         indentOnInput(),
         highlightSelectionMatches(),
+        search({ top: true }),
         keymap.of([
           {
             key: 'Mod-s',
@@ -151,7 +149,7 @@ export function CodeEditor({
           }
         }),
         langComp.current.of(languageForPath(path)),
-        themeComp.current.of(buildEditorTheme(dark)),
+        themeComp.current.of(createEditorTheme(dark)),
         readOnlyComp.current.of(EditorState.readOnly.of(readOnly))
       ]
     })
@@ -159,12 +157,12 @@ export function CodeEditor({
     const view = new EditorView({ state, parent: containerRef.current })
     viewRef.current = view
     return () => {
+      if (revealTimerRef.current !== null) window.clearTimeout(revealTimerRef.current)
       view.destroy()
       viewRef.current = null
     }
   }, [path])
 
-  // 外部更新文本（如切换文件/重置草稿）
   useEffect(() => {
     const view = viewRef.current
     if (!view) return
@@ -176,21 +174,18 @@ export function CodeEditor({
     }
   }, [value])
 
-  // 主题变化实时切换
   useEffect(() => {
     viewRef.current?.dispatch({
-      effects: themeComp.current.reconfigure(buildEditorTheme(dark))
+      effects: themeComp.current.reconfigure(createEditorTheme(dark))
     })
   }, [dark])
 
-  // 只读切换
   useEffect(() => {
     viewRef.current?.dispatch({
       effects: readOnlyComp.current.reconfigure(EditorState.readOnly.of(readOnly))
     })
   }, [readOnly])
 
-  // 诊断行号跳转
   useEffect(() => {
     const view = viewRef.current
     if (!view || !targetLine || targetLine < 1) return
@@ -199,9 +194,16 @@ export function CodeEditor({
     const lineInfo = view.state.doc.line(safeLine)
     view.dispatch({
       selection: { anchor: lineInfo.from },
-      effects: EditorView.scrollIntoView(lineInfo.from, { y: 'center' })
+      effects: [
+        setRevealLine.of(lineInfo.from),
+        EditorView.scrollIntoView(lineInfo.from, { y: 'center' })
+      ]
     })
     view.focus()
+    if (revealTimerRef.current !== null) window.clearTimeout(revealTimerRef.current)
+    revealTimerRef.current = window.setTimeout(() => {
+      viewRef.current?.dispatch({ effects: setRevealLine.of(-1) })
+    }, 2000)
   }, [targetLine, path])
 
   return <div ref={containerRef} className="h-full w-full overflow-hidden" />

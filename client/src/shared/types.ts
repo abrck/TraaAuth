@@ -1,19 +1,59 @@
 export type ThemePreference = 'system' | 'light' | 'dark'
-export type DensityPreference = 'comfortable' | 'compact'
 
 export interface SavedServer {
   url: string
+  name?: string
   brand?: string
-  note?: string
+  username?: string
   lastConnectedAt?: number
+}
+
+export interface SavedCredentials {
+  username: string
+  password: string
 }
 
 export interface HostPreferences {
   servers: SavedServer[]
-  lastServerUrl?: string
+  lastAccountKey?: string
+  autoLogin?: boolean
   theme: ThemePreference
-  density: DensityPreference
   sidebarCollapsed: boolean
+  pinnedSoftware?: Record<string, string[]>
+  softwareLastOpened?: Record<string, Record<string, number>>
+}
+
+export type PermissionCapability =
+  | 'licenses'
+  | 'sessions'
+  | 'settings'
+  | 'resources'
+  | 'software_manage'
+
+export interface MemberPermissions {
+  all_apps: boolean
+  app_ids: string[]
+  licenses: boolean
+  sessions: boolean
+  settings: boolean
+  resources: boolean
+  software_manage: boolean
+}
+
+export interface AdminUser {
+  id: string
+  username: string
+  role: 'owner' | 'admin'
+  enabled: boolean
+  created_at?: number
+  updated_at?: number
+  permissions?: MemberPermissions
+}
+
+export interface AuthSessionResult {
+  token: string
+  expires_at?: number
+  user: AdminUser
 }
 
 export interface HttpRequestOptions {
@@ -72,6 +112,7 @@ export interface SoftwareSummary {
 
 export interface LoginDescriptor {
   brand: string
+  needs_setup?: boolean
 }
 
 export interface ServerLogItem {
@@ -86,86 +127,18 @@ export interface DatabaseSpace {
   name: string
   system: boolean
   fields: Array<{ name: string; type: string }>
-  indexes: Array<{ name: string; type: string }>
-}
-
-export interface DashboardDailyItem {
-  day: string
-  created: number
-  activated: number
-}
-
-export interface DashboardData {
-  total: number
-  activated_count: number
-  sessions: number
-  status: {
-    unused: number
-    active: number
-    expired: number
-    frozen: number
-    banned: number
-  }
-  items: DashboardDailyItem[]
-}
-
-export interface LicenseRecord {
-  id: string
-  key: string
-  status: 'unused' | 'active' | 'expired' | 'frozen' | 'banned'
-  created?: number
-  activated?: number | null
-  expires?: number | null
-  hours?: number | null
-  days?: number | null
-  bound?: number
-  max_devices?: number
-  sessions?: number
-  session_limit?: number
-  max_sessions?: number
-  unbinds?: number
-  unbind_effect?: string
-  online?: boolean
-  note?: string
-  frozen?: number | null
-  banned?: boolean
-}
-
-export interface SessionRecord {
-  id: string
-  status: string
-  key?: string
-  license?: string
-  device?: string
-  ip?: string
-  started?: number
-  touched?: number
-  ended?: number
-  timeout?: number
-  verify_interval?: number
-  retained_until?: number
-}
-
-export interface DeviceRecord {
-  device: string
-  online: boolean
-  key?: string
-  license: string
-  ip?: string
-  uses?: number
-  touched?: number
-  unbind_effect?: string
-}
-
-export interface AuditRecord {
-  serial?: number
-  time: number
-  action: string
-  key?: string
-  license?: string
-  device?: string
-  session_id?: string
-  ip?: string
+  indexes: Array<{
+    name: string
+    type: string
+    primary?: boolean
+    unique?: boolean
+    parts?: Array<{
+      field: number
+      type: string
+      path?: string
+      order?: string
+    }>
+  }>
 }
 
 export interface DataListRow {
@@ -189,23 +162,18 @@ export interface DiagnosticRecord {
 export interface RuntimeConfigSnapshot {
   version?: string
   entries?: string[]
-  stamps?: Record<string, string>
   brand?: string
-  maintenance?: boolean
-  writable?: string[]
-  writableFiles?: string[]
-  protected?: string[]
-  coreEffect?: string
   project_error?: string
 }
 
-export interface CustomPageMeta {
-  id: string
+export interface SoftwarePageMeta {
+  id: `page:${string}`
+  slug: string
   path: string
   title: string
-  icon?: string
+  icon: string
+  order: number
+  perm?: PermissionCapability | 'licenses_or_sessions'
   description?: string
-  replace?: string
   kind: 'tsx' | 'html'
-  source?: string
 }

@@ -1,4 +1,4 @@
--- 终端接入示例只使用公开字段，由服务端按当前软件和授权地址生成。
+-- SDK 接入示例只使用公开字段，由服务端按当前软件和授权地址生成。
 local function uuid(value)
     return type(value) == "string"
         and #value == 36

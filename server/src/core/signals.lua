@@ -59,4 +59,15 @@ function signals.wake(app, id, hint)
     end
     queued.items[id] = hint or true
 end
+function signals.clear(app)
+    local pending = waiters[app]
+    if pending then
+        for _, note in pairs(pending) do
+            note.ready:signal()
+        end
+    end
+    waiters[app] = nil
+    wakes[app] = nil
+end
+
 return signals

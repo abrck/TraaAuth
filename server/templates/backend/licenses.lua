@@ -84,7 +84,15 @@ local function change_cards(ctx, action)
         end
         if write then
             if invalidate then
-                activity.invalidate(ctx, id)
+                if
+                    action == "unbind"
+                    and ctx.input.device ~= nil
+                    and ctx.settings.unbind_policy ~= "reset"
+                then
+                    activity.invalidate_device(ctx, id, ctx.input.device)
+                else
+                    activity.invalidate(ctx, id)
+                end
             end
             activity.audit(ctx, labels[action], id, action == "unbind" and ctx.input.device or nil)
             changed = changed + 1

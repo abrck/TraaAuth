@@ -2,7 +2,7 @@
 
 [运行登录示例](#私有试用) · [接入应用](#接入授权服务) · [调用与回调](#会话和业务调用) · [排障](#排查登录失败)
 
-Lua SDK 通过 Tarantool 的 fiber 自动续验。运行环境为 Linux、Tarantool 3.9、LuaJIT FFI 和 OpenSSL 3（`libcrypto.so.3`）。准备一款测试软件、一张测试卡和稳定的设备标识。程序无需管理令牌。
+Lua SDK 通过 Tarantool 的 fiber 自动续验。运行环境为 Linux、Tarantool 3.9、LuaJIT FFI 和 OpenSSL 3（`libcrypto.so.3`）。准备一款测试软件、一张测试卡和稳定的设备标识。程序无需管理员账号。
 
 ## 私有试用
 
@@ -12,7 +12,7 @@ Lua SDK 通过 Tarantool 的 fiber 自动续验。运行环境为 Linux、Tarant
 ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.example.com
 ```
 
-在桌面端进入测试软件的「终端接入」页，页面列出签名公钥。在包含 `sdk/` 的源码或 SDK 包根目录打开 Bash，按提示填写软件 ID、公钥、设备标识和测试卡。
+在桌面端进入测试软件的「软件设置」页查看签名公钥与接入代码。在包含 `sdk/` 的源码或 SDK 包根目录打开 Bash，按提示填写软件 ID、公钥、设备标识和测试卡。
 
 ```bash
 read -r -p '软件 ID ' TRAAUTH_APP_ID
@@ -32,7 +32,7 @@ export TRAAUTH_APP_ID TRAAUTH_PUBLIC_KEY TRAAUTH_DEVICE_ID
 
 将 [sdk/lua/](../sdk/lua/) 下除 `login.lua` 外的模块复制到程序的 `sdk/lua/`，保留目录层级。从程序根目录运行。随程序发布软件 ID、授权地址和可信签名公钥。卡密由用户输入。宿主为每台设备保存一个独有的 1–128 字节标识，重启后沿用。
 
-在软件的「终端接入」页填写授权地址，复制「Lua 接入代码」可取得初始化代码。公网接入时，程序要提供 `connect_tls` 和 `on_stop`。`domain` 只填域名，`public_key` 使用管理端提供的签名公钥。
+在软件的「软件设置」页填写授权地址，复制「Lua 接入代码」可取得初始化代码。公网接入时，程序要提供 `connect_tls` 和 `on_stop`。`domain` 只填域名，`public_key` 使用管理端提供的签名公钥。
 
 ```lua
 local sdk = require("sdk.lua.traaauth")

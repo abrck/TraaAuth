@@ -391,6 +391,7 @@ local function parse_text(ctx, text, csv_file)
         if not empty then
             local header = first_row
             first_row = false
+            local is_header_row = false
             if header then
                 local has_key = false
                 for _, cell in ipairs(cells) do
@@ -400,6 +401,7 @@ local function parse_text(ctx, text, csv_file)
                     end
                 end
                 if has_key then
+                    is_header_row = true
                     headers = {}
                     local seen = {}
                     for _, cell in ipairs(cells) do
@@ -419,7 +421,7 @@ local function parse_text(ctx, text, csv_file)
                     headers = { "key" }
                 end
             end
-            if not header or not headers or #headers == 1 then
+            if not is_header_row then
                 if not headers then
                     headers = { "key" }
                 end

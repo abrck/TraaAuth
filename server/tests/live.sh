@@ -3,8 +3,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 image=${TRAAUTH_TEST_IMAGE:-traaauth:source}
-TRAAUTH_TOKEN=$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')
-export TRAAUTH_TOKEN
+TRAAUTH_ADMIN_USER=${TRAAUTH_ADMIN_USER:-admin}
+TRAAUTH_ADMIN_PASS=${TRAAUTH_ADMIN_PASS:-TraaTestPass1234!}
+export TRAAUTH_ADMIN_USER TRAAUTH_ADMIN_PASS
 if [[ $# == 1 && $1 == deployment ]]; then
     # 只准备源码和镜像，跳过系统账户和服务安装。
     # shellcheck source=server/install.sh
@@ -19,7 +20,7 @@ if [[ $# == 1 && $1 == deployment ]]; then
     exit
 fi
 mounts=(
-    --rm --entrypoint sh -w /work -e TRAAUTH_TOKEN
+    --rm --entrypoint sh -w /work -e TRAAUTH_ADMIN_USER -e TRAAUTH_ADMIN_PASS
     -e 'LUA_PATH=/work/.rocks/share/tarantool/?.lua;;' -e 'LUA_CPATH=/work/.rocks/lib/tarantool/?.so;;'
     -v "$PWD/server/src/core:/work/core:ro" -v "$PWD/server/src/init.lua:/work/init.lua:ro"
     -v "$PWD/server/src/apps.lua:/work/apps.lua:ro" -v "$PWD/server/templates:/seed/templates:ro"
@@ -30,17 +31,11 @@ mounts=(
 if (( $# )); then
     for suite in "$@"; do
         extra=()
-        modes=("")
         case "$suite" in
             data|activity|diagnostics|hpke|sdk-call|sandbox|limits) ;;
-            # restart 与 rebuild 两种启动效果各跑一遍，两个分支都由同一套件验证。
-            maintenance)
-                extra+=(-e TRAAUTH_PROJECT=project)
-                modes=("" "rebuild")
+            projects|workbench|manage|management|online|duplex|encrypted|sdk-timing)
+                extra+=(-e WITH_SERVER=1)
                 ;;
-            # 本套件会改写临时界面模板，走和线上相同的维护开关。
-            projects) extra+=(-e WITH_SERVER=1 -e TRAAUTH_MAINTENANCE=1) ;;
-            workbench|manage|management|online|duplex|encrypted|sdk-timing) extra+=(-e WITH_SERVER=1) ;;
             # 用小额度验证登录握手令牌桶：来源与全局均不补充，便于精确计数。
             throttle)
                 extra+=(-e WITH_SERVER=1 -e TRAAUTH_LOGIN_LIMIT=5/0
@@ -56,24 +51,21 @@ if (( $# )); then
                 ;;
             *) echo "未知测试 $suite" >&2; exit 2 ;;
         esac
-        for mode in "${modes[@]}"; do
-            echo "运行 tests/$suite.lua${mode:+（TRAAUTH_REBUILD=1）}"
-            docker run "${mounts[@]}" --network none -v "$PWD/server/tests:/work/tests:ro" \
-                "${extra[@]}" ${mode:+-e TRAAUTH_REBUILD=1} "$image" -ec '
-                    test ! -e data && test ! -e resources
-                    mkdir -pm 700 /run/traaauth
-                    cp -R /seed/templates /seed/workbench .
-                    unset TT_INSTANCE_NAME TT_CONFIG
-                    if [ "$WITH_SERVER" = 1 ]; then
-                        export SUITE="$1"
-                        exec tarantool -e "dofile(\"init.lua\"); dofile(os.getenv(\"SUITE\")); os.exit(0)"
-                    fi
-                    if [ "$1" = tests/sdk-c.lua ]; then set -- "$1" /client/first-login /client/sdk-parallel; fi
-                    exec tarantool "$@"
-                ' -- "tests/$suite.lua"
-        done
+        echo "运行 tests/$suite.lua"
+        docker run "${mounts[@]}" --network none -v "$PWD/server/tests:/work/tests:ro" \
+            "${extra[@]}" "$image" -ec '
+                test ! -e data && test ! -e resources
+                cp -R /seed/templates /seed/workbench .
+                unset TT_INSTANCE_NAME TT_CONFIG
+                if [ "$WITH_SERVER" = 1 ]; then
+                    export SUITE="$1"
+                    exec tarantool -e "dofile(\"init.lua\"); dofile(os.getenv(\"SUITE\")); os.exit(0)"
+                fi
+                if [ "$1" = tests/sdk-c.lua ]; then set -- "$1" /client/first-login /client/sdk-parallel; fi
+                exec tarantool "$@"
+            ' -- "tests/$suite.lua"
     done
     exit 0
 fi
-echo '请指定至少一个服务端测试套件，例如：bash server/tests/live.sh workbench projects maintenance' >&2
+echo '请指定至少一个服务端测试套件，例如：bash server/tests/live.sh workbench projects manage' >&2
 exit 2

@@ -1,58 +1,138 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from 'react'
+import React, {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState
+} from 'react'
+import { usePanelRef } from 'react-resizable-panels'
 import {
-  Activity,
-  ArrowLeft,
-  Code2,
-  Cpu,
-  Database,
-  FileText,
+  Box,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Folder,
   FolderCode,
-  Globe,
-  KeyRound,
-  LayoutDashboard,
-  PanelLeftClose,
-  PanelLeftOpen,
+  FolderOpen,
+  LogOut,
+  Pin,
   Plus,
-  Server,
+  RefreshCw,
+  Search,
   Settings,
-  SlidersHorizontal,
-  Sparkles,
-  Terminal,
-  TriangleAlert,
-  Users
+  User
 } from 'lucide-react'
-import { Spinner, cn } from '@/components/ui/Primitives'
-import { SoftwareListPage } from '@/pages/main/SoftwareListPage'
+import { toast } from 'sonner'
+import logoUrl from '@assets/traaauth.svg'
 import {
-  DatabaseSchemaPage,
-  PreferencesPage,
-  ServerLogsPage,
-  ServersPage
-} from '@/pages/main/ServerPages'
-import { OverviewPage } from '@/pages/software/OverviewPage'
-import { LicensesPage } from '@/pages/software/LicensesPage'
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle
+} from '@/components/ui/alert-dialog'
+import { Badge } from '@/components/ui/badge'
 import {
-  AuditPage,
-  DevicesPage,
-  SessionsPage
-} from '@/pages/software/SessionsDevicesAuditPages'
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbList,
+  BreadcrumbSeparator
+} from '@/components/ui/breadcrumb'
+import { Button } from '@/components/ui/button'
+import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
-  IntegrationPage,
-  SettingsPage
-} from '@/pages/software/IntegrationSettingsPages'
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
 import {
-  DataPage,
-  DiagnosticsPage,
-  ModulesPage
-} from '@/pages/software/DeveloperPages'
-import { CustomPageView } from '@/pages/software/CustomPageView'
-import { fetchRuntimeConfig, readResourceFile } from '@/lib/api'
-import { discoverCustomPagePaths, parseCustomPageMeta } from '@/lib/customPages'
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import {
-  useAppStore,
-  type MainPageId,
-  type SoftwarePageId
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle
+} from '@/components/ui/empty'
+import { Input } from '@/components/ui/input'
+import {
+  Menubar,
+  MenubarContent,
+  MenubarGroup,
+  MenubarItem,
+  MenubarMenu,
+  MenubarSeparator,
+  MenubarShortcut,
+  MenubarTrigger
+} from '@/components/ui/menubar'
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup
+} from '@/components/ui/resizable'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuAction,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarMenuSub,
+  SidebarMenuSubItem,
+  SidebarProvider,
+  SidebarTrigger
+} from '@/components/ui/sidebar'
+import { Spinner } from '@/components/ui/spinner'
+import { cn } from '@/lib/utils'
+import { CreateSoftwareDialog } from '@/components/dialogs/CreateSoftwareDialog'
+import { SettingsDialog } from '@/components/dialogs/SettingsDialog'
+import { renderPageIcon } from '@/components/layout/CommandPalette'
+import { DataPage, DiagnosticsPage } from '@/pages/software/DeveloperPages'
+import { SoftwarePageView } from '@/pages/software/SoftwarePageView'
+import {
+  ApiError,
+  deleteSoftware,
+  toggleSoftwareEnabled
+} from '@/lib/api'
+import {
+  buildSoftwareNavItems,
+  discoverSoftwarePagePaths,
+  parseSoftwarePageMeta,
+  sortSoftwarePages,
+  toRelativeResourcePath
+} from '@/lib/softwarePages'
+import { loadSoftwareUiTree } from '@/lib/uiSourceCache'
+import { copyText } from '@/lib/format'
+import {
+  canSeeSoftwarePage,
+  hasPermission,
+  isOwnerUser,
+  serverScopeKey,
+  useAppStore
 } from '@/store/useAppStore'
+import type { SoftwareSummary } from '@shared/types'
 
 const ResourceWorkspacePage = lazy(() =>
   import('@/pages/software/ResourceWorkspacePage').then((m) => ({
@@ -60,414 +140,977 @@ const ResourceWorkspacePage = lazy(() =>
   }))
 )
 
-interface NavItem<T extends string> {
-  id: T
-  label: string
-  icon: React.ReactNode
-  badge?: string
-}
-
-export function WorkspaceShell() {
+export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: () => void }) {
   const {
+    isWebMode,
+    platform,
+    serverUrl,
+    currentUser,
     apps,
     activeSoftwareId,
-    mainPage,
+    expandedSoftwareIds,
     softwarePage,
+    navHistory,
+    navIndex,
     preferences,
-    customPagesBySoftware,
-    customPageRevision,
+    softwarePagesBySoftware,
+    softwarePagesLoaded,
+    uiSourcesRevision,
     getCallOptions,
-    setMainPage,
+    refreshApps,
+    updateAppSummary,
+    removeAppSummary,
+    enterSoftware,
     setSoftwarePage,
-    exitSoftware,
-    setCustomPages,
-    updatePreferences
+    navigateBack,
+    navigateForward,
+    toggleSoftwareExpanded,
+    toggleSoftwarePin,
+    setSoftwarePages,
+    updatePreferences,
+    setCommandPaletteOpen,
+    openSettings,
+    runWithDraftGuard
   } = useAppStore()
+
+  const owner = isOwnerUser(currentUser)
+  const canManageSoftware = hasPermission(currentUser, 'software_manage')
+  const canEditSettings = hasPermission(currentUser, 'settings')
+  const canUseResources = hasPermission(currentUser, 'resources')
 
   const activeSoftware = useMemo(
     () => apps.find((a) => a.id === activeSoftwareId) || null,
     [apps, activeSoftwareId]
   )
 
-  // 记录用户选择临时跳过自定义覆盖的内置页面
-  const [bypassReplacePages, setBypassReplacePages] = useState<Set<string>>(new Set())
+  const [showFilter, setShowFilter] = useState(false)
+  const [filterText, setFilterText] = useState('')
+  const [createOpen, setCreateOpen] = useState(false)
+  const [deleteTarget, setDeleteTarget] = useState<SoftwareSummary | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [pageRefreshKey, setPageRefreshKey] = useState(0)
+  const scannedSigRef = useRef<Record<string, string>>({})
+  const scanSeqRef = useRef<Record<string, number>>({})
+  const sidebarPanelRef = usePanelRef()
+  const sidebarCollapsedRef = useRef(preferences.sidebarCollapsed)
+  sidebarCollapsedRef.current = preferences.sidebarCollapsed
 
-  useEffect(() => {
-    setBypassReplacePages(new Set())
-  }, [activeSoftwareId])
+  useLayoutEffect(() => {
+    const panel = sidebarPanelRef.current
+    if (!panel) return
+    if (preferences.sidebarCollapsed) {
+      if (!panel.isCollapsed()) panel.collapse()
+    } else if (panel.isCollapsed()) {
+      panel.expand()
+    }
+  }, [preferences.sidebarCollapsed, sidebarPanelRef])
 
-  // 进入软件工作区时自动扫描该软件 ui/pages/ 下的沙箱自定义页面
-  useEffect(() => {
-    if (!activeSoftware) return
-    let cancelled = false
-    const scan = async () => {
+  const scanSoftwarePages = useCallback(
+    async (sw: SoftwareSummary) => {
+      const seq = (scanSeqRef.current[sw.id] || 0) + 1
+      scanSeqRef.current[sw.id] = seq
       try {
-        const snap = await fetchRuntimeConfig(getCallOptions(), activeSoftware.id, {
-          index_only: true
-        })
-        const paths = discoverCustomPagePaths(activeSoftware.id, snap.entries || [])
-        const metas = await Promise.all(
-          paths.map(async (p) => {
-            try {
-              const res = await readResourceFile(getCallOptions(), activeSoftware.id, p)
-              return parseCustomPageMeta(p, res.text || '')
-            } catch {
-              return parseCustomPageMeta(p, '')
-            }
-          })
+        const { entries, files } = await loadSoftwareUiTree(
+          getCallOptions(),
+          sw.id,
+          sw.revision,
+          uiSourcesRevision
         )
-        if (!cancelled) {
-          setCustomPages(activeSoftware.id, metas)
-        }
+        if (scanSeqRef.current[sw.id] !== seq) return
+        const paths = discoverSoftwarePagePaths(sw.id, entries)
+        const metas = paths.map((p) =>
+          parseSoftwarePageMeta(sw.id, p, files[toRelativeResourcePath(sw.id, p)] || '')
+        )
+        setSoftwarePages(sw.id, sortSoftwarePages(metas))
       } catch {
-        // 忽略后台发现失败，不影响内置页面正常打开
+        if (scanSeqRef.current[sw.id] !== seq) return
+        setSoftwarePages(sw.id, [])
+      }
+    },
+    [getCallOptions, setSoftwarePages, uiSourcesRevision]
+  )
+
+  useEffect(() => {
+    const targets = new Set<string>(expandedSoftwareIds)
+    if (activeSoftwareId) targets.add(activeSoftwareId)
+    for (const id of targets) {
+      const sw = apps.find((a) => a.id === id)
+      if (!sw) continue
+      const sig = `${sw.revision}:${uiSourcesRevision}`
+      if (scannedSigRef.current[id] === sig) continue
+      scannedSigRef.current[id] = sig
+      void scanSoftwarePages(sw)
+    }
+  }, [apps, activeSoftwareId, expandedSoftwareIds, uiSourcesRevision, scanSoftwarePages])
+
+  const activeVisiblePages = useMemo(() => {
+    if (!activeSoftware) return []
+    return (softwarePagesBySoftware[activeSoftware.id] || []).filter((p) =>
+      canSeeSoftwarePage(currentUser, p.perm)
+    )
+  }, [activeSoftware, softwarePagesBySoftware, currentUser])
+
+  const activePagesLoaded = Boolean(activeSoftware && softwarePagesLoaded[activeSoftware.id])
+
+  useEffect(() => {
+    if (!activeSoftware || !activePagesLoaded) return
+    const pageHidden =
+      softwarePage.startsWith('page:') &&
+      !activeVisiblePages.some((p) => p.id === softwarePage)
+    const toolBlocked =
+      !canUseResources &&
+      (softwarePage === 'resources' || softwarePage === 'data' || softwarePage === 'diagnostics')
+    if (!pageHidden && !toolBlocked) return
+    if (activeVisiblePages.length > 0) {
+      setSoftwarePage(activeVisiblePages[0].id)
+    }
+  }, [
+    activeSoftware,
+    activePagesLoaded,
+    activeVisiblePages,
+    softwarePage,
+    canUseResources,
+    setSoftwarePage
+  ])
+
+  const isMac = !isWebMode && platform === 'darwin'
+  const showWinOverlayGap = !isWebMode && !isMac
+  const canGoBack = navIndex > 0
+  const canGoForward = navIndex >= 0 && navIndex < navHistory.length - 1
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowLeft') {
+        if (!canGoBack) return
+        e.preventDefault()
+        runWithDraftGuard('后退', navigateBack)
+      } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowRight') {
+        if (!canGoForward) return
+        e.preventDefault()
+        runWithDraftGuard('前进', navigateForward)
+      } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault()
+        openSettings('general')
       }
     }
-    void scan()
-    return () => {
-      cancelled = true
-    }
-  }, [activeSoftware?.id, customPageRevision, getCallOptions, setCustomPages])
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [canGoBack, canGoForward, navigateBack, navigateForward, openSettings, runWithDraftGuard])
 
-  const customPages = activeSoftware ? customPagesBySoftware[activeSoftware.id] || [] : []
-  const collapsed = preferences.sidebarCollapsed
+  const scopeKey = serverScopeKey(serverUrl)
+  const pinnedIds = preferences.pinnedSoftware?.[scopeKey] || []
+  const lastOpenedMap = preferences.softwareLastOpened?.[scopeKey] || {}
 
-  const mainNavGroups: Array<{ title: string; items: Array<NavItem<MainPageId>> }> = [
-    {
-      title: '工作台',
-      items: [
-        { id: 'software', label: '管理软件', icon: <LayoutDashboard className="h-4 w-4" /> },
-        { id: 'servers', label: '管理服务器', icon: <Server className="h-4 w-4" /> }
-      ]
-    },
-    {
-      title: '系统',
-      items: [
-        { id: 'logs', label: '运行日志', icon: <Activity className="h-4 w-4" /> },
-        { id: 'schema', label: '数据库结构', icon: <Database className="h-4 w-4" /> },
-        { id: 'workbench-resources', label: '工作台资源', icon: <FolderCode className="h-4 w-4" /> },
-        { id: 'preferences', label: '偏好设置', icon: <SlidersHorizontal className="h-4 w-4" /> }
-      ]
-    }
-  ]
+  const sortedApps = useMemo(
+    () =>
+      [...apps].sort((a, b) => {
+        const ap = pinnedIds.includes(a.id)
+        const bp = pinnedIds.includes(b.id)
+        if (ap !== bp) return ap ? -1 : 1
+        return (lastOpenedMap[b.id] || 0) - (lastOpenedMap[a.id] || 0)
+      }),
+    [apps, pinnedIds, lastOpenedMap]
+  )
 
-  const softwareNavGroups: Array<{ title: string; items: Array<NavItem<SoftwarePageId>> }> = [
-    {
-      title: '运营',
-      items: [
-        { id: 'overview', label: '概览', icon: <LayoutDashboard className="h-4 w-4" /> },
-        { id: 'licenses', label: '卡密管理', icon: <KeyRound className="h-4 w-4" /> },
-        { id: 'sessions', label: '在线会话', icon: <Users className="h-4 w-4" /> },
-        { id: 'devices', label: '绑定设备', icon: <Cpu className="h-4 w-4" /> },
-        { id: 'audit', label: '操作记录', icon: <FileText className="h-4 w-4" /> }
-      ]
-    },
-    {
-      title: '接入与配置',
-      items: [
-        { id: 'integration', label: '终端接入', icon: <Globe className="h-4 w-4" /> },
-        { id: 'settings', label: '软件设置', icon: <Settings className="h-4 w-4" /> }
-      ]
-    },
-    {
-      title: '开发',
-      items: [
-        { id: 'resources', label: '资源与代码', icon: <Code2 className="h-4 w-4" /> },
-        { id: 'data', label: '业务数据', icon: <Database className="h-4 w-4" /> },
-        { id: 'modules', label: '业务模块', icon: <Terminal className="h-4 w-4" /> },
-        { id: 'diagnostics', label: '运行诊断', icon: <TriangleAlert className="h-4 w-4" /> }
-      ]
-    }
-  ]
+  const filteredApps = useMemo(() => {
+    const q = filterText.trim().toLowerCase()
+    if (!q) return sortedApps
+    return sortedApps.filter(
+      (a) => a.name.toLowerCase().includes(q) || a.id.toLowerCase().includes(q)
+    )
+  }, [sortedApps, filterText])
 
-  const standaloneCustomPages = customPages.filter((cp) => !cp.replace)
-  const replacedPageMap = useMemo(() => {
-    const map = new Map<string, (typeof customPages)[number]>()
-    for (const cp of customPages) {
-      if (cp.replace) map.set(cp.replace, cp)
-    }
-    return map
-  }, [customPages])
+  const pinnedApps = filteredApps.filter((a) => pinnedIds.includes(a.id))
+  const unpinnedApps = filteredApps.filter((a) => !pinnedIds.includes(a.id))
+
+  const activePageMeta = useMemo(() => {
+    if (!activeSoftware || !softwarePage.startsWith('page:')) return null
+    return activeVisiblePages.find((p) => p.id === softwarePage) || null
+  }, [activeSoftware, softwarePage, activeVisiblePages])
+
+  const activeContextLabel = useMemo(() => {
+    if (activePageMeta) return activePageMeta.title
+    if (softwarePage === 'resources') return '资源管理器'
+    if (softwarePage === 'data') return '业务数据'
+    if (softwarePage === 'diagnostics') return '运行诊断'
+    return ''
+  }, [activePageMeta, softwarePage])
+
+  const showShellContextBar = Boolean(
+    activeSoftware && softwarePage !== 'resources' && softwarePage !== 'data'
+  )
+
+  const fallbackView = (
+    <div className="flex h-full items-center justify-center">
+      <Spinner className="size-5 text-muted-foreground" />
+    </div>
+  )
+
+  const renderSoftwareBreadcrumb = () => {
+    if (!activeSoftware) return null
+    return (
+      <div className="flex min-w-0 items-center gap-1.5">
+        <Breadcrumb>
+          <BreadcrumbList className="flex-nowrap gap-1">
+            <BreadcrumbItem>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    aria-label={`切换软件，当前：${activeSoftware.name}`}
+                    className="-ml-2 max-w-[180px] font-normal text-muted-foreground hover:text-foreground"
+                  >
+                    <span className="truncate">{activeSoftware.name}</span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="w-52">
+                  <DropdownMenuGroup>
+                    {sortedApps.map((sw) => {
+                      const current = sw.id === activeSoftware.id
+                      return (
+                        <DropdownMenuItem
+                          key={sw.id}
+                          onSelect={() => {
+                            if (current) return
+                            runWithDraftGuard(`切换到 ${sw.name}`, () =>
+                              enterSoftware(sw.id, softwarePage)
+                            )
+                          }}
+                        >
+                          <span className="truncate">{sw.name}</span>
+                          {!sw.enabled && (
+                            <span className="ml-1 text-[10px] text-muted-foreground">已停用</span>
+                          )}
+                          {current && <Check className="ml-auto shrink-0" />}
+                        </DropdownMenuItem>
+                      )
+                    })}
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </BreadcrumbItem>
+
+            {activeContextLabel && (
+              <>
+                <BreadcrumbSeparator>/</BreadcrumbSeparator>
+                <BreadcrumbItem>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        aria-label={`切换页面，当前：${activeContextLabel}`}
+                        className="max-w-[200px] px-2 font-medium tracking-tight text-foreground"
+                      >
+                        <span className="truncate">{activeContextLabel}</span>
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="start" className="w-48">
+                      <DropdownMenuGroup>
+                        {buildSoftwareNavItems(activeVisiblePages, canUseResources).map((item) => {
+                          const current = softwarePage === item.id
+                          return (
+                            <DropdownMenuItem
+                              key={item.id}
+                              onSelect={() => {
+                                if (current) return
+                                runWithDraftGuard(
+                                  `切换到 ${activeSoftware.name} · ${item.label}`,
+                                  () => setSoftwarePage(item.id)
+                                )
+                              }}
+                            >
+                              {renderPageIcon(item.icon)}
+                              <span className="truncate">{item.label}</span>
+                              {current && <Check className="ml-auto shrink-0" />}
+                            </DropdownMenuItem>
+                          )
+                        })}
+                      </DropdownMenuGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </BreadcrumbItem>
+              </>
+            )}
+          </BreadcrumbList>
+        </Breadcrumb>
+
+        {!activeSoftware.enabled && <Badge variant="secondary">已停用</Badge>}
+      </div>
+    )
+  }
 
   const renderSoftwareContent = () => {
-    if (!activeSoftware) return null
-
-    if (softwarePage.startsWith('custom:')) {
-      const target = customPages.find((p) => p.id === softwarePage)
-      if (!target) {
-        return <OverviewPage app={activeSoftware} />
-      }
-      return <CustomPageView app={activeSoftware} pageMeta={target} />
+    if (!activeSoftware) {
+      return (
+        <Empty className="h-full border-none">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <Box />
+            </EmptyMedia>
+            <EmptyTitle>
+              {apps.length === 0 ? '还没有软件' : '请从左侧选择一款软件'}
+            </EmptyTitle>
+            <EmptyDescription>
+              {apps.length === 0
+                ? canManageSoftware
+                  ? '创建第一款软件后即可管理卡密、会话与项目源码'
+                  : '当前账号暂无可访问软件，请联系超级管理员分配权限'
+                : '展开左侧软件节点查看页面与资源'}
+            </EmptyDescription>
+          </EmptyHeader>
+          {apps.length === 0 && canManageSoftware && (
+            <EmptyContent>
+              <Button size="sm" onClick={() => setCreateOpen(true)}>
+                <Plus data-icon="inline-start" />
+                新建软件
+              </Button>
+            </EmptyContent>
+          )}
+        </Empty>
+      )
     }
 
-    const overrideCustom = replacedPageMap.get(softwarePage)
-    if (overrideCustom && !bypassReplacePages.has(softwarePage)) {
+    if (
+      !canUseResources &&
+      (softwarePage === 'resources' || softwarePage === 'data' || softwarePage === 'diagnostics')
+    ) {
       return (
-        <CustomPageView
+        <Empty className="h-full border-none">
+          <EmptyHeader>
+            <EmptyMedia variant="icon">
+              <FolderCode />
+            </EmptyMedia>
+            <EmptyTitle>当前账号没有资源管理权限</EmptyTitle>
+            <EmptyDescription>
+              请联系超级管理员为当前账号开启资源管理权限
+            </EmptyDescription>
+          </EmptyHeader>
+        </Empty>
+      )
+    }
+
+    if (softwarePage === 'resources') {
+      return (
+        <Suspense fallback={fallbackView}>
+          <ResourceWorkspacePage
+            scope={activeSoftware.id}
+            app={activeSoftware}
+            breadcrumb={renderSoftwareBreadcrumb()}
+          />
+        </Suspense>
+      )
+    }
+    if (softwarePage === 'data') {
+      return <DataPage app={activeSoftware} breadcrumb={renderSoftwareBreadcrumb()} />
+    }
+    if (softwarePage === 'diagnostics') {
+      return (
+        <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]>div]:!block">
+          <div className="px-6 py-5">
+            <DiagnosticsPage app={activeSoftware} refreshKey={pageRefreshKey} />
+          </div>
+        </ScrollArea>
+      )
+    }
+
+    if (!activePagesLoaded) {
+      return fallbackView
+    }
+
+    if (activePageMeta) {
+      return (
+        <SoftwarePageView
           app={activeSoftware}
-          pageMeta={overrideCustom}
-          onFallbackBuiltin={() =>
-            setBypassReplacePages((prev) => new Set([...prev, softwarePage]))
-          }
+          pageMeta={activePageMeta}
+          refreshKey={pageRefreshKey}
         />
       )
     }
 
-    switch (softwarePage) {
-      case 'overview':
-        return <OverviewPage app={activeSoftware} />
-      case 'licenses':
-        return <LicensesPage app={activeSoftware} />
-      case 'sessions':
-        return <SessionsPage app={activeSoftware} />
-      case 'devices':
-        return <DevicesPage app={activeSoftware} />
-      case 'audit':
-        return <AuditPage app={activeSoftware} />
-      case 'integration':
-        return <IntegrationPage app={activeSoftware} />
-      case 'settings':
-        return <SettingsPage app={activeSoftware} />
-      case 'resources':
-        return (
-          <Suspense fallback={<Spinner label="加载代码工作台…" />}>
-            <ResourceWorkspacePage
-              scope={activeSoftware.id}
-              app={activeSoftware}
-              title={`${activeSoftware.name} · 资源与代码`}
-            />
-          </Suspense>
-        )
-      case 'data':
-        return <DataPage app={activeSoftware} />
-      case 'modules':
-        return <ModulesPage app={activeSoftware} />
-      case 'diagnostics':
-        return <DiagnosticsPage app={activeSoftware} />
-      default:
-        return <OverviewPage app={activeSoftware} />
-    }
-  }
-
-  const renderMainContent = () => {
-    switch (mainPage) {
-      case 'software':
-        return <SoftwareListPage />
-      case 'servers':
-        return <ServersPage />
-      case 'logs':
-        return <ServerLogsPage />
-      case 'schema':
-        return <DatabaseSchemaPage />
-      case 'workbench-resources':
-        return (
-          <Suspense fallback={<Spinner label="加载工作台资源…" />}>
-            <ResourceWorkspacePage scope="workbench" title="主工作台资源" />
-          </Suspense>
-        )
-      case 'preferences':
-        return <PreferencesPage />
-      default:
-        return <SoftwareListPage />
-    }
-  }
-
-  const isFullHeightPage =
-    (activeSoftware && (softwarePage === 'resources' || softwarePage.startsWith('custom:'))) ||
-    (!activeSoftware && mainPage === 'workbench-resources')
-
-  return (
-    <div className="flex flex-1 min-h-0 overflow-hidden bg-bg">
-      {/* 精致左侧导航栏 */}
-      <aside
-        className={cn(
-          'flex shrink-0 flex-col border-r border-border bg-sidebar transition-all duration-150 select-none',
-          collapsed ? 'w-14' : 'w-56'
+    return (
+      <Empty className="h-full border-none">
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <FolderCode />
+          </EmptyMedia>
+          <EmptyTitle>此软件项目尚未包含界面页面</EmptyTitle>
+          <EmptyDescription>
+            在 <code className="font-mono">ui/pages/</code> 目录下新建{' '}
+            <code className="font-mono">.tsx</code> 或 <code className="font-mono">.html</code>{' '}
+            文件后将自动挂载到此软件侧栏
+          </EmptyDescription>
+        </EmptyHeader>
+        {canUseResources && (
+          <EmptyContent>
+            <Button size="sm" variant="outline" onClick={() => setSoftwarePage('resources')}>
+              <FolderCode data-icon="inline-start" />
+              打开资源管理器
+            </Button>
+          </EmptyContent>
         )}
+      </Empty>
+    )
+  }
+
+  const renderSoftwareTreeNode = (sw: SoftwareSummary) => {
+    const isExpanded = expandedSoftwareIds.includes(sw.id)
+    const isActiveSw = activeSoftwareId === sw.id
+    const isPinned = pinnedIds.includes(sw.id)
+    const swPages = (softwarePagesBySoftware[sw.id] || []).filter((p) =>
+      canSeeSoftwarePage(currentUser, p.perm)
+    )
+    const swLoaded = Boolean(softwarePagesLoaded[sw.id])
+
+    return (
+      <Collapsible
+        key={sw.id}
+        open={isExpanded}
+        onOpenChange={() => toggleSoftwareExpanded(sw.id)}
+        className="group/collapsible"
       >
-        <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
-          {activeSoftware && (
-            <button
-              type="button"
-              onClick={() => exitSoftware('software')}
-              title="返回管理软件"
-              className={cn(
-                'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs font-medium text-muted hover:bg-surface-hover hover:text-fg transition-colors cursor-pointer',
-                collapsed && 'justify-center px-0'
-              )}
+        <ContextMenu>
+          <SidebarMenuItem>
+            <ContextMenuTrigger asChild>
+              <CollapsibleTrigger asChild>
+                <SidebarMenuButton
+                  tooltip={sw.name}
+                  isActive={isActiveSw && !isExpanded}
+                  className={cn('group/swrow', !sw.enabled && 'text-muted-foreground')}
+                >
+                  <span className="inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground">
+                    <span className="inline-flex group-hover/swrow:hidden">
+                      {isExpanded ? (
+                        <FolderOpen className="size-4" />
+                      ) : (
+                        <Folder className="size-4" />
+                      )}
+                    </span>
+                    <ChevronRight
+                      className={cn(
+                        'hidden size-3.5 transition-transform duration-150 group-hover/swrow:inline-flex',
+                        isExpanded && 'rotate-90'
+                      )}
+                    />
+                  </span>
+                  <span className="truncate font-medium">{sw.name}</span>
+                </SidebarMenuButton>
+              </CollapsibleTrigger>
+            </ContextMenuTrigger>
+
+            <SidebarMenuAction
+              showOnHover={!isPinned}
+              aria-label={isPinned ? '取消固定' : '固定'}
+              className={cn(isPinned ? 'text-foreground' : 'text-muted-foreground')}
+              onClick={() => void toggleSoftwarePin(serverUrl, sw.id)}
             >
-              <ArrowLeft className="h-3.5 w-3.5 shrink-0" />
-              {!collapsed && <span className="truncate">返回管理软件</span>}
-            </button>
-          )}
+              <Pin />
+            </SidebarMenuAction>
 
-          {activeSoftware ? (
-            <>
-              {softwareNavGroups.map((group) => (
-                <div key={group.title}>
-                  {!collapsed && (
-                    <div className="mb-1.5 px-2.5 text-[11px] font-medium text-muted">
-                      {group.title}
-                    </div>
-                  )}
-                  <div className="space-y-0.5">
-                    {group.items.map((item) => {
-                      const active = softwarePage === item.id
-                      const hasCustomOverride = replacedPageMap.has(item.id)
-                      return (
-                        <button
-                          key={item.id}
-                          type="button"
-                          title={collapsed ? item.label : undefined}
+            <CollapsibleContent>
+              <SidebarMenuSub>
+                {!swLoaded && swPages.length === 0 ? (
+                  <div className="px-2 py-1.5 text-[11px] text-muted-foreground/70">加载页面…</div>
+                ) : (
+                  buildSoftwareNavItems(swPages, canUseResources).map((item) => {
+                    const active = isActiveSw && softwarePage === item.id
+                    return (
+                      <SidebarMenuSubItem key={item.id}>
+                        <SidebarMenuButton
+                          size="sm"
+                          isActive={active}
                           onClick={() => {
-                            setBypassReplacePages((prev) => {
-                              const next = new Set(prev)
-                              next.delete(item.id)
-                              return next
-                            })
-                            setSoftwarePage(item.id)
+                            if (active) return
+                            runWithDraftGuard(`切换到 ${sw.name} · ${item.label}`, () =>
+                              enterSoftware(sw.id, item.id)
+                            )
                           }}
-                          className={cn(
-                            'flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-[13px] transition-colors cursor-pointer',
-                            collapsed && 'justify-center px-0',
-                            active
-                              ? 'bg-brand-soft text-brand font-medium'
-                              : 'text-fg-secondary hover:bg-surface-hover hover:text-fg'
-                          )}
                         >
-                          <span className="flex items-center gap-2.5 min-w-0">
-                            <span className="shrink-0">{item.icon}</span>
-                            {!collapsed && <span className="truncate">{item.label}</span>}
-                          </span>
-                          {!collapsed && hasCustomOverride && (
-                            <Sparkles className="h-3 w-3 shrink-0 text-brand" />
-                          )}
-                        </button>
-                      )
-                    })}
-                  </div>
-                </div>
-              ))}
-
-              {/* 自定义页面分组（方案 1） */}
-              <div>
-                {!collapsed && (
-                  <div className="mb-1.5 flex items-center justify-between px-2.5">
-                    <span className="text-[11px] font-medium text-muted">自定义页面</span>
-                    <button
-                      type="button"
-                      title="在资源工作台新建自定义页面"
-                      aria-label="新建自定义页面"
-                      onClick={() => setSoftwarePage('resources')}
-                      className="rounded p-0.5 text-muted hover:bg-surface-hover hover:text-brand cursor-pointer"
-                    >
-                      <Plus className="h-3 w-3" />
-                    </button>
-                  </div>
-                )}
-                <div className="space-y-0.5">
-                  {standaloneCustomPages.map((cp) => {
-                    const active = softwarePage === cp.id
-                    return (
-                      <button
-                        key={cp.id}
-                        type="button"
-                        title={collapsed ? cp.title : undefined}
-                        onClick={() => setSoftwarePage(cp.id as SoftwarePageId)}
-                        className={cn(
-                          'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors cursor-pointer',
-                          collapsed && 'justify-center px-0',
-                          active
-                            ? 'bg-brand-soft text-brand font-medium'
-                            : 'text-fg-secondary hover:bg-surface-hover hover:text-fg'
-                        )}
-                      >
-                        <Sparkles className="h-4 w-4 shrink-0 text-brand" />
-                        {!collapsed && <span className="truncate">{cp.title}</span>}
-                      </button>
+                          {renderPageIcon(item.icon)}
+                          <span>{item.label}</span>
+                        </SidebarMenuButton>
+                      </SidebarMenuSubItem>
                     )
-                  })}
-                  {standaloneCustomPages.length === 0 && !collapsed && (
-                    <button
-                      type="button"
-                      onClick={() => setSoftwarePage('resources')}
-                      className="flex w-full items-center gap-2 rounded-lg border border-dashed border-border px-2.5 py-2 text-xs text-muted hover:border-brand/40 hover:text-brand transition-colors cursor-pointer"
-                    >
-                      <Plus className="h-3.5 w-3.5" />
-                      <span>新建自定义页面</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-            </>
-          ) : (
-            mainNavGroups.map((group) => (
-              <div key={group.title}>
-                {!collapsed && (
-                  <div className="mb-1.5 px-2.5 text-[11px] font-medium text-muted">
-                    {group.title}
-                  </div>
+                  })
                 )}
-                <div className="space-y-0.5">
-                  {group.items.map((item) => {
-                    const active = mainPage === item.id
-                    return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        title={collapsed ? item.label : undefined}
-                        onClick={() => setMainPage(item.id)}
-                        className={cn(
-                          'flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-[13px] transition-colors cursor-pointer',
-                          collapsed && 'justify-center px-0',
-                          active
-                            ? 'bg-brand-soft text-brand font-medium'
-                            : 'text-fg-secondary hover:bg-surface-hover hover:text-fg'
-                        )}
-                      >
-                        <span className="shrink-0">{item.icon}</span>
-                        {!collapsed && <span className="truncate">{item.label}</span>}
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+              </SidebarMenuSub>
+            </CollapsibleContent>
+          </SidebarMenuItem>
 
-        {/* 底部折叠控制 */}
-        <div className="border-t border-border p-2">
-          <button
-            type="button"
-            onClick={() => void updatePreferences({ sidebarCollapsed: !collapsed })}
-            aria-label={collapsed ? '展开侧栏' : '折叠侧栏'}
-            className={cn(
-              'flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-xs text-muted hover:bg-surface-hover hover:text-fg transition-colors cursor-pointer',
-              collapsed && 'justify-center px-0'
-            )}
-          >
-            {collapsed ? (
-              <PanelLeftOpen className="h-4 w-4" />
-            ) : (
+          <ContextMenuContent className="w-44">
+            <ContextMenuGroup>
+              <ContextMenuItem
+                onSelect={() => runWithDraftGuard(`打开 ${sw.name}`, () => enterSoftware(sw.id))}
+              >
+                打开软件
+              </ContextMenuItem>
+              {canUseResources && (
+                <ContextMenuItem
+                  onSelect={() =>
+                    runWithDraftGuard(`打开 ${sw.name} 资源管理器`, () =>
+                      enterSoftware(sw.id, 'resources')
+                    )
+                  }
+                >
+                  资源管理器
+                </ContextMenuItem>
+              )}
+              <ContextMenuItem onSelect={() => void toggleSoftwarePin(serverUrl, sw.id)}>
+                {isPinned ? '取消固定' : '固定到顶部'}
+              </ContextMenuItem>
+              <ContextMenuItem
+                onSelect={async () => {
+                  if (await copyText(sw.id)) toast.success('已复制软件 ID')
+                }}
+              >
+                复制软件 ID
+              </ContextMenuItem>
+            </ContextMenuGroup>
+            {(canEditSettings || canManageSoftware) && (
               <>
-                <PanelLeftClose className="h-4 w-4" />
-                <span>收起侧栏</span>
+                <ContextMenuSeparator />
+                <ContextMenuGroup>
+                  {canEditSettings && (
+                    <ContextMenuItem
+                      onSelect={async () => {
+                        try {
+                          const updated = await toggleSoftwareEnabled(
+                            getCallOptions(),
+                            sw,
+                            !sw.enabled
+                          )
+                          updateAppSummary(updated)
+                          toast.success(updated.enabled ? '已启用' : '已停用')
+                        } catch (err) {
+                          toast.error(err instanceof ApiError ? err.message : '操作失败')
+                        }
+                      }}
+                    >
+                      {sw.enabled ? '停用软件' : '启用软件'}
+                    </ContextMenuItem>
+                  )}
+                  {canManageSoftware && (
+                    <ContextMenuItem variant="destructive" onSelect={() => setDeleteTarget(sw)}>
+                      删除软件
+                    </ContextMenuItem>
+                  )}
+                </ContextMenuGroup>
               </>
             )}
-          </button>
-        </div>
-      </aside>
+          </ContextMenuContent>
+        </ContextMenu>
+      </Collapsible>
+    )
+  }
 
-      {/* 主内容画布 */}
-      <main
+  return (
+    <SidebarProvider
+      open={!preferences.sidebarCollapsed}
+      onOpenChange={(open) => void updatePreferences({ sidebarCollapsed: !open })}
+      className="flex h-full min-h-0 flex-col overflow-hidden bg-sidebar"
+    >
+      {/* 44px 顶部标题栏，右上角仅保留系统最小化/最大化/关闭三键 */}
+      <header
         className={cn(
-          'flex-1 min-w-0 min-h-0',
-          isFullHeightPage ? 'p-4 overflow-hidden' : 'overflow-y-auto px-6 py-6'
+          !isWebMode && 'app-drag',
+          'flex h-11 w-full shrink-0 items-center gap-1.5 bg-sidebar px-3 select-none',
+          showWinOverlayGap && 'pr-[148px]'
         )}
       >
-        {activeSoftware ? renderSoftwareContent() : renderMainContent()}
-      </main>
-    </div>
+        <div className={cn('app-no-drag flex min-w-0 items-center gap-1', isMac && 'pl-16')}>
+          <img src={logoUrl} alt="TraaAuth" className="mr-1 size-[18px] shrink-0" />
+          <SidebarTrigger />
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7"
+            disabled={!canGoBack}
+            aria-label="后退"
+            title="后退 (Alt+←)"
+            onClick={() => runWithDraftGuard('后退', navigateBack)}
+          >
+            <ChevronLeft />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="size-7"
+            disabled={!canGoForward}
+            aria-label="前进"
+            title="前进 (Alt+→)"
+            onClick={() => runWithDraftGuard('前进', navigateForward)}
+          >
+            <ChevronRight />
+          </Button>
+
+          <Menubar className="ml-0.5 h-auto gap-0.5 border-none bg-transparent p-0 shadow-none">
+            <MenubarMenu>
+              <MenubarTrigger className="h-7 rounded-md px-2 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-accent-foreground">
+                文件
+              </MenubarTrigger>
+              <MenubarContent>
+                <MenubarGroup>
+                  {canManageSoftware && (
+                    <MenubarItem onSelect={() => setCreateOpen(true)}>新建软件</MenubarItem>
+                  )}
+                  <MenubarItem
+                    onSelect={() => void refreshApps().catch((e) => toast.error(e.message))}
+                  >
+                    刷新软件列表
+                  </MenubarItem>
+                </MenubarGroup>
+                <MenubarSeparator />
+                <MenubarGroup>
+                  <MenubarItem onSelect={() => openSettings('general')}>
+                    设置
+                    <MenubarShortcut>Ctrl+,</MenubarShortcut>
+                  </MenubarItem>
+                </MenubarGroup>
+                <MenubarSeparator />
+                <MenubarGroup>
+                  <MenubarItem onSelect={onRequestDisconnect}>退出登录</MenubarItem>
+                  {!isWebMode && (
+                    <MenubarItem onSelect={() => void window.traaHost?.windowControl('close')}>
+                      关闭窗口
+                      <MenubarShortcut>Alt+F4</MenubarShortcut>
+                    </MenubarItem>
+                  )}
+                </MenubarGroup>
+              </MenubarContent>
+            </MenubarMenu>
+
+            <MenubarMenu>
+              <MenubarTrigger className="h-7 rounded-md px-2 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-accent-foreground">
+                编辑
+              </MenubarTrigger>
+              <MenubarContent>
+                <MenubarGroup>
+                  <MenubarItem onSelect={() => document.execCommand('undo')}>
+                    撤销
+                    <MenubarShortcut>Ctrl+Z</MenubarShortcut>
+                  </MenubarItem>
+                  <MenubarItem onSelect={() => document.execCommand('redo')}>
+                    重做
+                    <MenubarShortcut>Ctrl+Y</MenubarShortcut>
+                  </MenubarItem>
+                </MenubarGroup>
+                <MenubarSeparator />
+                <MenubarGroup>
+                  <MenubarItem onSelect={() => document.execCommand('cut')}>
+                    剪切
+                    <MenubarShortcut>Ctrl+X</MenubarShortcut>
+                  </MenubarItem>
+                  <MenubarItem onSelect={() => document.execCommand('copy')}>
+                    复制
+                    <MenubarShortcut>Ctrl+C</MenubarShortcut>
+                  </MenubarItem>
+                  <MenubarItem onSelect={() => document.execCommand('paste')}>
+                    粘贴
+                    <MenubarShortcut>Ctrl+V</MenubarShortcut>
+                  </MenubarItem>
+                </MenubarGroup>
+                <MenubarSeparator />
+                <MenubarGroup>
+                  <MenubarItem onSelect={() => document.execCommand('selectAll')}>
+                    全选
+                    <MenubarShortcut>Ctrl+A</MenubarShortcut>
+                  </MenubarItem>
+                </MenubarGroup>
+              </MenubarContent>
+            </MenubarMenu>
+
+            <MenubarMenu>
+              <MenubarTrigger className="h-7 rounded-md px-2 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-accent-foreground">
+                视图
+              </MenubarTrigger>
+              <MenubarContent>
+                <MenubarGroup>
+                  <MenubarItem
+                    onSelect={() =>
+                      void updatePreferences({ sidebarCollapsed: !preferences.sidebarCollapsed })
+                    }
+                  >
+                    {preferences.sidebarCollapsed ? '展开侧边栏' : '收起侧边栏'}
+                    <MenubarShortcut>Ctrl+B</MenubarShortcut>
+                  </MenubarItem>
+                  <MenubarItem onSelect={() => setCommandPaletteOpen(true)}>
+                    命令面板
+                    <MenubarShortcut>Ctrl+K</MenubarShortcut>
+                  </MenubarItem>
+                </MenubarGroup>
+                <MenubarSeparator />
+                <MenubarGroup>
+                  <MenubarItem
+                    disabled={!canGoBack}
+                    onSelect={() => runWithDraftGuard('后退', navigateBack)}
+                  >
+                    后退
+                    <MenubarShortcut>Alt+←</MenubarShortcut>
+                  </MenubarItem>
+                  <MenubarItem
+                    disabled={!canGoForward}
+                    onSelect={() => runWithDraftGuard('前进', navigateForward)}
+                  >
+                    前进
+                    <MenubarShortcut>Alt+→</MenubarShortcut>
+                  </MenubarItem>
+                </MenubarGroup>
+                <MenubarSeparator />
+                <MenubarGroup>
+                  <MenubarItem
+                    onSelect={() => runWithDraftGuard('重新加载', () => window.location.reload())}
+                  >
+                    重新加载界面
+                  </MenubarItem>
+                </MenubarGroup>
+              </MenubarContent>
+            </MenubarMenu>
+
+            <MenubarMenu>
+              <MenubarTrigger className="h-7 rounded-md px-2 text-xs font-normal text-muted-foreground hover:bg-accent hover:text-accent-foreground">
+                帮助
+              </MenubarTrigger>
+              <MenubarContent>
+                <MenubarGroup>
+                  <MenubarItem onSelect={() => setCommandPaletteOpen(true)}>
+                    搜索软件与页面
+                    <MenubarShortcut>Ctrl+K</MenubarShortcut>
+                  </MenubarItem>
+                  {owner && (
+                    <>
+                      <MenubarItem onSelect={() => openSettings('logs')}>运行日志</MenubarItem>
+                      <MenubarItem onSelect={() => openSettings('schema')}>数据库结构</MenubarItem>
+                    </>
+                  )}
+                </MenubarGroup>
+                <MenubarSeparator />
+                <MenubarGroup>
+                  <MenubarItem onSelect={() => openSettings('about')}>关于 TraaAuth</MenubarItem>
+                </MenubarGroup>
+              </MenubarContent>
+            </MenubarMenu>
+          </Menubar>
+        </div>
+      </header>
+
+      {/* 官方 shadcn/ui Resizable + Sidebar 一体化工作台：支持完全隐藏（0px 无残留图标条）与鼠标拖拽调宽 */}
+      <ResizablePanelGroup
+        orientation="horizontal"
+        className="min-h-0 flex-1 overflow-hidden bg-sidebar"
+      >
+        <ResizablePanel
+          panelRef={sidebarPanelRef}
+          defaultSize="248px"
+          minSize="200px"
+          maxSize="380px"
+          collapsible
+          collapsedSize="0px"
+          onResize={(size) => {
+            const collapsed = size.inPixels <= 1
+            if (collapsed !== sidebarCollapsedRef.current) {
+              void updatePreferences({ sidebarCollapsed: collapsed })
+            }
+          }}
+          className="min-h-0 overflow-hidden"
+        >
+          <Sidebar collapsible="none" className="h-full w-full bg-sidebar">
+            <SidebarContent className="overflow-hidden pt-1">
+              <ScrollArea className="h-full min-h-0">
+                {pinnedApps.length > 0 && (
+                  <SidebarGroup>
+                    <SidebarGroupLabel>置顶</SidebarGroupLabel>
+                    <SidebarGroupContent>
+                      <SidebarMenu>{pinnedApps.map(renderSoftwareTreeNode)}</SidebarMenu>
+                    </SidebarGroupContent>
+                  </SidebarGroup>
+                )}
+
+                <SidebarGroup>
+                  <div className="flex items-center justify-between pr-1">
+                    <SidebarGroupLabel>软件 ({apps.length})</SidebarGroupLabel>
+                    <div className="flex items-center gap-0.5">
+                      <Button
+                        variant="ghost"
+                        size="icon-xs"
+                        aria-label="筛选软件"
+                        onClick={() => {
+                          setShowFilter((v) => !v)
+                          if (showFilter) setFilterText('')
+                        }}
+                      >
+                        <Search />
+                      </Button>
+                      {canManageSoftware && (
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          aria-label="新建软件"
+                          onClick={() => setCreateOpen(true)}
+                        >
+                          <Plus />
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+
+                  {showFilter && (
+                    <div className="px-2 pb-2">
+                      <Input
+                        autoFocus
+                        value={filterText}
+                        onChange={(e) => setFilterText(e.target.value)}
+                        placeholder="筛选软件…"
+                        className="h-7 text-xs"
+                      />
+                    </div>
+                  )}
+
+                  <SidebarGroupContent>
+                    <SidebarMenu>
+                      {unpinnedApps.map(renderSoftwareTreeNode)}
+                      {filteredApps.length === 0 && (
+                        <p className="px-2 py-2 text-xs text-muted-foreground">
+                          {apps.length === 0 ? '暂无软件' : '无匹配软件'}
+                        </p>
+                      )}
+                    </SidebarMenu>
+                  </SidebarGroupContent>
+                </SidebarGroup>
+              </ScrollArea>
+            </SidebarContent>
+
+            <SidebarFooter className="p-2">
+              <SidebarMenu>
+                <SidebarMenuItem>
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <SidebarMenuButton tooltip={currentUser?.username || '账户'}>
+                        <User />
+                        <span className="truncate">{currentUser?.username || '账户'}</span>
+                      </SidebarMenuButton>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent side="top" align="start" className="w-44">
+                      <DropdownMenuGroup>
+                        <DropdownMenuItem onSelect={() => openSettings('general')}>
+                          <Settings />
+                          设置
+                        </DropdownMenuItem>
+                      </DropdownMenuGroup>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuGroup>
+                        <DropdownMenuItem variant="destructive" onSelect={onRequestDisconnect}>
+                          <LogOut />
+                          退出登录
+                        </DropdownMenuItem>
+                      </DropdownMenuGroup>
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                </SidebarMenuItem>
+              </SidebarMenu>
+            </SidebarFooter>
+          </Sidebar>
+        </ResizablePanel>
+
+        <ResizableHandle
+          className={
+            preferences.sidebarCollapsed
+              ? 'pointer-events-none w-0 bg-transparent opacity-0'
+              : 'w-2 cursor-col-resize bg-transparent after:w-0.5 hover:after:bg-border/80'
+          }
+        />
+
+        <ResizablePanel minSize="40%" className="min-h-0">
+          <div className={cn('h-full min-h-0 p-2 pt-0', !preferences.sidebarCollapsed && 'pl-0')}>
+            <SidebarInset className="h-full min-h-0 overflow-hidden rounded-2xl border border-border/50 shadow-sm">
+              <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                {/* 主画布顶部软件归属栏与通栏分割线 */}
+                {showShellContextBar && activeSoftware && (
+                  <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-5">
+                    {renderSoftwareBreadcrumb()}
+
+                    <Button
+                      size="icon-xs"
+                      variant="ghost"
+                      aria-label="刷新"
+                      title="刷新"
+                      onClick={() => {
+                        setPageRefreshKey((k) => k + 1)
+                        if (!activePageMeta && softwarePage !== 'diagnostics') {
+                          void scanSoftwarePages(activeSoftware)
+                        }
+                      }}
+                    >
+                      <RefreshCw />
+                    </Button>
+                  </div>
+                )}
+
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                  {renderSoftwareContent()}
+                </div>
+              </div>
+            </SidebarInset>
+          </div>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+
+      <CreateSoftwareDialog
+        open={createOpen}
+        onOpenChange={setCreateOpen}
+        onCreated={(sw) => enterSoftware(sw.id)}
+      />
+
+      <SettingsDialog onRequestDisconnect={onRequestDisconnect} />
+
+      <AlertDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(o) => !o && setDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除软件</AlertDialogTitle>
+            <AlertDialogDescription>
+              删除「{deleteTarget?.name}」及其全部业务数据，此操作无法撤销。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              disabled={deleting}
+              onClick={async () => {
+                if (!deleteTarget) return
+                setDeleting(true)
+                try {
+                  await deleteSoftware(getCallOptions(), deleteTarget)
+                  removeAppSummary(deleteTarget.id)
+                  toast.success(`已删除「${deleteTarget.name}」`)
+                  setDeleteTarget(null)
+                } catch (err) {
+                  toast.error(err instanceof ApiError ? err.message : '删除失败')
+                } finally {
+                  setDeleting(false)
+                }
+              }}
+            >
+              {deleting && <Spinner data-icon="inline-start" />}
+              删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </SidebarProvider>
   )
 }

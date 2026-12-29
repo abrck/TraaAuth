@@ -23,6 +23,9 @@ function transfer.receive(request, id)
         return nil, 403, "请先进入软件"
     end
     local path, size, offset = request.path, request.size, request.offset
+    if type(path) ~= "string" then
+        return nil, 400, "文件路径无效"
+    end
     local parent, name = path:match("^(.+/)([^/]+)$")
     if not files.valid_name(name) then
         return nil, 400, "名称无效"
@@ -102,7 +105,7 @@ function transfer.receive(request, id)
         transfer.cancel(id)
         chunk = table.concat(item.parts)
     end
-    local root = id == "workbench" and "/workbench/" or index.root(id)
+    local root = index.root(id)
     local paths = tree.scan(root:sub(2, -2))
     if not paths[parent] then
         return nil, 400, "请选择目录"
@@ -118,7 +121,6 @@ function transfer.receive(request, id)
     local rel = path:sub(#root + 1)
     if
         path:match("%.lua$")
-        or rel == "ui/Login.json"
         or rel:match("^ui/pages/.+%.tsx$")
         or rel:match("^ui/pages/.+%.jsx$")
         or rel:match("^ui/pages/.+%.html$")

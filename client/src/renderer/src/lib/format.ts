@@ -8,13 +8,6 @@ export function formatUnixTime(seconds?: number | null, withSeconds = false): st
   return withSeconds ? `${base}:${pad(date.getSeconds())}` : base
 }
 
-export function formatUnixDate(seconds?: number | null): string {
-  if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return '—'
-  const date = new Date(seconds * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
-}
-
 export function formatLogMillis(millis?: number | null): string {
   if (millis === null || millis === undefined || Number.isNaN(millis)) return '—'
   const date = new Date(millis)
@@ -36,10 +29,6 @@ export function formatBytes(bytes?: number | null): string {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
   return `${(bytes / (1024 * 1024)).toFixed(2)} MiB`
-}
-
-export function localTimezoneOffsetMinutes(): number {
-  return -new Date().getTimezoneOffset()
 }
 
 export function csvEscapeCell(raw: unknown): string {

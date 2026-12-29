@@ -18,8 +18,8 @@
 | --- | --- | --- |
 | 两台服务器有同名软件 | 同一窗口一次连接一台服务器，切换服务器替换当前连接；按服务器与软件 ID 隔离工作区。草稿、选择和回调跟随业务标识 | [全局状态](../client/src/renderer/src/store/useAppStore.ts) |
 | 服务器响应晚于窗口切换 | 主进程代理网络请求，严格校验 `traaauth/2` 响应并按作用域隔离 | [协议客户端](../client/src/renderer/src/lib/api.ts) |
-| 表格翻页后行号改变 | 勾选与详情按卡密/记录业务标识关联，不按行索引绑定 | [卡密管理](../client/src/renderer/src/pages/software/LicensesPage.tsx) |
-| 自定义页面安全与热更新 | 自定义页面运行在严格隔离的 `sandbox="allow-scripts"` iframe 中，仅通过 `window.traa` 访问当前软件作用域，切走即销毁 | [自定义页面宿主](../client/src/renderer/src/pages/software/CustomPageView.tsx) |
+| 表格翻页后行号改变 | 勾选与详情按卡密/记录业务标识关联，不按行索引绑定 | [卡密管理](../server/templates/ui/pages/licenses.tsx) |
+| 页面沙箱安全与热更新 | 业务页面运行在严格隔离的 `sandbox="allow-scripts allow-forms"` iframe 中，仅通过 `useTraa()` / `window.traa` 访问当前软件作用域，切走即销毁 | [页面沙箱宿主](../client/src/renderer/src/pages/software/SoftwarePageView.tsx) · [沙箱运行时](../client/src/sandbox/runtime.tsx) |
 | 业务异常含敏感信息 | 公开响应、软件诊断和服务器日志分别控制可见内容 | [错误记录](../server/src/core/events.lua) · [诊断测试](../server/tests/diagnostics.lua) |
 
 ## 为什么授权判断只在 Lua 业务里

@@ -2,19 +2,14 @@ local fio = require("fio")
 local utf8 = require("utf8")
 local digest = require("digest")
 local uuid = require("uuid")
-local runtime = require("core.runtime")
 local tree = require("core.tree")
 local index = require("core.projects")
-local workbench = require("core.workbench")
 local read, visible = tree.read, tree.visible
 local indexed_file, app_root = tree.indexed_file, index.root
 local max_resource = 8 * 1024 * 1024
 
--- 根目录是服务器项目，不是 Linux 文件系统。只发布项目目录，数据与依赖不参与扫描。
-local writable = { "/resources/", "/workbench/" }
-for _, root in ipairs(tree.template_roots) do
-    table.insert(writable, root)
-end
+-- 根目录是服务器项目，不是 Linux 文件系统。只有各软件项目目录可写。
+local writable = { "/resources/" }
 local function editable(path)
     for _, root in ipairs(writable) do
         if path:sub(1, #root) == root then
@@ -23,8 +18,6 @@ local function editable(path)
     end
     return false
 end
-
-local script = tree.template_script
 
 local function within(path, root)
     return type(path) == "string" and path:sub(1, #root) == root
@@ -76,13 +69,6 @@ local function valid_name(name)
 end
 
 local function validate_change(path, source)
-    if path == "/workbench/ui/Login.json" then
-        return workbench.validate(read_ui_file, path, source)
-    end
-    if script(path) then
-        local install, reason = runtime.prepare({ [path] = source })
-        return install ~= nil, reason, install
-    end
     local id = owner(path)
     if not id or not path:match("%.lua$") then
         return true
@@ -114,49 +100,18 @@ local function create(request, paths)
             return nil, 422, "无法创建文件夹"
         end
     else
-        -- 新建空文件尚未被任何入口引用：普通文件与页面不跑整页引用校验，只有模板脚本需要
-        -- 加入模板候选以便后续保存/试装能解析它。
-        local install
-        if script(path) then
-            local issue
-            install, issue = runtime.prepare({ [path] = "" })
-            if not install then
-                return nil, 422, issue
-            end
-        end
         local handle = fio.open(file, { "O_WRONLY", "O_CREAT", "O_EXCL" }, tonumber("644", 8))
         if not handle then
             return nil, 422, "无法创建文件"
         end
         handle:close()
-        if install then
-            install()
-        end
     end
     return { path = path .. (folder and "/" or "") }
 end
 
-local function protected(path, maintenance)
-    if workbench.protected(path) then
+local function protected(path)
+    if path == "/resources/" then
         return true
-    end
-    if
-        maintenance
-        and (
-            path == "/templates/config/"
-            or path == "/templates/config/policy.lua"
-            or path == "/templates/config/settings.lua"
-        )
-    then
-        return true
-    end
-    if path == "/templates/backend/main.lua" then
-        return true
-    end
-    for _, root in ipairs(writable) do
-        if path == root then
-            return true
-        end
     end
     local id = owner(path)
     if not id then
@@ -172,24 +127,16 @@ local function protected(path, maintenance)
         or relative == "config/settings.lua"
 end
 
-local function change(request, paths, maintenance)
+local function change(request, paths)
     local path = request.path
     local file = paths[path]
     if not file then
         return nil, 404, "资源不存在"
     end
-    if not editable(path) or protected(path, maintenance) then
+    if not editable(path) or protected(path) then
         return nil, 403, "不能修改根目录或入口"
     end
     local folder = path:sub(-1) == "/"
-    if
-        within(path, "/workbench/")
-        and folder
-        and request.op == "delete_source"
-        and #assert(fio.listdir(file)) > 0
-    then
-        return nil, 409, "只能删除空目录"
-    end
     local destination, next_path
     if request.op == "move_source" then
         local parent, name = request.parent, request.name
@@ -199,9 +146,6 @@ local function change(request, paths, maintenance)
         if not editable(parent) or owner(parent) ~= owner(path) then
             return nil, 403, "不能跨软件移动资源"
         end
-        if maintenance and editable(parent) ~= editable(path) then
-            return nil, 403, "不能在前端与业务模板之间移动资源"
-        end
         if not valid_name(name) then
             return nil, 400, "名称无效"
         end
@@ -209,7 +153,7 @@ local function change(request, paths, maintenance)
             return nil, 400, "不能移入自身或子目录"
         end
         next_path = parent .. name .. (folder and "/" or "")
-        if protected(next_path, maintenance) or owner(next_path) ~= owner(path) then
+        if protected(next_path) or owner(next_path) ~= owner(path) then
             return nil, 403, "不能替换软件入口或根目录"
         end
         destination = paths[parent] .. "/" .. name
@@ -217,16 +161,12 @@ local function change(request, paths, maintenance)
             return nil, 409, "名称已存在"
         end
     end
-    local valid_ui, ui_issue = workbench.validate(read_ui_file, path, nil)
-    if not valid_ui then
-        return nil, 422, ui_issue
-    end
-    local templates, changes = {}, {}
+    local changes = {}
     local id = owner(path)
     local root = id and app_root(id)
     local function inspect(key)
         local entry = paths[key]
-        if not entry or protected(key, maintenance) then
+        if not entry or protected(key) then
             return nil, "目录包含受保护的资源"
         end
         if key:sub(-1) == "/" then
@@ -241,17 +181,12 @@ local function change(request, paths, maintenance)
                 end
             end
         else
-            if script(key) then
-                templates[key] = false
-            end
             if root and key:match("%.lua$") then
                 changes[key:sub(#root + 1)] = false
             end
             if next_path then
                 local target = next_path .. key:sub(#path + 1)
-                if script(target) then
-                    templates[target] = read(entry)
-                elseif root and target:match("%.lua$") then
+                if root and target:match("%.lua$") then
                     changes[target:sub(#root + 1)] = read(entry)
                 end
             end
@@ -262,13 +197,7 @@ local function change(request, paths, maintenance)
     if not ok then
         return nil, 422, issue
     end
-    local install
-    if next(templates) then
-        install, issue = runtime.prepare(templates)
-        if not install then
-            return nil, 422, issue
-        end
-    elseif next(changes) then
+    if next(changes) then
         local valid, reason = index.check(id, changes)
         if not valid then
             return nil, 422, reason
@@ -285,14 +214,11 @@ local function change(request, paths, maintenance)
     elseif not os.remove(file) then
         return nil, 422, "无法删除文件"
     end
-    if install then
-        install()
-    end
     return { path = next_path or path }
 end
 
 local function replace(file, path, source)
-    local valid, reason, install = validate_change(path, source)
+    local valid, reason = validate_change(path, source)
     if not valid then
         return nil, 422, reason
     end
@@ -308,19 +234,16 @@ local function replace(file, path, source)
         os.remove(temp)
         return nil, 422, "保存失败，原文件未替换"
     end
-    if install then
-        install()
-    end
     return { path = path }
 end
 
-local function save(request, paths, core)
+local function save(request, paths)
     local path, source = request.path, request.source
     local file = paths[path]
     if not file or path:sub(-1) == "/" then
         return nil, 404, "找不到文件"
     end
-    if not core and not editable(path) then
+    if not editable(path) then
         return nil, 403, "此文件只读"
     end
     if type(source) ~= "string" or not utf8.len(source) or source:find("\0", 1, true) then
@@ -331,12 +254,6 @@ local function save(request, paths, core)
     end
     if source == request.expected then
         return { path = path, unchanged = true }
-    end
-    if core == true then
-        local chunk, reason = load(source, "@" .. path, "t", {})
-        if not chunk then
-            return nil, 422, reason
-        end
     end
     return replace(file, path, source)
 end

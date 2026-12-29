@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
 import { join } from 'path'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import http from 'http'
@@ -8,17 +8,43 @@ import type {
   HttpRequestOptions,
   HttpResponsePayload,
   OpenedFileResult,
+  SavedCredentials,
   SaveFileResult
 } from '../shared/types'
 
 const DEFAULT_PREFERENCES: HostPreferences = {
   servers: [],
+  autoLogin: false,
   theme: 'system',
-  density: 'comfortable',
   sidebarCollapsed: false
 }
 
 let mainWindow: BrowserWindow | null = null
+let hasUnsavedDrafts = false
+let allowForceClose = false
+
+const LOGIN_WINDOW_SIZE = { width: 480, height: 560, minWidth: 420, minHeight: 500 }
+const WORKSPACE_WINDOW_SIZE = { width: 1240, height: 780, minWidth: 940, minHeight: 600 }
+
+function resizeWindowForMode(win: BrowserWindow, mode: 'login' | 'workspace'): void {
+  const target = mode === 'login' ? LOGIN_WINDOW_SIZE : WORKSPACE_WINDOW_SIZE
+  win.setMinimumSize(target.minWidth, target.minHeight)
+  if (win.isMaximized() || win.isFullScreen()) {
+    return
+  }
+  const { screen } = require('electron') as typeof import('electron')
+  const current = win.getBounds()
+  const display = screen.getDisplayMatching(current)
+  const workArea = display.workArea
+  const width = Math.min(target.width, workArea.width - 32)
+  const height = Math.min(target.height, workArea.height - 32)
+  if (Math.abs(current.width - width) <= 2 && Math.abs(current.height - height) <= 2) {
+    return
+  }
+  const x = Math.round(workArea.x + (workArea.width - width) / 2)
+  const y = Math.round(workArea.y + (workArea.height - height) / 2)
+  win.setBounds({ x, y, width, height }, true)
+}
 
 function parseStartupServerArg(): string | null {
   for (let i = 1; i < process.argv.length; i++) {
@@ -41,59 +67,182 @@ function preferencesPath(): string {
   return join(dir, 'preferences.json')
 }
 
+function credentialsPath(): string {
+  const dir = app.getPath('userData')
+  if (!existsSync(dir)) {
+    mkdirSync(dir, { recursive: true })
+  }
+  return join(dir, 'credentials.json')
+}
+
+function readCredentialMap(): Record<string, string> {
+  try {
+    const raw = readFileSync(credentialsPath(), 'utf8')
+    const parsed = JSON.parse(raw) as unknown
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      const out: Record<string, string> = {}
+      for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+        if (typeof v === 'string' && v.length > 0) out[k] = v
+      }
+      return out
+    }
+  } catch {
+    // 凭据文件尚未创建
+  }
+  return {}
+}
+
+function writeCredentialMap(map: Record<string, string>): void {
+  writeFileSync(credentialsPath(), JSON.stringify(map, null, 2), { encoding: 'utf8', mode: 0o600 })
+}
+
+function getSavedCredentials(url: string): SavedCredentials | null {
+  if (!url || !safeStorage.isEncryptionAvailable()) return null
+  const encoded = readCredentialMap()[url]
+  if (!encoded) return null
+  try {
+    const raw = safeStorage.decryptString(Buffer.from(encoded, 'base64'))
+    const parsed = JSON.parse(raw) as Partial<SavedCredentials>
+    if (typeof parsed?.username === 'string' && typeof parsed?.password === 'string') {
+      return { username: parsed.username, password: parsed.password }
+    }
+    return null
+  } catch {
+    return null
+  }
+}
+
+function saveEncryptedCredentials(url: string, cred: SavedCredentials): boolean {
+  if (!url || !cred?.username || !cred?.password || !safeStorage.isEncryptionAvailable()) {
+    return false
+  }
+  const encrypted = safeStorage
+    .encryptString(JSON.stringify({ username: cred.username, password: cred.password }))
+    .toString('base64')
+  const map = readCredentialMap()
+  map[url] = encrypted
+  writeCredentialMap(map)
+  return true
+}
+
+function deleteSavedCredentials(url: string): void {
+  if (!url) return
+  const map = readCredentialMap()
+  if (url in map) {
+    delete map[url]
+    writeCredentialMap(map)
+  }
+}
+
+function sanitizeStringRecordMap(input: unknown): Record<string, string[]> {
+  const out: Record<string, string[]> = {}
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return out
+  for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
+    if (Array.isArray(v)) {
+      out[k] = v.filter((x): x is string => typeof x === 'string' && x.length > 0).slice(0, 200)
+    }
+  }
+  return out
+}
+
+function sanitizeNumberRecordMap(input: unknown): Record<string, Record<string, number>> {
+  const out: Record<string, Record<string, number>> = {}
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return out
+  for (const [serverKey, inner] of Object.entries(input as Record<string, unknown>)) {
+    if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+      const m: Record<string, number> = {}
+      for (const [swId, ts] of Object.entries(inner as Record<string, unknown>)) {
+        if (typeof ts === 'number' && Number.isFinite(ts)) m[swId] = ts
+      }
+      out[serverKey] = m
+    }
+  }
+  return out
+}
+
+function sanitizeTheme(raw: unknown): HostPreferences['theme'] {
+  return raw === 'light' || raw === 'dark' ? raw : 'system'
+}
+
+function sanitizeServers(input: unknown): HostPreferences['servers'] {
+  if (!Array.isArray(input)) return []
+  const out: HostPreferences['servers'] = []
+  for (const item of input) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const s = item as Record<string, unknown>
+    if (typeof s.url !== 'string') continue
+    const url = s.url.trim()
+    if (!url) continue
+    out.push({
+      url,
+      name: typeof s.name === 'string' && s.name.trim() ? s.name.trim() : undefined,
+      brand: typeof s.brand === 'string' ? s.brand : undefined,
+      username: typeof s.username === 'string' && s.username.trim() ? s.username.trim() : undefined,
+      lastConnectedAt:
+        typeof s.lastConnectedAt === 'number' && Number.isFinite(s.lastConnectedAt)
+          ? s.lastConnectedAt
+          : undefined
+    })
+    if (out.length >= 30) break
+  }
+  return out
+}
+
 function readPreferences(): HostPreferences {
   try {
     const raw = readFileSync(preferencesPath(), 'utf8')
     const parsed = JSON.parse(raw) as Partial<HostPreferences>
     return {
-      servers: Array.isArray(parsed.servers) ? parsed.servers : [],
-      lastServerUrl: typeof parsed.lastServerUrl === 'string' ? parsed.lastServerUrl : undefined,
-      theme:
-        parsed.theme === 'light' || parsed.theme === 'dark' || parsed.theme === 'system'
-          ? parsed.theme
-          : 'system',
-      density: parsed.density === 'compact' ? 'compact' : 'comfortable',
-      sidebarCollapsed: Boolean(parsed.sidebarCollapsed)
+      servers: sanitizeServers(parsed.servers),
+      lastAccountKey: typeof parsed.lastAccountKey === 'string' ? parsed.lastAccountKey : undefined,
+      autoLogin: Boolean(parsed.autoLogin),
+      theme: sanitizeTheme(parsed.theme),
+      sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
+      pinnedSoftware: sanitizeStringRecordMap(parsed.pinnedSoftware),
+      softwareLastOpened: sanitizeNumberRecordMap(parsed.softwareLastOpened)
     }
   } catch {
-    return { ...DEFAULT_PREFERENCES }
+    return { ...DEFAULT_PREFERENCES, pinnedSoftware: {}, softwareLastOpened: {} }
   }
 }
 
 function writePreferences(next: HostPreferences): HostPreferences {
   const sanitized: HostPreferences = {
-    servers: (next.servers || [])
-      .filter((s) => typeof s?.url === 'string' && s.url.trim().length > 0)
-      .slice(0, 30)
-      .map((s) => ({
-        url: s.url.trim(),
-        brand: typeof s.brand === 'string' ? s.brand : undefined,
-        note: typeof s.note === 'string' ? s.note : undefined,
-        lastConnectedAt: typeof s.lastConnectedAt === 'number' ? s.lastConnectedAt : undefined
-      })),
-    lastServerUrl: typeof next.lastServerUrl === 'string' ? next.lastServerUrl : undefined,
-    theme:
-      next.theme === 'light' || next.theme === 'dark' || next.theme === 'system'
-        ? next.theme
-        : 'system',
-    density: next.density === 'compact' ? 'compact' : 'comfortable',
-    sidebarCollapsed: Boolean(next.sidebarCollapsed)
+    servers: sanitizeServers(next.servers),
+    lastAccountKey: typeof next.lastAccountKey === 'string' ? next.lastAccountKey : undefined,
+    autoLogin: Boolean(next.autoLogin),
+    theme: sanitizeTheme(next.theme),
+    sidebarCollapsed: Boolean(next.sidebarCollapsed),
+    pinnedSoftware: sanitizeStringRecordMap(next.pinnedSoftware),
+    softwareLastOpened: sanitizeNumberRecordMap(next.softwareLastOpened)
   }
   writeFileSync(preferencesPath(), JSON.stringify(sanitized, null, 2), 'utf8')
+  if (nativeTheme.themeSource !== sanitized.theme) {
+    nativeTheme.themeSource = sanitized.theme
+    if (mainWindow && !mainWindow.isDestroyed() && process.platform !== 'darwin') {
+      mainWindow.setTitleBarOverlay(titleBarOverlayConfig(nativeTheme.shouldUseDarkColors))
+    }
+  }
   return sanitized
 }
 
 function performHttpRequest(options: HttpRequestOptions): Promise<HttpResponsePayload> {
   return new Promise((resolve) => {
+    let settled = false
+    const finish = (payload: HttpResponsePayload): void => {
+      if (settled) return
+      settled = true
+      resolve(payload)
+    }
     let parsedUrl: URL
     try {
       parsedUrl = new URL(options.url)
     } catch {
-      resolve({ ok: false, status: 0, body: '', networkError: '管理地址格式无效' })
+      finish({ ok: false, status: 0, body: '', networkError: '管理地址格式无效' })
       return
     }
     if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-      resolve({ ok: false, status: 0, body: '', networkError: '仅支持 http:// 或 https:// 地址' })
+      finish({ ok: false, status: 0, body: '', networkError: '仅支持 http:// 或 https:// 地址' })
       return
     }
 
@@ -120,21 +269,24 @@ function performHttpRequest(options: HttpRequestOptions): Promise<HttpResponsePa
         const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
         res.on('data', (chunk: Buffer) => {
           totalBytes += chunk.length
-          if (totalBytes <= MAX_RESPONSE_BYTES) {
-            chunks.push(chunk)
+          if (totalBytes > MAX_RESPONSE_BYTES) {
+            res.destroy()
+            finish({ ok: false, status: 0, body: '', networkError: '响应超过 16 MiB 上限' })
+            return
           }
+          chunks.push(chunk)
         })
         res.on('end', () => {
           const status = res.statusCode ?? 0
           const body = Buffer.concat(chunks).toString('utf8')
-          resolve({
+          finish({
             ok: status >= 200 && status < 300,
             status,
             body
           })
         })
         res.on('error', (err) => {
-          resolve({
+          finish({
             ok: false,
             status: 0,
             body: '',
@@ -146,7 +298,7 @@ function performHttpRequest(options: HttpRequestOptions): Promise<HttpResponsePa
 
     req.on('timeout', () => {
       req.destroy()
-      resolve({ ok: false, status: 0, body: '', networkError: '请求超时，请检查服务器连接状态' })
+      finish({ ok: false, status: 0, body: '', networkError: '请求超时，请检查服务器连接状态' })
     })
 
     req.on('error', (err: NodeJS.ErrnoException) => {
@@ -164,7 +316,7 @@ function performHttpRequest(options: HttpRequestOptions): Promise<HttpResponsePa
       ) {
         message = `TLS 证书校验失败：${err.message}`
       }
-      resolve({ ok: false, status: 0, body: '', networkError: message })
+      finish({ ok: false, status: 0, body: '', networkError: message })
     })
 
     if (options.body !== undefined) {
@@ -187,16 +339,46 @@ function resolveAppIcon(): string | undefined {
   return undefined
 }
 
+function titleBarOverlayConfig(dark: boolean): Electron.TitleBarOverlay {
+  return {
+    color: '#00000000',
+    symbolColor: dark ? '#e5e5e5' : '#1c2024',
+    height: 44
+  }
+}
+
+function normalizeUrlKey(raw?: string | null): string {
+  const trimmed = (raw || '').trim().replace(/\/+$/, '')
+  if (!trimmed) return ''
+  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
+}
+
+function shouldStartInWorkspaceWindow(): boolean {
+  if (process.env.TRAAUTH_SMOKE_TEST === '1') return false
+  const prefs = readPreferences()
+  if (!prefs.autoLogin) return false
+  const argUrl = normalizeUrlKey(parseStartupServerArg())
+  if (argUrl) {
+    const matched = prefs.servers.find((s) => normalizeUrlKey(s.url) === argUrl)
+    const userKey = matched?.username ? `${argUrl}::${matched.username.trim().toLowerCase()}` : ''
+    return Boolean(userKey && getSavedCredentials(userKey))
+  }
+  return Boolean(prefs.lastAccountKey && getSavedCredentials(prefs.lastAccountKey))
+}
+
 function createWindow(): void {
+  const isMac = process.platform === 'darwin'
+  const initialSize = shouldStartInWorkspaceWindow() ? WORKSPACE_WINDOW_SIZE : LOGIN_WINDOW_SIZE
   const win = new BrowserWindow({
-    width: 1320,
-    height: 840,
-    minWidth: 960,
-    minHeight: 620,
+    width: initialSize.width,
+    height: initialSize.height,
+    minWidth: initialSize.minWidth,
+    minHeight: initialSize.minHeight,
+    center: true,
     show: false,
-    frame: process.platform === 'darwin',
-    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'hidden',
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b0d10' : '#f8f9fb',
+    titleBarStyle: isMac ? 'hiddenInset' : 'hidden',
+    ...(isMac ? {} : { titleBarOverlay: titleBarOverlayConfig(nativeTheme.shouldUseDarkColors) }),
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0a0a0a' : '#ffffff',
     icon: resolveAppIcon(),
     webPreferences: {
       preload: join(__dirname, '../preload/index.js'),
@@ -209,11 +391,34 @@ function createWindow(): void {
 
   mainWindow = win
 
-  win.once('ready-to-show', () => {
-    if (process.env.TRAAUTH_SMOKE_TEST !== '1') {
-      win.show()
+  win.on('close', (event) => {
+    if (hasUnsavedDrafts && !allowForceClose) {
+      event.preventDefault()
+      win.webContents.send('traa:confirm-close')
     }
   })
+
+  let shown = false
+  let readyToShowFired = false
+  const showWindowOnce = () => {
+    if (shown || win.isDestroyed() || process.env.TRAAUTH_SMOKE_TEST === '1') return
+    shown = true
+    win.show()
+    win.focus()
+  }
+
+  win.once('ready-to-show', () => {
+    readyToShowFired = true
+    showWindowOnce()
+  })
+
+  win.webContents.once('did-finish-load', () => {
+    showWindowOnce()
+  })
+
+  if (process.env.TRAAUTH_SMOKE_TEST !== '1') {
+    setTimeout(showWindowOnce, 1500)
+  }
 
   if (process.env.TRAAUTH_SMOKE_TEST === '1') {
     const errors: string[] = []
@@ -238,7 +443,17 @@ function createWindow(): void {
           app.exit(1)
           return
         }
-        console.log('SMOKE_OK', JSON.stringify({ rootLen, title }))
+        const bounds = win.getBounds()
+        console.log(
+          'SMOKE_OK',
+          JSON.stringify({
+            rootLen,
+            title,
+            readyToShowFired,
+            width: bounds.width,
+            height: bounds.height
+          })
+        )
         app.exit(0)
       } catch (err) {
         console.error('SMOKE_FAIL', err)
@@ -247,12 +462,6 @@ function createWindow(): void {
     })
   }
 
-  win.on('maximize', () => {
-    win.webContents.send('traa:window-state', { maximized: true })
-  })
-  win.on('unmaximize', () => {
-    win.webContents.send('traa:window-state', { maximized: false })
-  })
   win.on('closed', () => {
     if (mainWindow === win) {
       mainWindow = null
@@ -297,11 +506,19 @@ function registerIpc(): void {
   }))
 
   ipcMain.handle('traa:get-preferences', () => readPreferences())
-  ipcMain.handle('traa:save-preferences', (_event, next: HostPreferences) => {
-    const saved = writePreferences(next)
-    nativeTheme.themeSource = saved.theme
-    return saved
+  ipcMain.handle('traa:save-preferences', (_event, next: HostPreferences) =>
+    writePreferences(next)
+  )
+
+  ipcMain.handle('traa:can-store-cred', () => safeStorage.isEncryptionAvailable())
+  ipcMain.handle('traa:get-saved-cred', (_event, url: string) => getSavedCredentials(url))
+  ipcMain.handle('traa:save-cred', (_event, url: string, cred: SavedCredentials) =>
+    saveEncryptedCredentials(url, cred)
+  )
+  ipcMain.handle('traa:delete-cred', (_event, url: string) => {
+    deleteSavedCredentials(url)
   })
+  ipcMain.handle('traa:list-saved-cred-urls', () => Object.keys(readCredentialMap()))
 
   ipcMain.handle('traa:http-request', (_event, options: HttpRequestOptions) =>
     performHttpRequest(options)
@@ -319,8 +536,21 @@ function registerIpc(): void {
       }
     } else if (action === 'close') {
       mainWindow.close()
+    } else if (action === 'force-close') {
+      allowForceClose = true
+      mainWindow.close()
     }
     return { maximized: mainWindow?.isMaximized() ?? false }
+  })
+
+  ipcMain.handle('traa:set-window-mode', (_event, mode: 'login' | 'workspace') => {
+    if (mainWindow && (mode === 'login' || mode === 'workspace')) {
+      resizeWindowForMode(mainWindow, mode)
+    }
+  })
+
+  ipcMain.handle('traa:set-unsaved', (_event, dirty: boolean) => {
+    hasUnsavedDrafts = Boolean(dirty)
   })
 
   ipcMain.handle(
@@ -390,26 +620,21 @@ function registerIpc(): void {
     }
   )
 
-  ipcMain.handle('traa:open-external', async (_event, url: string) => {
-    if (typeof url === 'string' && (url.startsWith('https://') || url.startsWith('http://'))) {
-      await shell.openExternal(url)
-      return true
-    }
-    return false
-  })
-
   nativeTheme.on('updated', () => {
-    mainWindow?.webContents.send('traa:system-theme', {
-      dark: nativeTheme.shouldUseDarkColors
-    })
+    const dark = nativeTheme.shouldUseDarkColors
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (process.platform !== 'darwin') {
+        mainWindow.setTitleBarOverlay(titleBarOverlayConfig(dark))
+      }
+      mainWindow.webContents.send('traa:system-theme', { dark })
+    }
   })
 }
 
 app.commandLine.appendSwitch('proxy-bypass-list', '127.0.0.1;localhost;<local>')
 
 app.whenReady().then(() => {
-  const prefs = readPreferences()
-  nativeTheme.themeSource = prefs.theme
+  nativeTheme.themeSource = readPreferences().theme
   registerIpc()
   createWindow()
 

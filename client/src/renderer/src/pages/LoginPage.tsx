@@ -1,239 +1,570 @@
-import React, { useEffect, useState } from 'react'
-import { ArrowRight, CheckCircle2, Clock, ShieldCheck, Trash2 } from 'lucide-react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { AlertCircle, ArrowLeft, Pencil, Trash2, X } from 'lucide-react'
 import { toast } from 'sonner'
-import { BrandLogo, Button, Card, Field, Input, cn } from '@/components/ui/Primitives'
-import { ApiError, fetchLoginDescriptor, listSoftware, normalizeServerUrl } from '@/lib/api'
-import { formatUnixTime } from '@/lib/format'
+import logoUrl from '@assets/traaauth.svg'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Avatar, AvatarFallback } from '@/components/ui/avatar'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
+import { Field, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
+import { Input } from '@/components/ui/input'
+import {
+  Item,
+  ItemActions,
+  ItemContent,
+  ItemDescription,
+  ItemGroup,
+  ItemMedia,
+  ItemTitle
+} from '@/components/ui/item'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { Spinner } from '@/components/ui/spinner'
+import {
+  ApiError,
+  fetchLoginDescriptor,
+  hasSavedCredentialFor,
+  loadSavedCredentials,
+  normalizeServerUrl,
+  serverAccountKey
+} from '@/lib/api'
+import { authenticateAccount, authenticateAndListSoftware } from '@/lib/accountAuth'
+import { useLatestRequest } from '@/lib/useLatestRequest'
 import { useAppStore } from '@/store/useAppStore'
+import type { SavedServer } from '@shared/types'
+
+function accountAvatarChar(srv: SavedServer): string {
+  const source = (srv.username || srv.name || srv.brand || srv.url).trim()
+  return source.charAt(0).toUpperCase() || 'A'
+}
+
+type LoginView = 'picker' | 'login' | 'edit'
 
 export function LoginPage() {
   const {
+    isWebMode,
     startupServerUrl,
+    brand: initialBrand,
+    webNeedsSetup,
+    autoLoginError,
+    canRememberCreds,
+    savedCredUrls,
     preferences,
     completeLogin,
-    removeSavedServer
+    saveServerRecord,
+    removeSavedServer,
+    clearAutoLoginError
   } = useAppStore()
 
-  const initialUrl = startupServerUrl || preferences.lastServerUrl || preferences.servers[0]?.url || ''
-  const [url, setUrl] = useState(initialUrl)
-  const [token, setToken] = useState('')
-  const [probedBrand, setProbedBrand] = useState<string | null>(null)
-  const [probing, setProbing] = useState(false)
-  const [connecting, setConnecting] = useState(false)
-  const [error, setError] = useState<string | null>(null)
+  const sortedAccounts = useMemo(() => {
+    return [...preferences.servers].sort(
+      (a, b) => (b.lastConnectedAt || 0) - (a.lastConnectedAt || 0)
+    )
+  }, [preferences.servers])
+
+  const [view, setView] = useState<LoginView>(() => {
+    if (isWebMode || startupServerUrl) return 'login'
+    return sortedAccounts.length > 0 ? 'picker' : 'login'
+  })
+  const [editingTarget, setEditingTarget] = useState<SavedServer | null>(null)
+
+  const [name, setName] = useState('')
+  const [url, setUrl] = useState<string>(() =>
+    !isWebMode && startupServerUrl ? normalizeServerUrl(startupServerUrl) : ''
+  )
+  const [username, setUsername] = useState('')
+  const [password, setPassword] = useState('')
+  const [confirmPassword, setConfirmPassword] = useState('')
+  const [detectedBrand, setDetectedBrand] = useState(initialBrand || 'TraaAuth')
+  const [needsSetup, setNeedsSetup] = useState(webNeedsSetup)
+  const [error, setError] = useState<string | null>(autoLoginError)
+  const [submitting, setSubmitting] = useState(false)
+  const [quickEnteringKey, setQuickEnteringKey] = useState<string | null>(null)
+  const editSeqRef = useRef(0)
+
+  const probeGuard = useLatestRequest()
 
   useEffect(() => {
-    const normalized = normalizeServerUrl(initialUrl)
-    if (!normalized) return
-    let active = true
-    setProbing(true)
-    fetchLoginDescriptor(normalized)
-      .then((desc) => {
-        if (active) setProbedBrand(desc.brand)
-      })
-      .catch(() => {
-        if (active) setProbedBrand(null)
-      })
-      .finally(() => {
-        if (active) setProbing(false)
-      })
-    return () => {
-      active = false
+    if (autoLoginError) setError(autoLoginError)
+  }, [autoLoginError])
+
+  useEffect(() => {
+    if (isWebMode) {
+      setView('login')
+      setNeedsSetup(webNeedsSetup)
+      setDetectedBrand(initialBrand || 'TraaAuth')
     }
-  }, [initialUrl])
+  }, [isWebMode, webNeedsSetup, initialBrand])
 
-  const handleUrlChange = (nextUrl: string) => {
-    setUrl(nextUrl)
-    // 地址变化时清空已输入令牌（契约安全要求）
-    if (token) setToken('')
-    setProbedBrand(null)
-    setError(null)
-  }
-
-  const selectSavedServer = async (savedUrl: string) => {
-    setUrl(savedUrl)
-    setToken('')
-    setError(null)
-    setProbing(true)
-    try {
-      const desc = await fetchLoginDescriptor(savedUrl)
-      setProbedBrand(desc.brand)
-    } catch {
-      setProbedBrand(null)
-    } finally {
-      setProbing(false)
+  useEffect(() => {
+    if (!isWebMode && sortedAccounts.length === 0 && view === 'picker') {
+      setView('login')
     }
-  }
+  }, [isWebMode, sortedAccounts.length, view])
 
-  const handleConnect = async (e: React.FormEvent) => {
-    e.preventDefault()
-    const normalized = normalizeServerUrl(url)
-    if (!normalized) {
-      setError('请填写服务器管理地址')
+  const probeServer = useCallback(
+    async (rawUrl: string) => {
+      const normalized = normalizeServerUrl(rawUrl)
+      if (!normalized) {
+        setNeedsSetup(false)
+        return
+      }
+      const seq = probeGuard.nextToken()
+      try {
+        const desc = await fetchLoginDescriptor(normalized)
+        if (!probeGuard.isLatest(seq)) return
+        setDetectedBrand(desc.brand || 'TraaAuth')
+        setNeedsSetup(Boolean(desc.needs_setup))
+      } catch {
+        if (!probeGuard.isLatest(seq)) return
+        setNeedsSetup(false)
+      }
+    },
+    [probeGuard]
+  )
+
+  useEffect(() => {
+    if (isWebMode || view === 'picker') return
+    const trimmed = url.trim()
+    if (!trimmed) {
+      setNeedsSetup(false)
       return
     }
-    if (!token.trim()) {
-      setError('请填写管理令牌')
+    const timer = window.setTimeout(() => void probeServer(trimmed), 320)
+    return () => window.clearTimeout(timer)
+  }, [isWebMode, view, url, probeServer])
+
+  const openNewLoginView = (prefill?: SavedServer) => {
+    editSeqRef.current += 1
+    setError(null)
+    clearAutoLoginError()
+    setEditingTarget(null)
+    setName(prefill?.name || '')
+    setUrl(prefill ? normalizeServerUrl(prefill.url) : '')
+    setUsername(prefill?.username || '')
+    setPassword('')
+    setConfirmPassword('')
+    setNeedsSetup(false)
+    setView('login')
+  }
+
+  const openEditView = (srv: SavedServer) => {
+    const seq = ++editSeqRef.current
+    setError(null)
+    clearAutoLoginError()
+    setEditingTarget(srv)
+    setName(srv.name || srv.brand || '')
+    setUrl(normalizeServerUrl(srv.url))
+    setUsername(srv.username || '')
+    setPassword('')
+    setConfirmPassword('')
+    setView('edit')
+    void loadSavedCredentials(srv.url, srv.username).then((cred) => {
+      if (editSeqRef.current !== seq) return
+      if (cred) {
+        setUsername((curr) => curr || cred.username)
+        setPassword(cred.password)
+      }
+    })
+  }
+
+  const backToPicker = () => {
+    editSeqRef.current += 1
+    setError(null)
+    clearAutoLoginError()
+    setEditingTarget(null)
+    setView('picker')
+  }
+
+  const handleQuickLogin = async (srv: SavedServer) => {
+    if (quickEnteringKey) return
+    const normalized = normalizeServerUrl(srv.url)
+    const acctKey = serverAccountKey(normalized, srv.username)
+    setError(null)
+    clearAutoLoginError()
+
+    const cred = await loadSavedCredentials(normalized, srv.username)
+    if (!cred) {
+      openNewLoginView(srv)
       return
     }
-    setConnecting(true)
-    setError(null)
+
+    setQuickEnteringKey(acctKey)
     try {
-      // 必须先取得有效登录描述，再向同一地址提交凭据
-      const desc = await fetchLoginDescriptor(normalized)
-      const apps = await listSoftware({ serverUrl: normalized, token: token.trim() })
+      const { desc, session, apps } = await authenticateAndListSoftware(
+        normalized,
+        cred.username,
+        cred.password
+      )
       await completeLogin({
         serverUrl: normalized,
-        token: token.trim(),
+        serverName: srv.name || desc.brand,
+        token: session.token,
+        user: session.user,
         brand: desc.brand,
-        apps
+        apps,
+        saveCreds: cred
       })
-      toast.success(`已连接到 ${desc.brand || normalized}`)
+      toast.success(`欢迎回来，${session.user.username}`)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '连接服务器失败')
+      const msg = err instanceof ApiError ? err.message : '登录失败，请检查账号或密码'
+      setError(msg)
+      openNewLoginView(srv)
+      setError(msg)
     } finally {
-      setConnecting(false)
+      setQuickEnteringKey(null)
     }
   }
 
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault()
+    const normalized = isWebMode ? '' : normalizeServerUrl(url)
+    if (!isWebMode && !normalized) {
+      setError('请填写地址')
+      return
+    }
+    if (!username.trim()) {
+      setError('请填写账号')
+      return
+    }
+    if (!password) {
+      setError('请填写密码')
+      return
+    }
+    if (view === 'login' && needsSetup && password !== confirmPassword) {
+      setError('两次输入的密码不一致')
+      return
+    }
+
+    setSubmitting(true)
+    setError(null)
+    clearAutoLoginError()
+    try {
+      const brand = detectedBrand || 'TraaAuth'
+
+      if (view === 'edit' && editingTarget) {
+        const { desc, session } = await authenticateAccount(
+          normalized,
+          username.trim(),
+          password
+        )
+        setDetectedBrand(desc.brand || brand)
+        setNeedsSetup(Boolean(desc.needs_setup))
+        const prevKey = serverAccountKey(editingTarget.url, editingTarget.username)
+        await saveServerRecord(
+          {
+            url: normalized,
+            name: name.trim() || desc.brand || brand,
+            brand: desc.brand || brand,
+            username: session.user.username,
+            lastConnectedAt: editingTarget.lastConnectedAt ?? Date.now()
+          },
+          canRememberCreds ? { username: session.user.username, password } : undefined,
+          prevKey
+        )
+        toast.success('已保存')
+        backToPicker()
+        return
+      }
+
+      const { desc, session, apps } = await authenticateAndListSoftware(
+        normalized,
+        username.trim(),
+        password
+      )
+      const nextBrand = desc.brand || brand
+      const isSetup = Boolean(desc.needs_setup)
+      setDetectedBrand(nextBrand)
+      setNeedsSetup(isSetup)
+
+      const acctKey = !isWebMode ? serverAccountKey(normalized, session.user.username) : ''
+      const matched = !isWebMode
+        ? sortedAccounts.find((s) => serverAccountKey(s.url, s.username) === acctKey)
+        : undefined
+
+      await completeLogin({
+        serverUrl: normalized,
+        serverName: name.trim() || matched?.name || nextBrand,
+        token: isWebMode ? '' : session.token,
+        user: session.user,
+        brand: nextBrand,
+        apps,
+        saveCreds:
+          !isWebMode && canRememberCreds
+            ? { username: session.user.username, password }
+            : null
+      })
+      toast.success(isSetup ? '管理员已初始化' : `欢迎回来，${session.user.username}`)
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : '操作失败')
+    } finally {
+      setSubmitting(false)
+    }
+  }
+
+  const heading =
+    view === 'picker'
+      ? '登录 TraaAuth'
+      : view === 'edit'
+        ? '编辑账户'
+        : needsSetup
+          ? '初始化管理员'
+          : `登录 ${detectedBrand || 'TraaAuth'}`
+
   return (
-    <div className="flex flex-1 overflow-y-auto bg-bg">
-      <div className="mx-auto flex w-full max-w-4xl flex-col justify-center px-6 py-12">
-        <div className="mb-8 flex items-center gap-3">
-          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-brand-soft text-brand">
-            <BrandLogo className="h-6 w-6" />
-          </div>
-          <div>
-            <h1 className="text-2xl font-semibold tracking-tight text-fg">
-              {probedBrand || 'TraaAuth'}
-            </h1>
-            <p className="text-[13px] text-muted">
-              连接到自托管授权服务端，在一个工作台中管理软件、卡密与 Lua 业务
-            </p>
-          </div>
+    <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 pb-8 pt-2">
+      <div className="flex w-full max-w-sm flex-col gap-6">
+        <div className="flex flex-col items-center gap-1.5 text-center">
+          <img src={logoUrl} alt="" className="mb-3 size-14 select-none" />
+          <h1 className="text-2xl font-semibold tracking-tight">{heading}</h1>
+          {view === 'picker' && <p className="text-sm text-muted-foreground">选择账户</p>}
         </div>
 
-        <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-          {/* 左侧登录表单 */}
-          <Card className="p-6 lg:col-span-7 shadow-xs">
-            <div className="mb-5 flex items-center justify-between">
-              <div>
-                <h2 className="text-[15px] font-semibold text-fg">连接服务器</h2>
-                <p className="mt-0.5 text-xs text-muted">
-                  管理令牌仅保存在本次运行内存中，不会写入磁盘
-                </p>
-              </div>
-              {probedBrand && !probing && (
-                <span className="inline-flex items-center gap-1 rounded-full bg-success/12 px-2.5 py-1 text-[11px] font-medium text-success">
-                  <CheckCircle2 className="h-3 w-3" />
-                  已识别 {probedBrand}
-                </span>
-              )}
-            </div>
+        {error && (
+          <Alert variant="destructive" role="alert">
+            <AlertCircle />
+            <AlertDescription>{error}</AlertDescription>
+          </Alert>
+        )}
 
-            <form onSubmit={handleConnect} className="space-y-4">
-              <Field
-                label="管理地址"
-                htmlFor="login-url"
-                required
-                help="支持公网 HTTPS 管理地址或本机 http://127.0.0.1:端口"
-              >
-                <Input
-                  id="login-url"
-                  value={url}
-                  onChange={(e) => handleUrlChange(e.target.value)}
-                  placeholder="https://admin.example.com 或 http://127.0.0.1:8080"
-                  autoComplete="url"
-                />
-              </Field>
+        {view === 'picker' && !isWebMode ? (
+          <div className="flex flex-col gap-4">
+            <ScrollArea className={sortedAccounts.length > 4 ? 'max-h-[260px] pr-1' : undefined}>
+              <ItemGroup className="gap-2">
+                {sortedAccounts.map((srv) => {
+                  const norm = normalizeServerUrl(srv.url)
+                  const acctKey = serverAccountKey(norm, srv.username)
+                  const displayUser = srv.username || srv.name || '管理员'
+                  const serverLabel = srv.name || srv.brand
+                  const isBusy = quickEnteringKey === acctKey
+                  const hasCred = hasSavedCredentialFor(savedCredUrls, norm, srv.username)
 
-              <Field label="管理令牌" htmlFor="login-token" required>
-                <Input
-                  id="login-token"
-                  type="password"
-                  value={token}
-                  onChange={(e) => setToken(e.target.value)}
-                  placeholder="输入安装时生成的管理令牌"
-                  autoComplete="off"
-                />
-              </Field>
-
-              {error && (
-                <div className="rounded-lg border border-danger/30 bg-danger/10 px-3.5 py-2.5 text-xs text-danger">
-                  {error}
-                </div>
-              )}
-
-              <div className="flex items-center justify-between pt-2">
-                <div className="flex items-center gap-1.5 text-[11px] text-muted">
-                  <ShieldCheck className="h-3.5 w-3.5 text-brand" />
-                  <span>先核验 /api/login 再提交凭据</span>
-                </div>
-                <Button type="submit" variant="primary" loading={connecting} className="px-5">
-                  <span>连接</span>
-                  <ArrowRight className="h-3.5 w-3.5" />
-                </Button>
-              </div>
-            </form>
-          </Card>
-
-          {/* 右侧已保存服务器 */}
-          <Card className="flex flex-col p-6 lg:col-span-5 bg-sidebar/40">
-            <div className="mb-4">
-              <h2 className="text-[15px] font-semibold text-fg">已保存服务器</h2>
-              <p className="mt-0.5 text-xs text-muted">快速回填之前连接过的管理地址</p>
-            </div>
-
-            {preferences.servers.length === 0 ? (
-              <div className="flex flex-1 flex-col items-center justify-center rounded-xl border border-dashed border-border py-10 text-center">
-                <p className="text-xs font-medium text-fg-secondary">暂无历史记录</p>
-                <p className="mt-1 text-[11px] text-muted">成功连接后会自动保存在这里</p>
-              </div>
-            ) : (
-              <div className="space-y-2 overflow-y-auto max-h-72 pr-0.5">
-                {preferences.servers.map((srv) => {
-                  const selected = normalizeServerUrl(url) === normalizeServerUrl(srv.url)
                   return (
-                    <div
-                      key={srv.url}
-                      className={cn(
-                        'group flex items-center justify-between gap-2 rounded-xl border p-3 transition-all',
-                        selected
-                          ? 'border-brand/50 bg-brand-soft/60'
-                          : 'border-border bg-surface hover:border-border-strong'
-                      )}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void selectSavedServer(srv.url)}
-                        className="min-w-0 flex-1 text-left cursor-pointer"
-                      >
-                        <div className="truncate text-[13px] font-medium text-fg">
-                          {srv.brand || 'TraaAuth 服务器'}
-                        </div>
-                        <div className="truncate font-mono text-[11px] text-muted">{srv.url}</div>
-                        {srv.lastConnectedAt && (
-                          <div className="mt-1 inline-flex items-center gap-1 text-[10px] text-muted">
-                            <Clock className="h-2.5 w-2.5" />
-                            <span>{formatUnixTime(Math.floor(srv.lastConnectedAt / 1000))}</span>
-                          </div>
-                        )}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`删除服务器 ${srv.url}`}
-                        onClick={() => void removeSavedServer(srv.url)}
-                        className="rounded-md p-1.5 text-muted opacity-0 group-hover:opacity-100 hover:bg-danger/10 hover:text-danger transition-all cursor-pointer"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
-                    </div>
+                    <ContextMenu key={acctKey}>
+                      <ContextMenuTrigger asChild>
+                        <Item
+                          variant="outline"
+                          size="sm"
+                          className="group flex-nowrap bg-card hover:bg-accent/50"
+                        >
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            disabled={Boolean(quickEnteringKey)}
+                            onClick={() => void handleQuickLogin(srv)}
+                            className="h-auto min-w-0 flex-1 justify-start gap-3 p-0 text-left font-normal hover:bg-transparent"
+                          >
+                            <ItemMedia>
+                              <Avatar>
+                                <AvatarFallback>
+                                  {isBusy ? <Spinner /> : accountAvatarChar(srv)}
+                                </AvatarFallback>
+                              </Avatar>
+                            </ItemMedia>
+                            <ItemContent className="min-w-0">
+                              <ItemTitle className="w-full">
+                                <span className="truncate">{displayUser}</span>
+                                {serverLabel && (
+                                  <span className="truncate text-xs font-normal text-muted-foreground">
+                                    · {serverLabel}
+                                  </span>
+                                )}
+                                {!hasCred && <Badge variant="secondary">需密码</Badge>}
+                              </ItemTitle>
+                              <ItemDescription className="truncate font-mono text-xs">
+                                {norm}
+                              </ItemDescription>
+                            </ItemContent>
+                          </Button>
+
+                          <ItemActions className="shrink-0 gap-0.5">
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={`编辑 ${displayUser}`}
+                              title="编辑"
+                              disabled={Boolean(quickEnteringKey)}
+                              className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                openEditView(srv)
+                              }}
+                            >
+                              <Pencil />
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={`移除 ${displayUser}`}
+                              title="移除"
+                              disabled={Boolean(quickEnteringKey)}
+                              className="text-muted-foreground opacity-60 transition-opacity hover:text-foreground group-hover:opacity-100"
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                void removeSavedServer(srv.url, srv.username).then(() =>
+                                  toast.success('已移除')
+                                )
+                              }}
+                            >
+                              <X />
+                            </Button>
+                          </ItemActions>
+                        </Item>
+                      </ContextMenuTrigger>
+
+                      <ContextMenuContent className="w-36">
+                        <ContextMenuGroup>
+                          <ContextMenuItem onSelect={() => void handleQuickLogin(srv)}>
+                            登录
+                          </ContextMenuItem>
+                          <ContextMenuItem onSelect={() => openEditView(srv)}>
+                            <Pencil />
+                            编辑
+                          </ContextMenuItem>
+                        </ContextMenuGroup>
+                        <ContextMenuSeparator />
+                        <ContextMenuGroup>
+                          <ContextMenuItem
+                            variant="destructive"
+                            onSelect={() =>
+                              void removeSavedServer(srv.url, srv.username).then(() =>
+                                toast.success('已移除')
+                              )
+                            }
+                          >
+                            <Trash2 />
+                            移除
+                          </ContextMenuItem>
+                        </ContextMenuGroup>
+                      </ContextMenuContent>
+                    </ContextMenu>
                   )
                 })}
-              </div>
-            )}
-          </Card>
-        </div>
+              </ItemGroup>
+            </ScrollArea>
+
+            <FieldSeparator>或</FieldSeparator>
+
+            <Button
+              type="button"
+              variant="outline"
+              size="lg"
+              disabled={Boolean(quickEnteringKey)}
+              onClick={() => openNewLoginView()}
+              className="w-full"
+            >
+              使用其他账户
+            </Button>
+          </div>
+        ) : (
+          <form onSubmit={handleSubmit}>
+            <FieldGroup className="gap-4">
+              {!isWebMode && (
+                <>
+                  <Field className="gap-1.5">
+                    <FieldLabel htmlFor="login-name">名称</FieldLabel>
+                    <Input
+                      id="login-name"
+                      autoFocus={view === 'edit'}
+                      value={name}
+                      onChange={(e) => setName(e.target.value)}
+                    />
+                  </Field>
+
+                  <Field className="gap-1.5">
+                    <FieldLabel htmlFor="login-url">地址</FieldLabel>
+                    <Input
+                      id="login-url"
+                      autoFocus={view === 'login' && !url}
+                      value={url}
+                      onChange={(e) => {
+                        setUrl(e.target.value)
+                        setError(null)
+                        clearAutoLoginError()
+                      }}
+                      autoComplete="url"
+                      className="font-mono"
+                    />
+                  </Field>
+                </>
+              )}
+
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="login-user">账号</FieldLabel>
+                <Input
+                  id="login-user"
+                  autoFocus={isWebMode || (view === 'login' && Boolean(url))}
+                  value={username}
+                  onChange={(e) => {
+                    setUsername(e.target.value)
+                    setError(null)
+                    clearAutoLoginError()
+                  }}
+                  autoComplete="username"
+                />
+              </Field>
+
+              <Field className="gap-1.5">
+                <FieldLabel htmlFor="login-pass">密码</FieldLabel>
+                <Input
+                  id="login-pass"
+                  type="password"
+                  value={password}
+                  onChange={(e) => {
+                    setPassword(e.target.value)
+                    setError(null)
+                    clearAutoLoginError()
+                  }}
+                  autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                />
+              </Field>
+
+              {view === 'login' && needsSetup && (
+                <Field className="gap-1.5">
+                  <FieldLabel htmlFor="login-confirm">确认密码</FieldLabel>
+                  <Input
+                    id="login-confirm"
+                    type="password"
+                    value={confirmPassword}
+                    onChange={(e) => {
+                      setConfirmPassword(e.target.value)
+                      setError(null)
+                    }}
+                    autoComplete="new-password"
+                  />
+                </Field>
+              )}
+
+              <Button type="submit" size="lg" className="mt-1 w-full" disabled={submitting}>
+                {submitting && <Spinner data-icon="inline-start" />}
+                {view === 'edit' ? '保存' : needsSetup ? '初始化并登录' : '继续'}
+              </Button>
+
+              {!isWebMode && sortedAccounts.length > 0 && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  disabled={submitting}
+                  onClick={backToPicker}
+                  className="w-full text-muted-foreground"
+                >
+                  <ArrowLeft data-icon="inline-start" />
+                  返回账户列表
+                </Button>
+              )}
+            </FieldGroup>
+          </form>
+        )}
       </div>
     </div>
   )

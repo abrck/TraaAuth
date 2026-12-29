@@ -66,28 +66,50 @@ local function licenses(ctx)
         ctx.reject(400, "筛选条件无效")
     end
     search = search:lower()
-    local cards, after = license_page(ctx, input.after)
-    -- 只在遇到下一条符合筛选的记录时截断，避免末尾全被过滤时多返回一页。
+    -- 服务端按页向后扫描筛选，避免首页 20 条未命中时误报无匹配。
     local items, remaining = {}, 65536 - 128
-    for _, card in ipairs(cards) do
-        local hours = card.hours or (card.days or 0) * 24
-        if
-            (not status or card.status == status)
-            and (not duration or hours == duration)
-            and (not input.since or card.created >= input.since)
-            and (
-                search == ""
-                or card.id:find(search, 1, true)
-                or (card.key and card.key:lower():find(search, 1, true))
-                or (card.note and card.note:lower():find(search, 1, true))
-            )
-        then
-            remaining = remaining - ctx.json_size(card) - 1
-            if #items >= limit or (remaining < 0 and #items > 0) then
-                after = items[#items].id
-                break
+    local after = input.after
+    for _ = 1, 25 do
+        local cards, next_after = license_page(ctx, after)
+        local stopped = false
+        for _, card in ipairs(cards) do
+            local hours = card.hours or (card.days or 0) * 24
+            if
+                (not status or card.status == status)
+                and (not duration or hours == duration)
+                and (not input.since or card.created >= input.since)
+                and (
+                    search == ""
+                    or card.id:find(search, 1, true)
+                    or (card.key and card.key:lower():find(search, 1, true))
+                    or (card.note and card.note:lower():find(search, 1, true))
+                )
+            then
+                if #items >= limit then
+                    after = items[#items].id
+                    stopped = true
+                    break
+                end
+                local size = ctx.json_size(card) + 1
+                if remaining - size < 0 and #items > 0 then
+                    after = items[#items].id
+                    stopped = true
+                    break
+                end
+                remaining = remaining - size
+                items[#items + 1] = card
             end
-            items[#items + 1] = card
+        end
+        if stopped then
+            break
+        end
+        after = next_after
+        if not after then
+            break
+        end
+        if #items >= limit then
+            after = items[#items].id
+            break
         end
     end
     return { items = items, after = after }

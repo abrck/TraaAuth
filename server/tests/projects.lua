@@ -21,6 +21,14 @@ local function inspect(app)
     local snap = execute(app.id, "runtime_config", { index_only = true })
     for _, file in ipairs({
         "ui/pages/README.md",
+        "ui/pages/overview.tsx",
+        "ui/pages/licenses.tsx",
+        "ui/pages/sessions.tsx",
+        "ui/pages/devices.tsx",
+        "ui/pages/audit.tsx",
+        "ui/pages/settings.tsx",
+        "ui/lib/format.ts",
+        "ui/components/LicenseDialogs.tsx",
         "backend/main.lua",
         "backend/auth.lua",
         "backend/calls.lua",
@@ -267,19 +275,21 @@ refused("delete_source", { path = entry })
 refused("delete_source", { path = root(alpha) .. "ui/" })
 refused("save_source", { path = "/templates/backend/main.lua", source = "return {}" })
 do
-    local template = "/templates/ui/pages/README.md"
-    local module = "ui/pages/README.md"
+    local template = "templates/ui/pages/overview.tsx"
+    local module = "ui/pages/overview.tsx"
     local path = root(alpha) .. module
     local source = read(alpha, path)
     assert(read(beta, root(beta) .. module) == source)
     local edited, updated = source .. "\n", source .. "\n\n"
     execute(alpha.id, "save_source", { path = path, expected = source, source = edited })
-    execute("maintenance", "save_source", { path = template, expected = source, source = updated })
+    local template_file = assert(io.open(template, "wb"))
+    assert(template_file:write(updated) and template_file:close())
     local fresh = execute(nil, "create", { name = "New template" })
     assert(read(fresh, root(fresh) .. module) == updated)
     assert(read(alpha, path) == edited)
     assert(execute(beta.id, "runtime_config").version == b.version)
-    execute("maintenance", "save_source", { path = template, expected = updated, source = source })
+    template_file = assert(io.open(template, "wb"))
+    assert(template_file:write(source) and template_file:close())
     execute(fresh.id, "delete", { id = fresh.id, revision = fresh.revision })
     print("Custom page template copied per software, template changes apply only to new software")
 end

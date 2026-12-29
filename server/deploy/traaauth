@@ -1,5 +1,5 @@
 #!/bin/sh
-# 自动安装实例的本机入口。管理令牌只能在交互终端单独查看。
+# 自动安装实例的本机入口。
 set -eu
 home=/opt/traaauth
 deploy=$home/server/deploy
@@ -11,7 +11,6 @@ export TRAAUTH_CONTAINER TRAAUTH_DATA
 usage() {
     cat <<'HELP'
 sudo traaauth status                 查看服务状态和连接方式
-sudo traaauth token                  在当前终端查看管理令牌
 sudo traaauth logs                   查看最近 30 条日志
 sudo traaauth start|stop|restart     启动、停止或重启
 sudo traaauth backup [新文件]        停服备份，原来在运行时重新启动并检查健康
@@ -62,17 +61,7 @@ case ${1:-status} in
             echo "本机管理地址 http://$(docker port "$container" 8080/tcp)"
             echo '需要公网管理时运行 sudo traaauth https --manage-ip 公网IPv4。'
         fi
-        echo '查看令牌请运行 sudo traaauth token。'
         if [ "$#" -eq 0 ]; then usage; fi
-        ;;
-    token)
-        if [ ! -t 1 ] || [ ! -t 0 ]; then
-            echo '请在私密交互终端查看令牌，不能通过管道或重定向读取。' >&2
-            exit 1
-        fi
-        token=$(sed -n 's/^TRAAUTH_TOKEN=//p' "$home/service.env")
-        [ -n "$token" ] || { echo '配置中没有管理令牌。' >&2; exit 1; }
-        printf '%s\n' "$token" > /dev/tty
         ;;
     logs) exec journalctl -u traaauth.service -n 30 --no-pager ;;
     start|stop|restart) exec systemctl "$1" traaauth.service ;;

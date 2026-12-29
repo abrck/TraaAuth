@@ -1,18 +1,16 @@
 /.changes/
 /build/
-/target/
 /dist/
-/client/target/
 /client/node_modules/
 /client/out/
-/client/dist/
 /client/release/
+/client/src/renderer/src/generated/
 *.tsbuildinfo
 /.vscode/settings.json
 /server/.rocks/
 /server/data/
-/server/overrides/
 /server/resources/
+/server/web/
 
 # 本地环境与可公开的配置示例
 .env

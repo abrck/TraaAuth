@@ -1,53 +1,103 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
+  AlertCircle,
   ChevronDown,
   ChevronRight,
-  Code2,
-  Eye,
+  ChevronsDownUp,
+  Columns2,
+  Copy,
+  Download,
   File,
+  FileCode2,
+  FileImage,
+  FileJson,
   FilePlus2,
+  FileText,
   Folder,
+  FolderOpen,
   FolderPlus,
+  Pencil,
+  Plus,
   RefreshCw,
   Save,
   Search,
-  Sparkles,
   Trash2,
   Upload,
   X
 } from 'lucide-react'
 import { toast } from 'sonner'
-import {
-  Badge,
-  Button,
-  EmptyState,
-  Field,
-  Input,
-  Select,
-  Spinner,
-  cn
-} from '@/components/ui/Primitives'
-import { ConfirmDialog, Modal } from '@/components/ui/Overlay'
 import { CodeEditor } from '@/components/editor/CodeEditor'
-import { CustomPageView } from '@/pages/software/CustomPageView'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import {
+  AlertDialog,
+  AlertDialogAction,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle
+} from '@/components/ui/alert-dialog'
+import { Button } from '@/components/ui/button'
+import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuShortcut,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
+import {
+  Empty,
+  EmptyContent,
+  EmptyDescription,
+  EmptyHeader,
+  EmptyMedia,
+  EmptyTitle
+} from '@/components/ui/empty'
+import { Input } from '@/components/ui/input'
+import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
+import {
+  ResizableHandle,
+  ResizablePanel,
+  ResizablePanelGroup
+} from '@/components/ui/resizable'
+import { ScrollArea } from '@/components/ui/scroll-area'
+import { Spinner } from '@/components/ui/spinner'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
+import { cn } from '@/lib/utils'
+import { SoftwarePageView } from '@/pages/software/SoftwarePageView'
 import {
   ApiError,
   createResourceEntry,
   deleteResourceEntry,
   fetchRuntimeConfig,
   hostOpenFile,
+  hostSaveFile,
+  moveResourceEntry,
   readResourceFile,
   saveResourceFile,
   uploadResourceChunked,
   type ManageScope
 } from '@/lib/api'
 import {
-  CUSTOM_PAGES_SUBDIR,
-  createCustomPageTemplate,
-  discoverCustomPagePaths,
-  parseCustomPageMeta
-} from '@/lib/customPages'
-import { formatBytes } from '@/lib/format'
+  discoverSoftwarePagePaths,
+  isSoftwarePageFile,
+  isUiSourceFile,
+  parseSoftwarePageMeta,
+  sortSoftwarePages,
+  toRelativeResourcePath
+} from '@/lib/softwarePages'
+import { copyText, formatBytes } from '@/lib/format'
 import { selectEffectiveDark, useAppStore } from '@/store/useAppStore'
 import type { SoftwareSummary } from '@shared/types'
 
@@ -56,6 +106,8 @@ interface OpenTab {
   original: string
   draft: string
   binary?: boolean
+  base64?: string
+  mime?: string
   size?: number
   large?: boolean
   loading?: boolean
@@ -67,6 +119,60 @@ interface TreeNode {
   path: string
   isDir: boolean
   children: TreeNode[]
+}
+
+const IMAGE_MIME: Record<string, string> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  ico: 'image/x-icon',
+  svg: 'image/svg+xml'
+}
+
+function getFileExt(path: string): string {
+  const name = path.split('/').pop() || ''
+  const idx = name.lastIndexOf('.')
+  return idx >= 0 ? name.slice(idx + 1).toLowerCase() : ''
+}
+
+function getImageMime(path: string): string | undefined {
+  return IMAGE_MIME[getFileExt(path)]
+}
+
+function parentDirOf(path: string): string {
+  const trimmed = path.endsWith('/') ? path.slice(0, -1) : path
+  const idx = trimmed.lastIndexOf('/')
+  return idx >= 0 ? trimmed.slice(0, idx + 1) : '/'
+}
+
+function entryBaseName(path: string): string {
+  const trimmed = path.endsWith('/') ? path.slice(0, -1) : path
+  const idx = trimmed.lastIndexOf('/')
+  return idx >= 0 ? trimmed.slice(idx + 1) : trimmed
+}
+
+function renderFileIcon(name: string) {
+  const ext = getFileExt(name)
+  if (IMAGE_MIME[ext]) return <FileImage className="size-3.5 shrink-0 text-muted-foreground" />
+  if (ext === 'json') return <FileJson className="size-3.5 shrink-0 text-muted-foreground" />
+  if (
+    ext === 'tsx' ||
+    ext === 'jsx' ||
+    ext === 'ts' ||
+    ext === 'js' ||
+    ext === 'lua' ||
+    ext === 'html' ||
+    ext === 'htm' ||
+    ext === 'css'
+  ) {
+    return <FileCode2 className="size-3.5 shrink-0 text-muted-foreground" />
+  }
+  if (ext === 'md' || ext === 'txt') {
+    return <FileText className="size-3.5 shrink-0 text-muted-foreground" />
+  }
+  return <File className="size-3.5 shrink-0 text-muted-foreground" />
 }
 
 function buildTree(entries: string[], rootPrefix: string): TreeNode[] {
@@ -112,14 +218,105 @@ function buildTree(entries: string[], rootPrefix: string): TreeNode[] {
   return roots
 }
 
+function flattenVisibleTree(
+  nodes: TreeNode[],
+  expanded: Set<string>,
+  filtering: boolean
+): TreeNode[] {
+  const out: TreeNode[] = []
+  const walk = (list: TreeNode[]) => {
+    for (const n of list) {
+      out.push(n)
+      if (n.isDir && (filtering || expanded.has(n.path))) {
+        walk(n.children)
+      }
+    }
+  }
+  walk(nodes)
+  return out
+}
+
+function InlineNameInput({
+  initialValue,
+  selectStem,
+  placeholder,
+  onCommit,
+  onCancel
+}: {
+  initialValue: string
+  selectStem?: boolean
+  placeholder?: string
+  onCommit: (value: string) => void
+  onCancel: () => void
+}) {
+  const [val, setVal] = useState(initialValue)
+  const inputRef = useRef<HTMLInputElement>(null)
+  const settledRef = useRef(false)
+
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.focus()
+    if (selectStem && initialValue) {
+      const dot = initialValue.lastIndexOf('.')
+      el.setSelectionRange(0, dot > 0 ? dot : initialValue.length)
+    } else {
+      el.select()
+    }
+  }, [initialValue, selectStem])
+
+  const commit = () => {
+    if (settledRef.current) return
+    settledRef.current = true
+    const trimmed = val.trim()
+    if (!trimmed) {
+      onCancel()
+      return
+    }
+    onCommit(trimmed)
+  }
+
+  const cancel = () => {
+    if (settledRef.current) return
+    settledRef.current = true
+    onCancel()
+  }
+
+  return (
+    <Input
+      ref={inputRef}
+      value={val}
+      placeholder={placeholder}
+      onChange={(e) => setVal(e.target.value)}
+      onClick={(e) => e.stopPropagation()}
+      onDoubleClick={(e) => e.stopPropagation()}
+      onBlur={() => {
+        if (val.trim() && val.trim() !== initialValue) commit()
+        else cancel()
+      }}
+      onKeyDown={(e) => {
+        e.stopPropagation()
+        if (e.key === 'Enter') {
+          e.preventDefault()
+          commit()
+        } else if (e.key === 'Escape') {
+          e.preventDefault()
+          cancel()
+        }
+      }}
+      className="h-6 min-w-0 flex-1 px-2 text-xs"
+    />
+  )
+}
+
 export function ResourceWorkspacePage({
   scope,
   app,
-  title
+  breadcrumb
 }: {
   scope: ManageScope
   app?: SoftwareSummary
-  title: string
+  breadcrumb?: React.ReactNode
 }) {
   const dark = useAppStore(selectEffectiveDark)
   const {
@@ -127,59 +324,63 @@ export function ResourceWorkspacePage({
     updateAppSummary,
     pendingResourceTarget,
     clearPendingResourceTarget,
-    setCustomPages,
-    bumpCustomPageRevision,
+    setSoftwarePages,
+    bumpUiSourcesRevision,
     setDirtyCount
   } = useAppStore()
 
-  const rootPrefix = scope === 'workbench' ? '/workbench/' : `/resources/${scope}/`
+  const rootPrefix = `/resources/${scope}/`
+  const appId = app?.id
 
   const [entries, setEntries] = useState<string[]>([])
   const [treeLoading, setTreeLoading] = useState(true)
   const [projectError, setProjectError] = useState<string | null>(null)
+  const [showFilter, setShowFilter] = useState(false)
   const [filter, setFilter] = useState('')
+  const filterInputRef = useRef<HTMLInputElement>(null)
   const [expanded, setExpanded] = useState<Set<string>>(
-    () => new Set([`${rootPrefix}backend/`, `${rootPrefix}config/`, `${rootPrefix}ui/`, `${rootPrefix}ui/pages/`])
+    () =>
+      new Set([
+        `${rootPrefix}ui/`,
+        `${rootPrefix}ui/pages/`,
+        `${rootPrefix}backend/`,
+        `${rootPrefix}config/`
+      ])
   )
+  const [selectedPath, setSelectedPath] = useState<string | null>(null)
 
   const [tabs, setTabs] = useState<OpenTab[]>([])
   const [activePath, setActivePath] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [splitPreview, setSplitPreview] = useState(true)
+  const [splitPreview, setSplitPreview] = useState(false)
 
-  // 新建普通文件/文件夹
-  const [createModal, setCreateModal] = useState<{ folder: boolean; parent: string } | null>(null)
-  const [newName, setNewName] = useState('')
-  const [creating, setCreating] = useState(false)
-
-  // 新建自定义页面向导
-  const [customModalOpen, setCustomModalOpen] = useState(false)
-  const [customForm, setCustomForm] = useState({
-    filename: 'dashboard-custom',
-    title: '自定义看板',
-    kind: 'tsx' as 'tsx' | 'html',
-    replace: ''
-  })
-
+  // VS Code / Zed 风格树内行内创建与行内重命名（无模态弹窗）
+  const [inlineCreate, setInlineCreate] = useState<{ parent: string; folder: boolean } | null>(null)
+  const [inlineRenamePath, setInlineRenamePath] = useState<string | null>(null)
+  const [dragTargetDir, setDragTargetDir] = useState<string | null>(null)
+  const [draggingNodePath, setDraggingNodePath] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
 
-  const refreshCustomPagesIndex = useCallback(
+  // 实时预览草稿防抖（250ms），避免每击一键重编沙箱
+  const [debouncedDrafts, setDebouncedDrafts] = useState<Record<string, string>>({})
+
+  const refreshPagesIndex = useCallback(
     async (nextEntries: string[]) => {
-      if (!app) return
-      const paths = discoverCustomPagePaths(app.id, nextEntries)
+      if (!appId) return
+      const paths = discoverSoftwarePagePaths(appId, nextEntries)
       const metas = await Promise.all(
         paths.map(async (p) => {
           try {
-            const res = await readResourceFile(getCallOptions(), app.id, p)
-            return parseCustomPageMeta(p, res.text || '')
+            const res = await readResourceFile(getCallOptions(), appId, p)
+            return parseSoftwarePageMeta(appId, p, res.text || '')
           } catch {
-            return parseCustomPageMeta(p, '')
+            return parseSoftwarePageMeta(appId, p, '')
           }
         })
       )
-      setCustomPages(app.id, metas)
+      setSoftwarePages(appId, sortSoftwarePages(metas))
     },
-    [app, getCallOptions, setCustomPages]
+    [appId, getCallOptions, setSoftwarePages]
   )
 
   const loadTree = useCallback(async () => {
@@ -189,47 +390,98 @@ export function ResourceWorkspacePage({
       const nextEntries = Array.isArray(snap.entries) ? snap.entries : []
       setEntries(nextEntries)
       setProjectError(snap.project_error || null)
-      if (app) {
-        void refreshCustomPagesIndex(nextEntries)
+      if (appId) {
+        void refreshPagesIndex(nextEntries)
       }
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '加载资源目录失败')
     } finally {
       setTreeLoading(false)
     }
-  }, [getCallOptions, scope, app, refreshCustomPagesIndex])
+  }, [getCallOptions, scope, appId, refreshPagesIndex])
 
   useEffect(() => {
     setTabs([])
     setActivePath(null)
+    setSelectedPath(null)
+    setInlineCreate(null)
+    setInlineRenamePath(null)
+    setExpanded(
+      new Set([
+        `${rootPrefix}ui/`,
+        `${rootPrefix}ui/pages/`,
+        `${rootPrefix}backend/`,
+        `${rootPrefix}config/`
+      ])
+    )
+  }, [rootPrefix])
+
+  useEffect(() => {
     void loadTree()
   }, [loadTree])
 
-  // 同步脏草稿数量到全局
   useEffect(() => {
     const count = tabs.filter((t) => !t.binary && !t.large && t.draft !== t.original).length
     setDirtyCount(count)
     return () => setDirtyCount(0)
   }, [tabs, setDirtyCount])
 
+  useEffect(() => {
+    if (!app) return
+    const timer = window.setTimeout(() => {
+      const overrides: Record<string, string> = {}
+      for (const tab of tabs) {
+        if (!tab.binary && !tab.large && !tab.loading && isUiSourceFile(app.id, tab.path)) {
+          overrides[tab.path] = tab.draft
+        }
+      }
+      setDebouncedDrafts(overrides)
+    }, 240)
+    return () => window.clearTimeout(timer)
+  }, [tabs, app])
+
+  const expandAncestors = useCallback(
+    (path: string) => {
+      const dirs: string[] = []
+      let cur = parentDirOf(path)
+      while (cur.startsWith(rootPrefix) && cur !== rootPrefix) {
+        dirs.push(cur)
+        cur = parentDirOf(cur)
+      }
+      if (dirs.length > 0) {
+        setExpanded((prev) => new Set([...prev, ...dirs]))
+      }
+    },
+    [rootPrefix]
+  )
+
   const openFile = useCallback(
     async (path: string, line?: number) => {
       setActivePath(path)
+      setSelectedPath(path)
+      expandAncestors(path)
       const existing = tabs.find((t) => t.path === path)
       if (existing) {
         if (line) {
-          setTabs((prev) =>
-            prev.map((t) => (t.path === path ? { ...t, targetLine: line } : t))
-          )
+          setTabs((prev) => prev.map((t) => (t.path === path ? { ...t, targetLine: line } : t)))
         }
         return
       }
-      setTabs((prev) => [
-        ...prev,
-        { path, original: '', draft: '', loading: true, targetLine: line }
-      ])
+      setTabs((prev) => [...prev, { path, original: '', draft: '', loading: true, targetLine: line }])
       try {
-        const res = await readResourceFile(getCallOptions(), scope, path)
+        const mime = getImageMime(path)
+        const isRasterImage = Boolean(mime && mime !== 'image/svg+xml')
+        const res = await readResourceFile(getCallOptions(), scope, path, isRasterImage)
+        let base64 = res.source
+        const isBinary = isRasterImage || (res.text === undefined && !res.large)
+        if (isBinary && !base64 && !res.large) {
+          try {
+            const bin = await readResourceFile(getCallOptions(), scope, path, true)
+            base64 = bin.source
+          } catch {
+            // 超过体积阈值等情况仅展示文件信息
+          }
+        }
         setTabs((prev) =>
           prev.map((t) =>
             t.path === path
@@ -238,7 +490,9 @@ export function ResourceWorkspacePage({
                   loading: false,
                   original: res.text ?? '',
                   draft: res.text ?? '',
-                  binary: res.text === undefined && !res.large,
+                  binary: isBinary,
+                  base64,
+                  mime,
                   large: Boolean(res.large),
                   size: res.size
                 }
@@ -250,10 +504,9 @@ export function ResourceWorkspacePage({
         setTabs((prev) => prev.filter((t) => t.path !== path))
       }
     },
-    [tabs, getCallOptions, scope]
+    [tabs, getCallOptions, scope, expandAncestors]
   )
 
-  // 响应外部源码跳转请求（如从运行诊断点击报错行、或自定义页面点击「编辑源码」）
   useEffect(() => {
     if (!pendingResourceTarget) return
     const targetPath = pendingResourceTarget.path.startsWith('/')
@@ -265,19 +518,112 @@ export function ResourceWorkspacePage({
 
   const activeTab = useMemo(() => tabs.find((t) => t.path === activePath) || null, [tabs, activePath])
 
-  const isCustomPageFile = Boolean(
-    app &&
-      activeTab &&
-      activeTab.path.startsWith(`/resources/${app.id}/${CUSTOM_PAGES_SUBDIR}`) &&
-      /\.(tsx|jsx|html)$/i.test(activeTab.path)
+  const isPreviewablePage = Boolean(
+    app && activeTab && !activeTab.binary && !activeTab.large && isSoftwarePageFile(app.id, activeTab.path)
   )
+
+  const targetDirForHeader = useMemo(() => {
+    if (!selectedPath) return rootPrefix
+    if (selectedPath.endsWith('/')) return selectedPath
+    const parent = parentDirOf(selectedPath)
+    return parent.startsWith(rootPrefix) ? parent : rootPrefix
+  }, [selectedPath, rootPrefix])
+
+  const startInlineCreate = (folder: boolean, parent?: string) => {
+    const dir = parent || targetDirForHeader
+    if (dir !== rootPrefix) {
+      setExpanded((prev) => new Set([...prev, dir]))
+    }
+    setInlineRenamePath(null)
+    setInlineCreate({ parent: dir, folder })
+  }
+
+  const commitInlineCreate = async (name: string) => {
+    if (!inlineCreate) return
+    const { parent, folder } = inlineCreate
+    setInlineCreate(null)
+    try {
+      const res = await createResourceEntry(getCallOptions(), scope, parent, name, folder)
+      if (parent !== rootPrefix) {
+        setExpanded((prev) => new Set([...prev, parent]))
+      }
+      await loadTree()
+      if (app && res.path && isUiSourceFile(app.id, res.path)) {
+        bumpUiSourcesRevision()
+      }
+      if (!folder && res.path) {
+        void openFile(res.path)
+      } else if (res.path) {
+        setSelectedPath(res.path)
+      }
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '创建失败')
+    }
+  }
+
+  const commitInlineRename = async (oldPath: string, nextName: string) => {
+    setInlineRenamePath(null)
+    if (nextName === entryBaseName(oldPath)) return
+    const parent = parentDirOf(oldPath)
+    try {
+      const res = await moveResourceEntry(getCallOptions(), scope, oldPath, parent, nextName)
+      const nextPath = res.path
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.path === oldPath) return { ...t, path: nextPath }
+          if (oldPath.endsWith('/') && t.path.startsWith(oldPath)) {
+            return { ...t, path: nextPath + t.path.slice(oldPath.length) }
+          }
+          return t
+        })
+      )
+      if (activePath === oldPath) setActivePath(nextPath)
+      else if (activePath && oldPath.endsWith('/') && activePath.startsWith(oldPath)) {
+        setActivePath(nextPath + activePath.slice(oldPath.length))
+      }
+      setSelectedPath(nextPath)
+      await loadTree()
+      bumpUiSourcesRevision()
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '重命名失败')
+    }
+  }
+
+  const moveNodeToDir = async (sourcePath: string, targetDir: string) => {
+    const name = entryBaseName(sourcePath)
+    if (parentDirOf(sourcePath) === targetDir) return
+    if (sourcePath.endsWith('/') && targetDir.startsWith(sourcePath)) return
+    try {
+      const res = await moveResourceEntry(getCallOptions(), scope, sourcePath, targetDir, name)
+      const nextPath = res.path
+      setTabs((prev) =>
+        prev.map((t) => {
+          if (t.path === sourcePath) return { ...t, path: nextPath }
+          if (sourcePath.endsWith('/') && t.path.startsWith(sourcePath)) {
+            return { ...t, path: nextPath + t.path.slice(sourcePath.length) }
+          }
+          return t
+        })
+      )
+      if (activePath === sourcePath) setActivePath(nextPath)
+      else if (activePath && sourcePath.endsWith('/') && activePath.startsWith(sourcePath)) {
+        setActivePath(nextPath + activePath.slice(sourcePath.length))
+      }
+      setSelectedPath(nextPath)
+      if (targetDir !== rootPrefix) {
+        setExpanded((prev) => new Set([...prev, targetDir]))
+      }
+      await loadTree()
+      bumpUiSourcesRevision()
+      toast.success('已移动')
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '移动失败')
+    }
+  }
 
   const handleSave = async () => {
     if (!activeTab || activeTab.binary || activeTab.large) return
-    if (activeTab.draft === activeTab.original) {
-      toast('当前文件无未保存修改')
-      return
-    }
+    if (activeTab.draft === activeTab.original) return
     setSaving(true)
     try {
       const res = await saveResourceFile(
@@ -293,12 +639,12 @@ export function ResourceWorkspacePage({
       if (res.app) {
         updateAppSummary(res.app)
       }
-      if (isCustomPageFile && app) {
-        bumpCustomPageRevision()
-        void refreshCustomPagesIndex(entries)
-        toast.success('自定义页面已保存并热刷新')
+      if (app && isUiSourceFile(app.id, activeTab.path)) {
+        bumpUiSourcesRevision()
+        void refreshPagesIndex(entries)
+        toast.success('已保存并热刷新')
       } else {
-        toast.success('已保存，变更已生效')
+        toast.success('已保存并动态生效')
       }
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '保存失败')
@@ -307,513 +653,852 @@ export function ResourceWorkspacePage({
     }
   }
 
-  const handleCreateEntry = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!createModal || !newName.trim()) return
-    setCreating(true)
-    try {
-      const res = await createResourceEntry(
-        getCallOptions(),
-        scope,
-        createModal.parent,
-        newName.trim(),
-        createModal.folder
-      )
-      toast.success(createModal.folder ? '目录已创建' : '文件已创建')
-      setCreateModal(null)
-      setNewName('')
-      await loadTree()
-      if (!createModal.folder && res.path) {
-        void openFile(res.path)
-      }
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '创建失败')
-    } finally {
-      setCreating(false)
-    }
+  const uploadBase64ToDir = async (fileName: string, base64: string, dir?: string) => {
+    const targetPath = `${dir || targetDirForHeader}${fileName}`
+    await uploadResourceChunked(getCallOptions(), scope, targetPath, base64)
+    toast.success(`已上传 ${fileName}`)
+    await loadTree()
+    bumpUiSourcesRevision()
   }
 
-  const handleCreateCustomPage = async (e: React.FormEvent) => {
-    e.preventDefault()
-    if (!app) return
-    const safeSlug = customForm.filename
-      .trim()
-      .replace(/[^A-Za-z0-9_-]/g, '-')
-      .replace(/^-+|-+$/g, '')
-    if (!safeSlug) {
-      toast.error('请填写有效的英文文件名')
-      return
-    }
-    setCreating(true)
-    try {
-      const uiDir = `/resources/${app.id}/ui/`
-      const pagesDir = `/resources/${app.id}/${CUSTOM_PAGES_SUBDIR}`
-      if (!entries.includes(pagesDir)) {
-        await createResourceEntry(getCallOptions(), app.id, uiDir, 'pages', true)
-      }
-      const fileName = `${safeSlug}.${customForm.kind}`
-      const created = await createResourceEntry(getCallOptions(), app.id, pagesDir, fileName, false)
-      const template = createCustomPageTemplate(
-        customForm.kind,
-        customForm.title.trim() || safeSlug,
-        customForm.replace || undefined
-      )
-      await saveResourceFile(getCallOptions(), app.id, created.path, '', template)
-      toast.success(`自定义页面「${customForm.title || safeSlug}」已创建`)
-      setCustomModalOpen(false)
-      setExpanded((prev) => new Set([...prev, uiDir, pagesDir]))
-      await loadTree()
-      bumpCustomPageRevision()
-      void openFile(created.path)
-    } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '创建自定义页面失败')
-    } finally {
-      setCreating(false)
-    }
-  }
-
-  const handleUpload = async () => {
+  const handleUpload = async (targetDir?: string) => {
     const file = await hostOpenFile({ binary: true, maxBytes: 8 * 1024 * 1024 })
     if (file.error) {
       toast.error(file.error)
       return
     }
     if (file.canceled || !file.base64 || !file.name) return
-    const targetDir = `${rootPrefix}resources/`
-    const targetPath = entries.includes(targetDir)
-      ? `${targetDir}${file.name}`
-      : `${rootPrefix}${file.name}`
     try {
-      await uploadResourceChunked(getCallOptions(), scope, targetPath, file.base64)
-      toast.success(`已上传 ${file.name}`)
-      await loadTree()
+      await uploadBase64ToDir(file.name, file.base64, targetDir)
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '上传失败')
     }
   }
 
+  const handleDropOnDir = async (e: React.DragEvent, targetDir: string) => {
+    e.preventDefault()
+    e.stopPropagation()
+    setDragTargetDir(null)
+
+    const internalPath = e.dataTransfer.getData('application/x-traa-path') || draggingNodePath
+    setDraggingNodePath(null)
+    if (internalPath) {
+      await moveNodeToDir(internalPath, targetDir)
+      return
+    }
+
+    const files = Array.from(e.dataTransfer.files || [])
+    if (files.length === 0) return
+    for (const file of files) {
+      if (file.size > 8 * 1024 * 1024) {
+        toast.error(`${file.name} 超过 8 MiB 限制`)
+        continue
+      }
+      try {
+        const buf = await file.arrayBuffer()
+        const bytes = new Uint8Array(buf)
+        let bin = ''
+        for (let i = 0; i < bytes.length; i++) {
+          bin += String.fromCharCode(bytes[i])
+        }
+        await uploadBase64ToDir(file.name, btoa(bin), targetDir)
+      } catch (err) {
+        toast.error(err instanceof ApiError ? err.message : `上传 ${file.name} 失败`)
+      }
+    }
+  }
+
+  const handleDownloadActive = async () => {
+    if (!activeTab) return
+    const fileName = entryBaseName(activeTab.path)
+    if (activeTab.binary) {
+      let base64 = activeTab.base64
+      if (!base64) {
+        try {
+          const bin = await readResourceFile(getCallOptions(), scope, activeTab.path, true)
+          base64 = bin.source
+        } catch (err) {
+          toast.error(err instanceof ApiError ? err.message : '读取文件失败')
+          return
+        }
+      }
+      if (!base64) return
+      const res = await hostSaveFile({ defaultName: fileName, content: base64, base64: true })
+      if (!res.canceled && !res.error) toast.success('已保存文件')
+      else if (res.error) toast.error(res.error)
+      return
+    }
+    const res = await hostSaveFile({ defaultName: fileName, content: activeTab.draft })
+    if (!res.canceled && !res.error) toast.success('已导出文件')
+  }
+
+  const closeTab = (path: string) => {
+    const next = tabs.filter((t) => t.path !== path)
+    setTabs(next)
+    if (activePath === path) {
+      setActivePath(next[next.length - 1]?.path || null)
+    }
+  }
+
   const tree = useMemo(() => {
-    const visibleEntries = filter.trim()
-      ? entries.filter((e) => e.toLowerCase().includes(filter.trim().toLowerCase()))
-      : entries
+    const q = filter.trim().toLowerCase()
+    const visibleEntries = q ? entries.filter((e) => e.toLowerCase().includes(q)) : entries
     return buildTree(visibleEntries, rootPrefix)
   }, [entries, filter, rootPrefix])
 
-  const renderNode = (node: TreeNode, depth = 0) => {
-    const isExpanded = expanded.has(node.path) || Boolean(filter.trim())
-    const isSelected = activePath === node.path
-    const isDirty = tabs.some((t) => t.path === node.path && t.draft !== t.original)
+  const flatVisible = useMemo(
+    () => flattenVisibleTree(tree, expanded, Boolean(filter.trim())),
+    [tree, expanded, filter]
+  )
 
+  const handleTreeKeyDown = (e: React.KeyboardEvent) => {
+    if (inlineCreate || inlineRenamePath) return
+    if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'f') {
+      e.preventDefault()
+      setShowFilter(true)
+      window.setTimeout(() => filterInputRef.current?.focus(), 0)
+      return
+    }
+    if (flatVisible.length === 0) return
+
+    const idx = selectedPath ? flatVisible.findIndex((n) => n.path === selectedPath) : -1
+    const current = idx >= 0 ? flatVisible[idx] : null
+
+    if (e.key === 'ArrowDown') {
+      e.preventDefault()
+      const next = flatVisible[Math.min(flatVisible.length - 1, idx + 1)]
+      if (next) setSelectedPath(next.path)
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault()
+      const prev = flatVisible[Math.max(0, idx <= 0 ? 0 : idx - 1)]
+      if (prev) setSelectedPath(prev.path)
+    } else if (e.key === 'ArrowRight' && current?.isDir) {
+      e.preventDefault()
+      if (!expanded.has(current.path)) {
+        setExpanded((prev) => new Set([...prev, current.path]))
+      } else if (current.children.length > 0) {
+        setSelectedPath(current.children[0].path)
+      }
+    } else if (e.key === 'ArrowLeft' && current) {
+      e.preventDefault()
+      if (current.isDir && expanded.has(current.path)) {
+        setExpanded((prev) => {
+          const next = new Set(prev)
+          next.delete(current.path)
+          return next
+        })
+      } else {
+        const parent = parentDirOf(current.path)
+        if (parent !== rootPrefix) setSelectedPath(parent)
+      }
+    } else if (e.key === 'Enter' && current) {
+      e.preventDefault()
+      if (current.isDir) {
+        setExpanded((prev) => {
+          const next = new Set(prev)
+          if (next.has(current.path)) next.delete(current.path)
+          else next.add(current.path)
+          return next
+        })
+      } else {
+        void openFile(current.path)
+      }
+    } else if (e.key === 'F2' && current) {
+      e.preventDefault()
+      setInlineRenamePath(current.path)
+    } else if (e.key === 'Delete' && current) {
+      e.preventDefault()
+      setDeleteTarget(current.path)
+    }
+  }
+
+  const renderInlineCreateRow = (depth: number) => {
+    if (!inlineCreate) return null
     return (
-      <div key={node.path}>
-        <div
-          style={{ paddingLeft: `${8 + depth * 14}px` }}
-          className={cn(
-            'group flex items-center justify-between pr-2 py-1 text-xs rounded-md transition-colors',
-            isSelected
-              ? 'bg-brand-soft text-brand font-medium'
-              : 'text-fg-secondary hover:bg-surface-hover hover:text-fg'
-          )}
-        >
-          <button
-            type="button"
-            onClick={() => {
-              if (node.isDir) {
-                setExpanded((prev) => {
-                  const next = new Set(prev)
-                  if (next.has(node.path)) next.delete(node.path)
-                  else next.add(node.path)
-                  return next
-                })
-              } else {
-                void openFile(node.path)
-              }
-            }}
-            className="flex flex-1 items-center gap-1.5 min-w-0 text-left cursor-pointer"
-          >
-            {node.isDir ? (
-              <>
-                {isExpanded ? (
-                  <ChevronDown className="h-3 w-3 shrink-0 text-muted" />
-                ) : (
-                  <ChevronRight className="h-3 w-3 shrink-0 text-muted" />
-                )}
-                <Folder className="h-3.5 w-3.5 shrink-0 text-brand/80" />
-              </>
-            ) : (
-              <>
-                <span className="w-3 shrink-0" />
-                <File className="h-3.5 w-3.5 shrink-0 text-muted" />
-              </>
-            )}
-            <span className="truncate">{node.name}</span>
-            {isDirty && <span className="h-1.5 w-1.5 rounded-full bg-brand shrink-0" />}
-          </button>
-
-          <div className="flex items-center gap-0.5 opacity-0 group-hover:opacity-100 transition-opacity">
-            {node.isDir && (
-              <button
-                type="button"
-                title="在此目录新建文件"
-                aria-label="新建文件"
-                onClick={() => {
-                  setCreateModal({ folder: false, parent: node.path })
-                  setNewName('')
-                }}
-                className="rounded p-0.5 text-muted hover:text-fg cursor-pointer"
-              >
-                <FilePlus2 className="h-3 w-3" />
-              </button>
-            )}
-            <button
-              type="button"
-              title="删除"
-              aria-label={`删除 ${node.name}`}
-              onClick={() => setDeleteTarget(node.path)}
-              className="rounded p-0.5 text-muted hover:text-danger cursor-pointer"
-            >
-              <Trash2 className="h-3 w-3" />
-            </button>
-          </div>
-        </div>
-        {node.isDir && isExpanded && node.children.map((c) => renderNode(c, depth + 1))}
+      <div
+        className="flex h-7 items-center gap-1.5 pr-2"
+        style={{ paddingLeft: `${depth * 14 + 8}px` }}
+      >
+        {inlineCreate.folder ? (
+          <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+        ) : (
+          <File className="size-3.5 shrink-0 text-muted-foreground" />
+        )}
+        <InlineNameInput
+          initialValue=""
+          placeholder={inlineCreate.folder ? '目录名…' : '文件名（如 stats.tsx）…'}
+          onCommit={(name) => void commitInlineCreate(name)}
+          onCancel={() => setInlineCreate(null)}
+        />
       </div>
     )
   }
 
-  return (
-    <div className="flex h-full flex-col overflow-hidden rounded-xl border border-border bg-surface">
-      {/* 顶部 IDE 工具条 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-sidebar/70 px-3.5 py-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <Code2 className="h-4 w-4 text-brand shrink-0" />
-          <span className="text-[13px] font-semibold text-fg truncate">{title}</span>
-          {projectError && <Badge tone="danger">加载有误</Badge>}
-        </div>
+  const renderNode = (node: TreeNode, depth = 0) => {
+    const isExpanded = expanded.has(node.path) || Boolean(filter.trim())
+    const isSelected = selectedPath === node.path
+    const isActiveFile = activePath === node.path
+    const isRenaming = inlineRenamePath === node.path
+    const isDropOver = dragTargetDir === node.path
+    const isDirty = tabs.some((t) => t.path === node.path && !t.binary && t.draft !== t.original)
 
-        <div className="flex items-center gap-1.5">
-          {app && (
-            <Button size="xs" variant="primary" onClick={() => setCustomModalOpen(true)}>
-              <Sparkles className="h-3 w-3" />
-              新建自定义页面
-            </Button>
+    return (
+      <div key={node.path}>
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <div
+              role="treeitem"
+              aria-selected={isSelected}
+              aria-expanded={node.isDir ? isExpanded : undefined}
+              draggable={!isRenaming}
+              onDragStart={(e) => {
+                e.stopPropagation()
+                setDraggingNodePath(node.path)
+                e.dataTransfer.setData('application/x-traa-path', node.path)
+                e.dataTransfer.effectAllowed = 'move'
+              }}
+              onDragEnd={() => {
+                setDraggingNodePath(null)
+                setDragTargetDir(null)
+              }}
+              onDragOver={(e) => {
+                if (!node.isDir) return
+                e.preventDefault()
+                e.stopPropagation()
+                setDragTargetDir(node.path)
+              }}
+              onDragLeave={(e) => {
+                e.stopPropagation()
+                if (dragTargetDir === node.path) setDragTargetDir(null)
+              }}
+              onDrop={(e) => {
+                if (!node.isDir) return
+                void handleDropOnDir(e, node.path)
+              }}
+              onClick={(e) => {
+                e.stopPropagation()
+                setSelectedPath(node.path)
+                if (node.isDir) {
+                  setExpanded((prev) => {
+                    const next = new Set(prev)
+                    if (next.has(node.path)) next.delete(node.path)
+                    else next.add(node.path)
+                    return next
+                  })
+                } else {
+                  void openFile(node.path)
+                }
+              }}
+              onContextMenu={() => setSelectedPath(node.path)}
+              style={{ paddingLeft: `${depth * 16 + 10}px` }}
+              className={cn(
+                'group relative mx-1.5 flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md pr-2.5 text-[13px] select-none transition-colors',
+                isDropOver
+                  ? 'bg-accent text-accent-foreground ring-1 ring-inset ring-ring'
+                  : isSelected
+                    ? 'bg-accent text-accent-foreground'
+                    : isActiveFile
+                      ? 'bg-accent/60 text-foreground'
+                      : 'text-foreground/85 hover:bg-accent/50'
+              )}
+            >
+              {/* 层级缩进引导线 */}
+              {Array.from({ length: depth }).map((_, i) => (
+                <span
+                  key={i}
+                  aria-hidden
+                  style={{ left: `${i * 16 + 16}px` }}
+                  className="pointer-events-none absolute inset-y-1 w-px bg-border/60"
+                />
+              ))}
+
+              {node.isDir ? (
+                <>
+                  {isExpanded ? (
+                    <ChevronDown className="size-3 shrink-0 text-muted-foreground/80" />
+                  ) : (
+                    <ChevronRight className="size-3 shrink-0 text-muted-foreground/80" />
+                  )}
+                  {isExpanded ? (
+                    <FolderOpen className="size-3.5 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <Folder className="size-3.5 shrink-0 text-muted-foreground" />
+                  )}
+                </>
+              ) : (
+                <>
+                  <span className="w-3 shrink-0" />
+                  {renderFileIcon(node.name)}
+                </>
+              )}
+
+              {isRenaming ? (
+                <InlineNameInput
+                  initialValue={node.name}
+                  selectStem={!node.isDir}
+                  onCommit={(nextName) => void commitInlineRename(node.path, nextName)}
+                  onCancel={() => setInlineRenamePath(null)}
+                />
+              ) : (
+                <span className="min-w-0 flex-1 truncate">{node.name}</span>
+              )}
+
+              {isDirty && !isRenaming && (
+                <span className="ml-auto size-1.5 shrink-0 rounded-full bg-primary" />
+              )}
+            </div>
+          </ContextMenuTrigger>
+
+          <ContextMenuContent className="w-44">
+            <ContextMenuGroup>
+              {node.isDir ? (
+                <>
+                  <ContextMenuItem onSelect={() => startInlineCreate(false, node.path)}>
+                    <FilePlus2 />
+                    新建文件
+                  </ContextMenuItem>
+                  <ContextMenuItem onSelect={() => startInlineCreate(true, node.path)}>
+                    <FolderPlus />
+                    新建目录
+                  </ContextMenuItem>
+                  <ContextMenuItem onSelect={() => void handleUpload(node.path)}>
+                    <Upload />
+                    上传到此目录
+                  </ContextMenuItem>
+                </>
+              ) : (
+                <ContextMenuItem onSelect={() => void openFile(node.path)}>打开</ContextMenuItem>
+              )}
+            </ContextMenuGroup>
+            <ContextMenuSeparator />
+            <ContextMenuGroup>
+              <ContextMenuItem onSelect={() => setInlineRenamePath(node.path)}>
+                <Pencil />
+                重命名
+                <ContextMenuShortcut>F2</ContextMenuShortcut>
+              </ContextMenuItem>
+              <ContextMenuItem
+                onSelect={async () => {
+                  if (
+                    await copyText(app ? toRelativeResourcePath(app.id, node.path) : node.path)
+                  ) {
+                    toast.success('已复制路径')
+                  }
+                }}
+              >
+                <Copy />
+                复制相对路径
+              </ContextMenuItem>
+            </ContextMenuGroup>
+            <ContextMenuSeparator />
+            <ContextMenuGroup>
+              <ContextMenuItem variant="destructive" onSelect={() => setDeleteTarget(node.path)}>
+                <Trash2 />
+                删除
+              </ContextMenuItem>
+            </ContextMenuGroup>
+          </ContextMenuContent>
+        </ContextMenu>
+
+        {node.isDir && isExpanded && (
+          <div>
+            {inlineCreate?.parent === node.path && renderInlineCreateRow(depth + 1)}
+            {node.children.map((c) => renderNode(c, depth + 1))}
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  const activeDirty = Boolean(
+    activeTab && !activeTab.binary && !activeTab.large && activeTab.draft !== activeTab.original
+  )
+
+  const breadcrumbSegments = useMemo(() => {
+    if (!activeTab) return []
+    const rel = activeTab.path.startsWith(rootPrefix)
+      ? activeTab.path.slice(rootPrefix.length)
+      : activeTab.path
+    return rel.split('/').filter(Boolean)
+  }, [activeTab, rootPrefix])
+
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
+      {/* 与其他业务页完全统一的顶部归属栏与刷新图标 */}
+      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-5">
+        <div className="flex min-w-0 items-center gap-1.5">
+          {breadcrumb ?? (
+            <span className="truncate text-sm font-medium text-foreground">
+              {app ? app.name : '资源管理器'}
+            </span>
           )}
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              setCreateModal({ folder: false, parent: rootPrefix })
-              setNewName('')
-            }}
-          >
-            <FilePlus2 className="h-3 w-3" />
-            新建文件
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            onClick={() => {
-              setCreateModal({ folder: true, parent: rootPrefix })
-              setNewName('')
-            }}
-          >
-            <FolderPlus className="h-3 w-3" />
-            新建目录
-          </Button>
-          <Button size="xs" variant="outline" onClick={() => void handleUpload()}>
-            <Upload className="h-3 w-3" />
-            上传
-          </Button>
-          <Button size="xs" variant="ghost" loading={treeLoading} onClick={() => void loadTree()}>
-            <RefreshCw className="h-3 w-3" />
-          </Button>
         </div>
+        <Button
+          size="icon-xs"
+          variant="ghost"
+          aria-label="刷新"
+          title="刷新"
+          disabled={treeLoading}
+          onClick={() => void loadTree()}
+        >
+          <RefreshCw className={cn(treeLoading && 'animate-spin')} />
+        </Button>
       </div>
 
-      {projectError && (
-        <div className="border-b border-danger/25 bg-danger/10 px-4 py-2 text-xs text-danger">
-          项目检查提示：{projectError}
-        </div>
-      )}
+      <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
+        <ResizablePanel defaultSize="24%" minSize="16%" maxSize="42%">
+          <div
+            className={cn(
+              'flex h-full min-h-0 flex-col bg-background transition-colors',
+              dragTargetDir === rootPrefix && 'bg-accent/45'
+            )}
+            onDragOver={(e) => {
+              e.preventDefault()
+              setDragTargetDir(rootPrefix)
+            }}
+            onDragLeave={() => {
+              if (dragTargetDir === rootPrefix) setDragTargetDir(null)
+            }}
+            onDrop={(e) => void handleDropOnDir(e, rootPrefix)}
+          >
+        {/* 树面板工具栏（与右侧编辑器标签行 h-10 齐平） */}
+        <div className="flex h-10 shrink-0 items-center justify-between gap-1 border-b border-border/60 px-2.5">
+          <span className="truncate text-xs font-medium text-muted-foreground">文件</span>
 
-      {/* 主分栏：文件树 + 编辑器 (+ 可选自定义页面实时预览) */}
-      <div className="flex flex-1 min-h-0 overflow-hidden">
-        {/* 左侧文件树 */}
-        <aside className="flex w-60 shrink-0 flex-col border-r border-border bg-sidebar/40">
-          <div className="p-2 border-b border-border">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3 w-3 -translate-y-1/2 text-muted" />
-              <input
+          <div className="flex shrink-0 items-center gap-0.5">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button size="icon-xs" variant="ghost" aria-label="新建或上传" title="新建或上传">
+                  <Plus />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-36">
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onSelect={() => startInlineCreate(false)}>
+                    <FilePlus2 />
+                    新建文件
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => startInlineCreate(true)}>
+                    <FolderPlus />
+                    新建目录
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onSelect={() => void handleUpload()}>
+                    <Upload />
+                    上传文件
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  size="icon-xs"
+                  variant={showFilter ? 'secondary' : 'ghost'}
+                  aria-label="文件搜索"
+                  onClick={() => {
+                    setShowFilter((v) => {
+                      if (v) setFilter('')
+                      return !v
+                    })
+                  }}
+                >
+                  <Search />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">文件搜索</TooltipContent>
+            </Tooltip>
+
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  size="icon-xs"
+                  variant="ghost"
+                  aria-label="全部折叠"
+                  onClick={() => setExpanded(new Set())}
+                >
+                  <ChevronsDownUp />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">全部折叠</TooltipContent>
+            </Tooltip>
+          </div>
+        </div>
+
+        {showFilter && (
+          <div className="border-b border-border/60 px-2 py-1.5">
+            <InputGroup className="h-7">
+              <InputGroupAddon align="inline-start">
+                <Search />
+              </InputGroupAddon>
+              <InputGroupInput
+                ref={filterInputRef}
+                autoFocus
                 value={filter}
                 onChange={(e) => setFilter(e.target.value)}
-                placeholder="过滤文件…"
-                className="h-7 w-full rounded-md border border-border bg-bg pl-7 pr-2 text-xs text-fg placeholder:text-muted focus:border-brand focus:outline-none"
+                onKeyDown={(e) => {
+                  if (e.key === 'Escape') {
+                    setFilter('')
+                    setShowFilter(false)
+                  }
+                }}
+                placeholder="搜索文件…"
+                className="text-xs"
               />
-            </div>
+            </InputGroup>
           </div>
-          <div className="flex-1 overflow-y-auto p-1.5">
-            {treeLoading && entries.length === 0 ? (
-              <Spinner />
-            ) : tree.length === 0 ? (
-              <div className="py-8 text-center text-xs text-muted">暂无文件</div>
-            ) : (
-              tree.map((node) => renderNode(node))
-            )}
-          </div>
-        </aside>
+        )}
 
-        {/* 右侧编辑区 */}
-        <div className="flex flex-1 flex-col min-w-0 min-h-0">
-          {/* 标签栏 */}
-          {tabs.length > 0 && (
-            <div className="flex items-center justify-between border-b border-border bg-sidebar/50 px-2">
-              <div className="flex items-center overflow-x-auto">
-                {tabs.map((tab) => {
-                  const isActive = tab.path === activePath
-                  const dirty = !tab.binary && !tab.large && tab.draft !== tab.original
-                  const name = tab.path.split('/').pop() || tab.path
-                  return (
-                    <div
-                      key={tab.path}
-                      className={cn(
-                        'group flex items-center gap-1.5 border-b-2 px-3 py-2 text-xs transition-colors',
-                        isActive
-                          ? 'border-brand bg-bg text-fg font-medium'
-                          : 'border-transparent text-muted hover:text-fg'
-                      )}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setActivePath(tab.path)}
-                        className="flex items-center gap-1.5 cursor-pointer"
-                      >
-                        <span className="truncate max-w-[160px]">{name}</span>
-                        {dirty && <span className="h-1.5 w-1.5 rounded-full bg-brand" />}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`关闭 ${name}`}
-                        onClick={() => {
-                          const next = tabs.filter((t) => t.path !== tab.path)
-                          setTabs(next)
-                          if (activePath === tab.path) {
-                            setActivePath(next[next.length - 1]?.path || null)
-                          }
-                        }}
-                        className="rounded p-0.5 text-muted opacity-60 hover:opacity-100 hover:bg-surface-hover cursor-pointer"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </div>
-                  )
-                })}
+        {projectError && (
+          <div className="border-b border-border/50 p-2">
+            <Alert variant="destructive" className="px-2.5 py-2">
+              <AlertCircle />
+              <AlertDescription className="text-[11px] leading-snug">{projectError}</AlertDescription>
+            </Alert>
+          </div>
+        )}
+
+        {/* 文件树区（空白处也可右键操作，支持键盘方向键 + F2 + Delete） */}
+        <ContextMenu>
+          <ContextMenuTrigger asChild>
+            <ScrollArea
+              className="min-h-0 flex-1 outline-none"
+              tabIndex={0}
+              onKeyDown={handleTreeKeyDown}
+              onClick={() => setSelectedPath(null)}
+            >
+              <div role="tree" className="py-1">
+                {inlineCreate?.parent === rootPrefix && renderInlineCreateRow(0)}
+                {treeLoading && entries.length === 0 ? (
+                  <div className="flex justify-center py-8">
+                    <Spinner className="size-4 text-muted-foreground" />
+                  </div>
+                ) : tree.length === 0 && !inlineCreate ? (
+                  <div className="py-10 text-center text-xs text-muted-foreground">
+                    {dragTargetDir ? '松开上传文件' : '目录为空'}
+                  </div>
+                ) : (
+                  tree.map((node) => renderNode(node, 0))
+                )}
               </div>
+            </ScrollArea>
+          </ContextMenuTrigger>
 
-              {activeTab && !activeTab.binary && !activeTab.large && (
-                <div className="flex items-center gap-1.5 py-1 pl-2">
-                  {isCustomPageFile && (
-                    <Button
-                      size="xs"
-                      variant={splitPreview ? 'secondary' : 'ghost'}
-                      onClick={() => setSplitPreview((v) => !v)}
-                    >
-                      <Eye className="h-3 w-3" />
-                      实时预览
-                    </Button>
+          <ContextMenuContent className="w-44">
+            <ContextMenuGroup>
+              <ContextMenuItem onSelect={() => startInlineCreate(false, rootPrefix)}>
+                <FilePlus2 />
+                新建文件
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => startInlineCreate(true, rootPrefix)}>
+                <FolderPlus />
+                新建目录
+              </ContextMenuItem>
+              <ContextMenuItem onSelect={() => void handleUpload(rootPrefix)}>
+                <Upload />
+                上传文件
+              </ContextMenuItem>
+            </ContextMenuGroup>
+            <ContextMenuSeparator />
+            <ContextMenuGroup>
+              <ContextMenuItem onSelect={() => void loadTree()}>
+                <RefreshCw />
+                刷新
+              </ContextMenuItem>
+            </ContextMenuGroup>
+          </ContextMenuContent>
+        </ContextMenu>
+          </div>
+        </ResizablePanel>
+
+        <ResizableHandle />
+
+        {/* 右侧编辑与实时预览区 */}
+        <ResizablePanel defaultSize="76%" minSize="40%">
+          <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background">
+        {/* 编辑器标签行（与左侧工具栏 h-10 齐平） */}
+        <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-2.5">
+          <div className="flex min-w-0 flex-1 items-center gap-1 overflow-x-auto">
+            {tabs.map((tab) => {
+              const isActive = tab.path === activePath
+              const dirty = !tab.binary && !tab.large && tab.draft !== tab.original
+              const name = entryBaseName(tab.path)
+              return (
+                <div
+                  key={tab.path}
+                  role="tab"
+                  aria-selected={isActive}
+                  onClick={() => setActivePath(tab.path)}
+                  onMouseDown={(e) => {
+                    if (e.button === 1) {
+                      e.preventDefault()
+                      closeTab(tab.path)
+                    }
+                  }}
+                  className={cn(
+                    'group flex h-7 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs select-none transition-colors',
+                    isActive
+                      ? 'bg-accent font-medium text-foreground'
+                      : 'text-muted-foreground hover:bg-accent/45 hover:text-foreground'
+                  )}
+                >
+                  {renderFileIcon(name)}
+                  <span className="max-w-[160px] truncate">{name}</span>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-xs"
+                    aria-label={`关闭 ${name}`}
+                    onClick={(e) => {
+                      e.stopPropagation()
+                      closeTab(tab.path)
+                    }}
+                    className="ml-0.5 size-4 text-muted-foreground hover:text-foreground"
+                  >
+                    {dirty ? (
+                      <>
+                        <span className="size-1.5 rounded-full bg-primary group-hover:hidden" />
+                        <X className="hidden group-hover:block" />
+                      </>
+                    ) : (
+                      <X
+                        className={cn(
+                          'transition-opacity',
+                          isActive
+                            ? 'opacity-65 group-hover:opacity-100'
+                            : 'opacity-0 group-hover:opacity-100'
+                        )}
+                      />
+                    )}
+                  </Button>
+                </div>
+              )
+            })}
+          </div>
+
+          {activeTab && (
+            <div className="flex shrink-0 items-center gap-1">
+              {!activeTab.binary && !activeTab.large ? (
+                <>
+                  {isPreviewablePage && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          size="xs"
+                          variant={splitPreview ? 'secondary' : 'ghost'}
+                          onClick={() => setSplitPreview((v) => !v)}
+                        >
+                          <Columns2 data-icon="inline-start" />
+                          预览
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">切换侧边实时预览</TooltipContent>
+                    </Tooltip>
                   )}
                   <Button
                     size="xs"
-                    variant="primary"
-                    loading={saving}
-                    disabled={activeTab.draft === activeTab.original}
+                    variant={activeDirty ? 'default' : 'ghost'}
+                    disabled={saving || !activeDirty}
                     onClick={() => void handleSave()}
                   >
-                    <Save className="h-3 w-3" />
-                    保存 (Ctrl+S)
+                    {saving ? (
+                      <Spinner data-icon="inline-start" />
+                    ) : (
+                      <Save data-icon="inline-start" />
+                    )}
+                    保存
                   </Button>
-                </div>
-              )}
-            </div>
-          )}
-
-          {/* 编辑器正文 */}
-          {!activeTab ? (
-            <div className="flex flex-1 items-center justify-center p-6">
-              <EmptyState
-                icon={<Code2 className="h-5 w-5" />}
-                title="从左侧选择文件开始编辑"
-                description="支持编辑软件的 Lua 业务代码（backend/main.lua）、策略配置（config/）以及沙箱化自定义页面（ui/pages/*.tsx | *.html），保存即在原实例动态生效。"
-              />
-            </div>
-          ) : activeTab.loading ? (
-            <Spinner label="读取文件…" />
-          ) : activeTab.binary || activeTab.large ? (
-            <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted">
-              <div>
-                <p className="text-sm font-medium text-fg">{activeTab.path}</p>
-                <p className="mt-1">
-                  {activeTab.large
-                    ? '文件体积超过在线编辑阈值'
-                    : `二进制文件（${formatBytes(activeTab.size)}），不支持纯文本编辑`}
-                </p>
-              </div>
-            </div>
-          ) : (
-            <div className="flex flex-1 min-h-0 overflow-hidden">
-              <div className={cn('h-full min-w-0', isCustomPageFile && splitPreview ? 'w-1/2 border-r border-border' : 'flex-1')}>
-                <CodeEditor
-                  path={activeTab.path}
-                  value={activeTab.draft}
-                  dark={dark}
-                  targetLine={activeTab.targetLine}
-                  onChange={(next) =>
-                    setTabs((prev) =>
-                      prev.map((t) => (t.path === activeTab.path ? { ...t, draft: next } : t))
-                    )
-                  }
-                  onSave={() => void handleSave()}
-                />
-              </div>
-
-              {isCustomPageFile && splitPreview && app && (
-                <div className="flex w-1/2 flex-col bg-sidebar/30 p-3 min-h-0">
-                  <div className="mb-2 flex items-center justify-between text-[11px] text-muted">
-                    <span className="inline-flex items-center gap-1 font-medium text-fg-secondary">
-                      <Sparkles className="h-3 w-3 text-brand" />
-                      沙箱实时预览（编辑即生效）
-                    </span>
-                  </div>
-                  <div className="flex-1 min-h-0">
-                    <CustomPageView
-                      app={app}
-                      pageMeta={parseCustomPageMeta(activeTab.path, activeTab.draft)}
-                      overrideSource={activeTab.draft}
-                      compact
-                    />
-                  </div>
-                </div>
+                </>
+              ) : (
+                <Button size="xs" variant="ghost" onClick={() => void handleDownloadActive()}>
+                  <Download data-icon="inline-start" />
+                  下载
+                </Button>
               )}
             </div>
           )}
         </div>
-      </div>
 
-      {/* 新建普通文件/目录 */}
-      <Modal
-        open={Boolean(createModal)}
-        onClose={() => setCreateModal(null)}
-        title={createModal?.folder ? '新建目录' : '新建文件'}
-        description={`父目录：${createModal?.parent}`}
-        size="sm"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setCreateModal(null)}>
-              取消
-            </Button>
-            <Button variant="primary" loading={creating} onClick={handleCreateEntry}>
-              创建
-            </Button>
-          </>
-        }
-      >
-        <form onSubmit={handleCreateEntry}>
-          <Field label="名称" required>
-            <Input
-              autoFocus
-              value={newName}
-              onChange={(e) => setNewName(e.target.value)}
-              placeholder={createModal?.folder ? '例如 modules' : '例如 helper.lua'}
-            />
-          </Field>
-        </form>
-      </Modal>
-
-      {/* 新建自定义页面向导 */}
-      <Modal
-        open={customModalOpen}
-        onClose={() => setCustomModalOpen(false)}
-        title="新建沙箱自定义页面"
-        description="将自动在软件 ui/pages/ 目录下创建文件，并立即显示在软件侧栏中。"
-        footer={
-          <>
-            <Button variant="outline" onClick={() => setCustomModalOpen(false)}>
-              取消
-            </Button>
-            <Button variant="primary" loading={creating} onClick={handleCreateCustomPage}>
-              创建并打开编辑器
-            </Button>
-          </>
-        }
-      >
-        <form onSubmit={handleCreateCustomPage} className="space-y-4">
-          <Field label="页面标题" required>
-            <Input
-              autoFocus
-              value={customForm.title}
-              onChange={(e) => setCustomForm((f) => ({ ...f, title: e.target.value }))}
-              placeholder="例如：代理分销看板"
-            />
-          </Field>
-          <div className="grid grid-cols-2 gap-3">
-            <Field label="文件标识（英文/数字）" required>
-              <Input
-                value={customForm.filename}
-                onChange={(e) => setCustomForm((f) => ({ ...f, filename: e.target.value }))}
-                placeholder="sales-board"
-              />
-            </Field>
-            <Field label="页面格式">
-              <Select
-                value={customForm.kind}
-                onChange={(e) =>
-                  setCustomForm((f) => ({ ...f, kind: e.target.value as 'tsx' | 'html' }))
-                }
-              >
-                <option value="tsx">TSX 组件（支持 Hooks）</option>
-                <option value="html">HTML + JS</option>
-              </Select>
-            </Field>
-          </div>
-          <Field
-            label="替换内置页面（可选）"
-            help="留空则在侧栏「自定义页面」分组新增独立页面；选择某内置页将优先展示本自定义页"
-          >
-            <Select
-              value={customForm.replace}
-              onChange={(e) => setCustomForm((f) => ({ ...f, replace: e.target.value }))}
+        {/* 轻量路径面包屑条 */}
+        {activeTab && (
+          <div className="flex h-7 shrink-0 items-center justify-between border-b border-border/40 bg-background px-3.5 text-[11px] text-muted-foreground/80">
+            <Button
+              type="button"
+              variant="ghost"
+              size="xs"
+              title="点击复制相对路径"
+              onClick={async () => {
+                const rel = app ? toRelativeResourcePath(app.id, activeTab.path) : activeTab.path
+                if (await copyText(rel)) toast.success('已复制路径')
+              }}
+              className="-ml-2 h-6 min-w-0 gap-1 px-2 font-mono text-[11px] font-normal text-muted-foreground hover:text-foreground"
             >
-              <option value="">不替换（新增独立页面）</option>
-              <option value="overview">替换「概览」页</option>
-              <option value="licenses">替换「卡密管理」页</option>
-              <option value="sessions">替换「在线会话」页</option>
-              <option value="devices">替换「绑定设备」页</option>
-            </Select>
-          </Field>
-        </form>
-      </Modal>
+              {breadcrumbSegments.map((seg, i) => (
+                <React.Fragment key={`${seg}-${i}`}>
+                  {i > 0 && <ChevronRight className="size-3 shrink-0 opacity-45" />}
+                  <span
+                    className={
+                      i === breadcrumbSegments.length - 1 ? 'text-foreground/90' : 'truncate'
+                    }
+                  >
+                    {seg}
+                  </span>
+                </React.Fragment>
+              ))}
+            </Button>
+            <span className="shrink-0 font-mono text-[10px] opacity-70">
+              {activeTab.binary
+                ? formatBytes(activeTab.size)
+                : isPreviewablePage
+                  ? '页面源码 · 保存热刷新'
+                  : 'UTF-8 · Ctrl+S 保存'}
+            </span>
+          </div>
+        )}
 
-      <ConfirmDialog
+        {/* 主内容区 */}
+        {!activeTab ? (
+          <Empty className="flex-1 border-none">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <FileCode2 />
+              </EmptyMedia>
+              <EmptyTitle>选择左侧文件开始编辑</EmptyTitle>
+              <EmptyDescription>
+                在 <code className="font-mono">ui/pages/</code> 新建或修改{' '}
+                <code className="font-mono">.tsx</code> /{' '}
+                <code className="font-mono">.html</code> 页面，保存即在侧栏热刷新生效
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
+        ) : activeTab.loading ? (
+          <div className="flex flex-1 items-center justify-center">
+            <Spinner className="size-5 text-muted-foreground" />
+          </div>
+        ) : activeTab.binary && activeTab.mime && activeTab.base64 ? (
+          <div className="flex flex-1 flex-col items-center justify-center gap-4 overflow-auto p-6">
+            <img
+              src={`data:${activeTab.mime};base64,${activeTab.base64}`}
+              alt={entryBaseName(activeTab.path)}
+              className="max-h-[420px] max-w-full rounded-lg border object-contain"
+            />
+            <div className="text-center font-mono text-xs text-muted-foreground">
+              {activeTab.path} · {formatBytes(activeTab.size)}
+            </div>
+          </div>
+        ) : activeTab.binary || activeTab.large ? (
+          <Empty className="flex-1 border-none">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <File />
+              </EmptyMedia>
+              <EmptyTitle className="font-mono text-sm">{activeTab.path}</EmptyTitle>
+              <EmptyDescription>
+                {activeTab.large
+                  ? '文件超过在线文本编辑体积阈值'
+                  : `二进制资源（${formatBytes(activeTab.size)}）`}
+              </EmptyDescription>
+            </EmptyHeader>
+            <EmptyContent>
+              <Button size="sm" variant="outline" onClick={() => void handleDownloadActive()}>
+                <Download data-icon="inline-start" />
+                下载到本地
+              </Button>
+            </EmptyContent>
+          </Empty>
+        ) : (
+          <div className="flex min-h-0 flex-1 overflow-hidden">
+            <div
+              className={cn(
+                'h-full min-w-0',
+                isPreviewablePage && splitPreview ? 'w-1/2' : 'flex-1'
+              )}
+            >
+              <CodeEditor
+                path={activeTab.path}
+                value={activeTab.draft}
+                dark={dark}
+                targetLine={activeTab.targetLine}
+                onChange={(next) =>
+                  setTabs((prev) =>
+                    prev.map((t) => (t.path === activeTab.path ? { ...t, draft: next } : t))
+                  )
+                }
+                onSave={() => void handleSave()}
+              />
+            </div>
+
+            {isPreviewablePage && splitPreview && app && (
+              <div className="flex min-h-0 w-1/2 flex-col border-l border-border/60 bg-background">
+                <div className="min-h-0 flex-1">
+                  <SoftwarePageView
+                    app={app}
+                    pageMeta={parseSoftwarePageMeta(app.id, activeTab.path, activeTab.draft)}
+                    overrideFiles={debouncedDrafts}
+                    compact
+                  />
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+          </div>
+        </ResizablePanel>
+      </ResizablePanelGroup>
+
+      <AlertDialog
         open={Boolean(deleteTarget)}
-        onClose={() => setDeleteTarget(null)}
-        onConfirm={async () => {
-          if (!deleteTarget) return
-          try {
-            await deleteResourceEntry(getCallOptions(), scope, deleteTarget)
-            setTabs((prev) => prev.filter((t) => t.path !== deleteTarget))
-            if (activePath === deleteTarget) setActivePath(null)
-            toast.success('已删除资源')
-            setDeleteTarget(null)
-            await loadTree()
-            bumpCustomPageRevision()
-          } catch (err) {
-            toast.error(err instanceof ApiError ? err.message : '删除失败')
-          }
-        }}
-        title="删除资源"
-        description={`确认删除 ${deleteTarget}？受保护的入口文件无法删除。`}
-        confirmLabel="删除"
-        danger
-      />
+        onOpenChange={(o) => !o && setDeleteTarget(null)}
+      >
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>删除资源</AlertDialogTitle>
+            <AlertDialogDescription>
+              确认删除{' '}
+              <span className="font-mono">
+                {deleteTarget && app ? toRelativeResourcePath(app.id, deleteTarget) : deleteTarget}
+              </span>
+              ？受保护的入口文件无法删除。
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel>取消</AlertDialogCancel>
+            <AlertDialogAction
+              variant="destructive"
+              onClick={async () => {
+                if (!deleteTarget) return
+                try {
+                  await deleteResourceEntry(getCallOptions(), scope, deleteTarget)
+                  setTabs((prev) =>
+                    prev.filter(
+                      (t) =>
+                        t.path !== deleteTarget &&
+                        !(deleteTarget.endsWith('/') && t.path.startsWith(deleteTarget))
+                    )
+                  )
+                  if (
+                    activePath === deleteTarget ||
+                    (activePath && deleteTarget.endsWith('/') && activePath.startsWith(deleteTarget))
+                  ) {
+                    setActivePath(null)
+                  }
+                  toast.success('已删除')
+                  setDeleteTarget(null)
+                  await loadTree()
+                  bumpUiSourcesRevision()
+                } catch (err) {
+                  toast.error(err instanceof ApiError ? err.message : '删除失败')
+                }
+              }}
+            >
+              删除
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   )
 }

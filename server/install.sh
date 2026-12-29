@@ -28,7 +28,7 @@ preflight() {
     for tool in getent useradd nologin; do
         command -v "$tool" >/dev/null || fail "创建服务账户需要 $tool，请先安装。"
     done
-    for path in "$home" "$unit" "$control" /run/traaauth; do
+    for path in "$home" "$unit" "$control"; do
         [[ ! -e $path && ! -L $path ]] || fail "$path 已存在。已保留原部署，请用 sudo traaauth status 查看。"
     done
     if getent passwd traaauth >/dev/null || getent group traaauth >/dev/null; then
@@ -67,7 +67,7 @@ preflight() {
 prepare_server() {
     local source=$stage/source root image
     local files=(.dockerignore LICENSE
-        client/{src,assets,licenses,package.json,package-lock.json,electron.vite.config.ts,tsconfig.json,tsconfig.node.json,tsconfig.web.json,vitest.config.ts}
+        client/{src,assets,licenses,package.json,package-lock.json,components.json,electron.vite.config.ts,vite.sandbox.config.ts,vite.web.config.ts,tsconfig.json,tsconfig.node.json,tsconfig.web.json,vitest.config.ts}
         server/Dockerfile server/src sdk/lua sdk/c server/workbench server/templates server/start.sh server/run-container.sh
         server/deploy/{traaauth,traaauth.service,nginx.conf,https.sh,backup.sh})
     if [[ -n $revision ]]; then
@@ -92,20 +92,17 @@ prepare_server() {
 }
 
 install_service() {
-    local source=$stage/source server=$stage/source/server uid gid token
+    local source=$stage/source server=$stage/source/server uid gid
     created_user=true
     useradd --system --user-group --no-create-home --shell "$(command -v nologin)" traaauth
     uid=$(id -u traaauth)
     gid=$(id -g traaauth)
     install -d -m 0700 -o "$uid" -g "$gid" "$server/data" "$server/resources"
-    # 主工作台是在线编辑目录，原生源码与核心仅在显式开启维护时挂载。
     chown -R "$uid:$gid" "$server/workbench" "$source/client" "$server/src" "$server/templates"
-    token=$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')
-    [[ $token =~ ^[a-f0-9]{64}$ ]] || fail '管理令牌生成失败。'
     (
         umask 077
-        printf 'TRAAUTH_USER=%s:%s\nTRAAUTH_TOKEN=%s\nTRAAUTH_PORT=%s\nTRAAUTH_PUBLIC_PORT=%s\n' \
-            "$uid" "$gid" "$token" "$manage_port" "$public_port" > "$source/service.env"
+        printf 'TRAAUTH_USER=%s:%s\nTRAAUTH_PORT=%s\nTRAAUTH_PUBLIC_PORT=%s\n' \
+            "$uid" "$gid" "$manage_port" "$public_port" > "$source/service.env"
     )
     chmod 0700 "$source"
     mv -T -- "$source" "$home"
@@ -118,12 +115,11 @@ install_service() {
     systemctl enable --now traaauth.service ||
         fail '文件与配置已保留。请运行 sudo traaauth logs 查看原因。'
     if $local_only; then
-        echo "本机管理地址 http://127.0.0.1:$manage_port"
+        echo "本机管理与 WebUI 地址 http://127.0.0.1:$manage_port"
     elif ! "$control" https --manage-ip "$manage_ip"; then
-        fail "本机服务已保留。修复后运行 sudo traaauth https --manage-ip $manage_ip，再用 sudo traaauth token 查看令牌。"
+        fail "本机服务已保留。修复后运行 sudo traaauth https --manage-ip $manage_ip。"
     fi
-    echo '服务已就绪。'
-    printf '管理令牌（请妥善保存）  %s\n' "$token" > /dev/tty
+    echo '服务已就绪。首次访问管理地址或桌面端添加服务器时将引导创建初始管理员账号。'
 }
 
 main() {

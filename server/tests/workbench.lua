@@ -1,80 +1,24 @@
 local apps = require("apps")
 local json = require("json")
 
-local function invoke(args, expected)
-    local result, code, issue = apps.handle(args, "workbench")
-    assert(
-        (code or 200) == (expected or 200),
-        tostring(args.op)
-            .. " "
-            .. tostring(args.path or args.parent)
-            .. " "
-            .. tostring(code)
-            .. " "
-            .. tostring(issue)
-    )
-    return result
-end
-
-local function save(path, original, text, status)
-    return invoke({ op = "save_source", path = path, expected = original, source = text }, status)
-end
-
-local function snapshot()
-    return invoke({ op = "runtime_config" })
-end
-
-local function read(path)
-    return invoke({ op = "read_resource", path = path }).text
-end
-
-local first = snapshot()
-assert(first.workbench and first.brand == "TraaAuth" and first.entries and first.stamps)
-local same = invoke({ op = "runtime_config", version = first.version })
-assert(same.workbench and same.version == first.version and not same.entries)
-for _, key in ipairs(first.entries) do
-    assert(key:match("^/workbench/"))
-end
-
--- 验证 GET /api/login 品牌热更新、非法配置拦截、受保护文件与匿名 /api/manage 拒绝。
+-- 验证 GET /api/login 返回品牌与初始化状态、匿名 /api/manage 拒绝，以及软件页面隔离。
 do
     local http = require("http.client")
     local url = "http://127.0.0.1:" .. (os.getenv("TRAAUTH_PORT") or "8080") .. "/api/login"
-    local path = "/workbench/ui/Login.json"
-    local function get()
-        local response = http.get(url, { timeout = 3 })
-        assert(response.status == 200 and response.headers["cache-control"] == "no-store")
-        local body = json.decode(response.body)
-        assert(body.protocol == "traaauth/2" and type(body.data.brand) == "string")
-        for key in pairs(body.data) do
-            assert(key == "brand")
-        end
-        return body.data
+    local response = http.get(url, { timeout = 3 })
+    assert(response.status == 200 and response.headers["cache-control"] == "no-store")
+    local body = json.decode(response.body)
+    assert(body.protocol == "traaauth/2" and type(body.data.brand) == "string")
+    assert(body.data.brand == "TraaAuth" and body.data.needs_setup == false)
+    for key in pairs(body.data) do
+        assert(key == "brand" or key == "needs_setup")
     end
-    local original = read(path)
-    assert(get().brand == "TraaAuth")
-    local changed = json.encode({ brand = "Login A" })
-    save(path, original, changed)
-    assert(get().brand == "Login A" and snapshot().brand == "Login A")
-    for _, invalid in ipairs({
-        "{}",
-        '{"brand":""}',
-        '{"brand":"   "}',
-        '{"brand":"A","extra":true}',
-        '{"brand":123}',
-    }) do
-        save(path, changed, invalid, 422)
-    end
-    invoke({ op = "delete_source", path = path }, 403)
-    assert(get().brand == "Login A" and read(path) == changed)
-    save(path, changed, original)
-    assert(get().brand == "TraaAuth")
-    local management = http.post(url:gsub("/login$", "/manage"), '{"op":"runtime_config"}', {
+    local management = http.post(url:gsub("/login$", "/manage"), '{"op":"list"}', {
         timeout = 3,
-        headers = { ["x-traaauth-software"] = "workbench" },
+        headers = { ["Content-Type"] = "application/json" },
     })
     assert(management.status == 401)
-    print("Login GET: brand hot reload, invalid saves rejected, anonymous management 401")
+    print("Login GET: brand returned, anonymous management 401")
 end
 
 -- 软件工作区快照、自定义页面创建与软件隔离验证。
@@ -103,4 +47,4 @@ local after_b = assert(apps.handle({ op = "runtime_config", version = before_b.v
 assert(not after_b.entries and after_b.version == before_b.version)
 apps.handle({ op = "delete", id = a.id, revision = a.revision }, a.id)
 apps.handle({ op = "delete", id = b.id, revision = b.revision }, b.id)
-print("Workbench & custom page isolation verified")
+print("Custom page isolation verified")

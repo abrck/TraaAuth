@@ -1,10 +1,14 @@
 import type {
+  AdminUser,
+  AuthSessionResult,
   HostPreferences,
   HttpRequestOptions,
   HttpResponsePayload,
   LoginDescriptor,
+  MemberPermissions,
   OpenedFileResult,
   RuntimeConfigSnapshot,
+  SavedCredentials,
   SaveFileResult,
   SoftwareSettings,
   SoftwareSummary
@@ -12,16 +16,16 @@ import type {
 
 export class ApiError extends Error {
   status: number
-  isAuthError: boolean
-  isConflict: boolean
 
   constructor(message: string, status = 0) {
     super(message)
     this.name = 'ApiError'
     this.status = status
-    this.isAuthError = status === 401
-    this.isConflict = status === 409
   }
+}
+
+export function isDesktopHost(): boolean {
+  return typeof window !== 'undefined' && Boolean(window.traaHost)
 }
 
 export function normalizeServerUrl(raw: string): string {
@@ -35,7 +39,8 @@ export function normalizeServerUrl(raw: string): string {
 
 export function managementPortFromUrl(rawUrl: string): number | undefined {
   try {
-    const parsed = new URL(normalizeServerUrl(rawUrl))
+    const candidate = rawUrl ? normalizeServerUrl(rawUrl) : window.location.origin
+    const parsed = new URL(candidate)
     if (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') {
       if (parsed.port) return Number(parsed.port)
       return parsed.protocol === 'https:' ? 443 : 80
@@ -46,15 +51,48 @@ export function managementPortFromUrl(rawUrl: string): number | undefined {
   return undefined
 }
 
-function requireHost() {
-  if (!window.traaHost) {
-    throw new ApiError('当前环境缺少 Electron 宿主桥接（window.traaHost）', 0)
+function buildApiUrl(serverUrl: string, path: string): string {
+  if (!serverUrl && !isDesktopHost()) {
+    return path
   }
-  return window.traaHost
+  const base = normalizeServerUrl(serverUrl)
+  if (!base) {
+    throw new ApiError('请填写请求地址', 400)
+  }
+  return `${base}${path}`
 }
 
 async function rawRequest(options: HttpRequestOptions): Promise<HttpResponsePayload> {
-  return requireHost().httpRequest(options)
+  if (window.traaHost) {
+    return window.traaHost.httpRequest(options)
+  }
+  const controller = new AbortController()
+  const timer = window.setTimeout(() => controller.abort(), options.timeoutMs ?? 30000)
+  try {
+    const res = await fetch(options.url, {
+      method: options.method,
+      headers: options.headers,
+      body: options.body,
+      credentials: 'include',
+      signal: controller.signal
+    })
+    const body = await res.text()
+    return {
+      ok: res.ok,
+      status: res.status,
+      body
+    }
+  } catch (err) {
+    const message =
+      err instanceof DOMException && err.name === 'AbortError'
+        ? '请求超时'
+        : err instanceof Error
+          ? err.message
+          : '网络请求失败'
+    return { ok: false, status: 0, body: '', networkError: message }
+  } finally {
+    window.clearTimeout(timer)
+  }
 }
 
 function parseEnvelope<T>(response: HttpResponsePayload): T {
@@ -87,12 +125,9 @@ function parseEnvelope<T>(response: HttpResponsePayload): T {
 }
 
 export async function fetchLoginDescriptor(serverUrl: string): Promise<LoginDescriptor> {
-  const base = normalizeServerUrl(serverUrl)
-  if (!base) {
-    throw new ApiError('请输入管理地址', 400)
-  }
+  const url = buildApiUrl(serverUrl, '/api/login')
   const res = await rawRequest({
-    url: `${base}/api/login`,
+    url,
     method: 'GET',
     headers: { 'Cache-Control': 'no-store' },
     timeoutMs: 12000
@@ -104,11 +139,72 @@ export async function fetchLoginDescriptor(serverUrl: string): Promise<LoginDesc
   return data
 }
 
-export type ManageScope = 'server' | 'workbench' | 'maintenance' | string
+export async function authSetup(
+  serverUrl: string,
+  username: string,
+  password: string
+): Promise<AuthSessionResult> {
+  const url = buildApiUrl(serverUrl, '/api/auth/setup')
+  const res = await rawRequest({
+    url,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+    timeoutMs: 15000
+  })
+  return parseEnvelope<AuthSessionResult>(res)
+}
+
+export async function authLogin(
+  serverUrl: string,
+  username: string,
+  password: string
+): Promise<AuthSessionResult> {
+  const url = buildApiUrl(serverUrl, '/api/auth/login')
+  const res = await rawRequest({
+    url,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username, password }),
+    timeoutMs: 15000
+  })
+  return parseEnvelope<AuthSessionResult>(res)
+}
+
+export async function authLogout(serverUrl: string, token?: string): Promise<void> {
+  const url = buildApiUrl(serverUrl, '/api/auth/logout')
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (token) headers.Authorization = `Bearer ${token}`
+  await rawRequest({
+    url,
+    method: 'POST',
+    headers,
+    body: '{}',
+    timeoutMs: 8000
+  }).catch(() => undefined)
+}
+
+export async function authMe(
+  serverUrl: string,
+  token?: string
+): Promise<{ user: AdminUser; needs_setup: boolean }> {
+  const url = buildApiUrl(serverUrl, '/api/auth/me')
+  const headers: Record<string, string> = { 'Cache-Control': 'no-store' }
+  if (token) headers.Authorization = `Bearer ${token}`
+  const res = await rawRequest({
+    url,
+    method: 'GET',
+    headers,
+    timeoutMs: 12000
+  })
+  return parseEnvelope<{ user: AdminUser; needs_setup: boolean }>(res)
+}
+
+export type ManageScope = 'server' | (string & {})
 
 export interface ManageCallOptions {
   serverUrl: string
-  token: string
+  token?: string
   scope?: ManageScope
   timeoutMs?: number
   onUnauthorized?: () => void
@@ -118,16 +214,18 @@ export async function manageCall<T = Record<string, unknown>>(
   opts: ManageCallOptions,
   payload: Record<string, unknown>
 ): Promise<T> {
-  const base = normalizeServerUrl(opts.serverUrl)
+  const url = buildApiUrl(opts.serverUrl, '/api/manage')
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
-    Authorization: `Bearer ${opts.token}`
+    'Content-Type': 'application/json'
+  }
+  if (opts.token) {
+    headers.Authorization = `Bearer ${opts.token}`
   }
   if (opts.scope && opts.scope !== 'server') {
     headers['X-Traaauth-Software'] = opts.scope
   }
   const res = await rawRequest({
-    url: `${base}/api/manage`,
+    url,
     method: 'POST',
     headers,
     body: JSON.stringify(payload),
@@ -192,6 +290,63 @@ export async function deleteSoftware(
   return manageCall(
     { ...opts, scope: app.id },
     { op: 'delete', id: app.id, revision: app.revision }
+  )
+}
+
+export async function listAdmins(opts: ManageCallOptions): Promise<AdminUser[]> {
+  const data = await manageCall<{ items?: AdminUser[] }>(
+    { ...opts, scope: 'server' },
+    { op: 'admin_list' }
+  )
+  return Array.isArray(data.items) ? data.items : []
+}
+
+export async function createAdmin(
+  opts: ManageCallOptions,
+  input: {
+    username: string
+    password: string
+    role?: 'owner' | 'admin'
+    permissions?: MemberPermissions
+  }
+): Promise<AdminUser> {
+  return manageCall<AdminUser>(
+    { ...opts, scope: 'server' },
+    { op: 'admin_create', input }
+  )
+}
+
+export async function updateAdmin(
+  opts: ManageCallOptions,
+  input: {
+    id: string
+    enabled?: boolean
+    role?: 'owner' | 'admin'
+    password?: string
+    permissions?: MemberPermissions
+  }
+): Promise<AdminUser> {
+  return manageCall<AdminUser>(
+    { ...opts, scope: 'server' },
+    { op: 'admin_update', input }
+  )
+}
+
+export async function deleteAdmin(opts: ManageCallOptions, id: string): Promise<{ id: string }> {
+  return manageCall<{ id: string }>(
+    { ...opts, scope: 'server' },
+    { op: 'admin_delete', input: { id } }
+  )
+}
+
+export async function changeMyPassword(
+  opts: ManageCallOptions,
+  current_password: string,
+  new_password: string
+): Promise<{ ok: boolean }> {
+  return manageCall<{ ok: boolean }>(
+    { ...opts, scope: 'server' },
+    { op: 'admin_change_password', input: { current_password, new_password } }
   )
 }
 
@@ -278,7 +433,6 @@ export async function uploadResourceChunked(
   base64Full: string,
   expected?: string
 ): Promise<{ path: string }> {
-  // Base64 -> Uint8Array，每块最多 192 KiB（低于服务端 256 KiB 解码上限）
   const binaryString = atob(base64Full)
   const bytes = new Uint8Array(binaryString.length)
   for (let i = 0; i < binaryString.length; i++) {
@@ -290,7 +444,7 @@ export async function uploadResourceChunked(
   let transfer: string | undefined
 
   if (totalSize === 0) {
-    const res = await manageCall<{ path: string }>(
+    return manageCall<{ path: string }>(
       { ...opts, scope },
       {
         op: 'import_resource',
@@ -301,7 +455,6 @@ export async function uploadResourceChunked(
         ...(expected ? { expected } : {})
       }
     )
-    return res
   }
 
   while (offset < totalSize) {
@@ -336,12 +489,101 @@ export async function uploadResourceChunked(
   return { path }
 }
 
+const WEB_PREFS_KEY = 'traaauth:web-preferences:v1'
+
 export async function loadHostPreferences(): Promise<HostPreferences> {
-  return requireHost().getPreferences()
+  if (window.traaHost) {
+    return window.traaHost.getPreferences()
+  }
+  try {
+    const raw = localStorage.getItem(WEB_PREFS_KEY)
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<HostPreferences>
+      return {
+        servers: [],
+        theme: parsed.theme === 'light' || parsed.theme === 'dark' ? parsed.theme : 'system',
+        sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
+        pinnedSoftware: parsed.pinnedSoftware || {},
+        softwareLastOpened: parsed.softwareLastOpened || {}
+      }
+    }
+  } catch {
+    // 忽略本地存储读取异常
+  }
+  return {
+    servers: [],
+    theme: 'system',
+    sidebarCollapsed: false,
+    pinnedSoftware: {},
+    softwareLastOpened: {}
+  }
 }
 
 export async function saveHostPreferences(next: HostPreferences): Promise<HostPreferences> {
-  return requireHost().savePreferences(next)
+  if (typeof window !== 'undefined' && window.traaHost) {
+    return window.traaHost.savePreferences(next)
+  }
+  try {
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(WEB_PREFS_KEY, JSON.stringify(next))
+    }
+  } catch {
+    // 忽略存储空间不足
+  }
+  return next
+}
+
+export async function canStoreCredentials(): Promise<boolean> {
+  if (!window.traaHost) return false
+  return window.traaHost.canStoreCredentials()
+}
+
+export function serverAccountKey(url: string, username?: string): string {
+  const normalized = normalizeServerUrl(url)
+  if (!normalized) return ''
+  const user = (username || '').trim().toLowerCase()
+  return user ? `${normalized}::${user}` : normalized
+}
+
+export function hasSavedCredentialFor(
+  savedKeys: string[],
+  url: string,
+  username?: string
+): boolean {
+  const acctKey = serverAccountKey(url, username)
+  return Boolean(acctKey) && savedKeys.includes(acctKey)
+}
+
+export async function loadSavedCredentials(
+  url: string,
+  username?: string
+): Promise<SavedCredentials | null> {
+  if (typeof window === 'undefined' || !window.traaHost) return null
+  const acctKey = serverAccountKey(url, username)
+  if (!acctKey) return null
+  return window.traaHost.getSavedCredentials(acctKey)
+}
+
+export async function saveServerCredentials(
+  url: string,
+  cred: SavedCredentials
+): Promise<boolean> {
+  if (typeof window === 'undefined' || !window.traaHost) return false
+  const key = serverAccountKey(url, cred.username)
+  if (!key || !cred.username || !cred.password) return false
+  return window.traaHost.saveCredentials(key, cred)
+}
+
+export async function deleteServerCredentials(url: string, username?: string): Promise<void> {
+  if (typeof window === 'undefined' || !window.traaHost) return
+  const acctKey = serverAccountKey(url, username)
+  if (!acctKey) return
+  await window.traaHost.deleteCredentials(acctKey)
+}
+
+export async function listSavedCredentialUrls(): Promise<string[]> {
+  if (!window.traaHost) return []
+  return window.traaHost.listSavedCredentialUrls()
 }
 
 export async function hostOpenFile(opts?: {
@@ -349,7 +591,50 @@ export async function hostOpenFile(opts?: {
   maxBytes?: number
   filters?: Array<{ name: string; extensions: string[] }>
 }): Promise<OpenedFileResult> {
-  return requireHost().openFile(opts)
+  if (window.traaHost) {
+    return window.traaHost.openFile(opts)
+  }
+  return new Promise((resolve) => {
+    const input = document.createElement('input')
+    input.type = 'file'
+    if (opts?.filters?.length) {
+      input.accept = opts.filters.flatMap((f) => f.extensions.map((ext) => `.${ext}`)).join(',')
+    }
+    input.onchange = async () => {
+      const file = input.files?.[0]
+      if (!file) {
+        resolve({ canceled: true })
+        return
+      }
+      const limit = opts?.maxBytes ?? 8 * 1024 * 1024
+      if (file.size > limit) {
+        resolve({
+          canceled: false,
+          error: `文件大小超过上限（${Math.round(limit / 1024 / 1024)} MiB）`
+        })
+        return
+      }
+      try {
+        if (opts?.binary) {
+          const buf = await file.arrayBuffer()
+          const bytes = new Uint8Array(buf)
+          let str = ''
+          for (let i = 0; i < bytes.length; i++) str += String.fromCharCode(bytes[i])
+          resolve({ canceled: false, name: file.name, size: file.size, base64: btoa(str) })
+        } else {
+          const text = await file.text()
+          resolve({ canceled: false, name: file.name, size: file.size, text })
+        }
+      } catch (err) {
+        resolve({
+          canceled: false,
+          error: err instanceof Error ? err.message : '读取文件失败'
+        })
+      }
+    }
+    input.oncancel = () => resolve({ canceled: true })
+    input.click()
+  })
 }
 
 export async function hostSaveFile(opts: {
@@ -357,5 +642,30 @@ export async function hostSaveFile(opts: {
   content: string
   base64?: boolean
 }): Promise<SaveFileResult> {
-  return requireHost().saveFile(opts)
+  if (window.traaHost) {
+    return window.traaHost.saveFile(opts)
+  }
+  try {
+    let blob: Blob
+    if (opts.base64) {
+      const raw = atob(opts.content)
+      const bytes = new Uint8Array(raw.length)
+      for (let i = 0; i < raw.length; i++) bytes[i] = raw.charCodeAt(i)
+      blob = new Blob([bytes])
+    } else {
+      blob = new Blob([opts.content], { type: 'text/plain;charset=utf-8' })
+    }
+    const href = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = href
+    a.download = opts.defaultName
+    a.click()
+    URL.revokeObjectURL(href)
+    return { canceled: false, path: opts.defaultName }
+  } catch (err) {
+    return {
+      canceled: false,
+      error: err instanceof Error ? err.message : '保存文件失败'
+    }
+  }
 }

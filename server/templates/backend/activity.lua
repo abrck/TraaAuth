@@ -92,6 +92,31 @@ function activity.invalidate(ctx, id)
     ctx.live.delete_prefix(prefix)
 end
 
+function activity.invalidate_device(ctx, id, device)
+    if not device then
+        return activity.invalidate(ctx, id)
+    end
+    local prefix, after, slots = id .. ".", nil, {}
+    repeat
+        local rows
+        rows, after = ctx.live.page(prefix, after)
+        local keys = {}
+        for i, row in ipairs(rows) do
+            keys[i] = "pending:" .. row.value.info.id
+        end
+        local pending = #rows > 0 and ctx.live.get_many(keys) or {}
+        for i, row in ipairs(rows) do
+            if row.value.info.device == device then
+                finish_session(ctx, row.value.info, "offline", pending[keys[i]] ~= nil)
+                slots[#slots + 1] = row.value.info.slot
+            end
+        end
+    until not after
+    for _, slot in ipairs(slots) do
+        ctx.live.delete(slot)
+    end
+end
+
 local function session_status(ctx, info, live, card)
     local same = live and live.info.id == info.id
     if

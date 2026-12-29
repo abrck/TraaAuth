@@ -237,6 +237,7 @@ local function push(link)
         end
         send(link, event)
         if event.type == "closed" then
+            link.session = nil
             stop(link)
             return
         end
@@ -268,6 +269,7 @@ local function respond(link, message)
             and (message.action == "logout" or message.action == "unbind")
         )
     then
+        link.session = nil
         stop(link)
     end
 end

@@ -7,7 +7,7 @@ TraaAuth 在 Linux 上运行，负责各款软件的授权校验、设备绑定�
 | 用途 | 宿主机默认地址 | 接口 |
 | --- | --- | --- |
 | 软件授权 | `127.0.0.1:8081` | `GET /api/realtime`，升级为 `traaauth/3` |
-| 桌面管理 | `127.0.0.1:8080` | `GET /api/login` 读取登录界面。`POST /api/manage` 需要管理令牌 |
+| 管理端与 WebUI | `127.0.0.1:8080` | `GET /api/login`、`/api/auth/*`、`POST /api/manage` 与同源 WebUI |
 
 自动安装默认用 Nginx 在 TCP 18080 提供公网 HTTPS 管理。终端使用独立的[授权域名](#公网授权)。管理端退出不影响用户登录和续验。
 
@@ -32,7 +32,7 @@ TRAAUTH_PORT=19080 TRAAUTH_PUBLIC_PORT=19081 bash server/install.sh
 
 安装器在创建服务账户前检查 Certbot 版本和续期定时器，版本过低或缺少定时器会直接中止且不安装软件包。安装器验证本机 HTTPS 登录接口后显示管理地址。用 `sudo traaauth status` 查看配置，公网可达性需从管理电脑验证。要撤销公网管理，先关闭 18080 的外部访问，把 `/etc/nginx/conf.d/traaauth-manage.conf` 移到配置目录外，检查 `sudo nginx -t` 后重载 Nginx。单独处理该站点的证书，保留授权站点。
 
-看到「服务已就绪」后保存管理令牌，按[接入指南](../docs/QUICK-START.md#连接并创建软件)创建软件并验证授权。
+看到「服务已就绪」后访问管理地址或桌面端添加服务器并初始化首个超级管理员，按[接入指南](../docs/QUICK-START.md#连接并创建软件)创建软件并验证授权。
 
 安装器在 `/opt/traaauth` 部署服务，使用专用账户。systemd 开机时从本地镜像启动。以下命令在服务器终端运行，适用于自动安装的实例。
 
@@ -41,19 +41,15 @@ TRAAUTH_PORT=19080 TRAAUTH_PUBLIC_PORT=19081 bash server/install.sh
 | 检查本机服务 | `sudo traaauth status` |
 | 查看最近 30 条日志 | `sudo traaauth logs` |
 | 启动、停止、重启 | `sudo traaauth start`、`sudo traaauth stop`、`sudo traaauth restart` |
-| 在私密交互终端查看令牌 | `sudo traaauth token` |
 | 停服备份 | `sudo traaauth backup` |
 | 解包到新目录 | `sudo traaauth restore 备份文件 新目录` |
 | 预览授权站点 | `sudo traaauth https api.example.com --preview` |
 
-### 管理令牌
+### 管理员账号
 
-管理令牌能管理整台服务器。限制 Docker 访问权，妥善保管权限为 `0600` 的 `/opt/traaauth/service.env`。怀疑令牌泄露时先限制管理入口，然后轮换令牌。
+管理接口采用服务端成员权限认证：管理员密码以 PBKDF2-HMAC-SHA256 加盐哈希存于 `admin_users`，会话存于 `admin_sessions`。空库首次访问 WebUI 或桌面端时引导初始化首个超级管理员；若首次启动设置了 `TRAAUTH_ADMIN_USER` 和 `TRAAUTH_ADMIN_PASS`，则自动创建。后续成员、5 项能力权限（卡密、会话、设置、资源、软件管理）与软件白名单在管理端「设置 → 成员与权限」维护。
 
-1. 通知管理员保存草稿并关闭管理窗口。重启会结束在线会话。
-2. 用密码管理器生成随机令牌，例如 32 字节随机值的十六进制表示。
-3. 运行 `sudoedit /opt/traaauth/service.env`，只替换 `TRAAUTH_TOKEN`。保留 `TRAAUTH_USER`、文件属主、权限和服务端签名身份。
-4. 运行 `sudo traaauth restart` 和 `sudo traaauth status`。重新打开桌面端，确认旧令牌被拒绝，新令牌可连接，签名公钥未变。
+管理员密码与会话令牌拥有整台服务器的管理权限。怀疑泄露时先在「设置 → 成员与权限」停用对应账号或重置密码（旧会话立即失效），并保留备份。
 
 ### 安装中断
 
@@ -61,7 +57,7 @@ TRAAUTH_PORT=19080 TRAAUTH_PUBLIC_PORT=19081 bash server/install.sh
 | --- | --- |
 | 下载或构建失败 | 检查 GitHub、Docker Hub、容器内的系统软件源和 Tarantool 软件源。已安装的软件包会保留 |
 | 提示账户或目录已存在 | 部署完成前失败时安装器会删除本次创建的 `traaauth` 账户和用户组；仍提示账户已存在说明该账户不是本次安装创建的，用 `getent passwd traaauth` 核对用途。检查 `/opt/traaauth` 和现有服务，保留已有数据，先确认安装阶段 |
-| 本机服务已启动，公网管理失败 | 检查 TCP 80 和 18080、证书与代理。若站点配置已撤回，修复后执行 `sudo traaauth https --manage-ip 公网IPv4`，用 `sudo traaauth token` 查看令牌。已有其他代理时用 `--preview` 核对并手工合并，勿重装 |
+| 本机服务已启动，公网管理失败 | 检查 TCP 80 和 18080、证书与代理。若站点配置已撤回，修复后执行 `sudo traaauth https --manage-ip 公网IPv4`。已有其他代理时用 `--preview` 核对并手工合并，勿重装 |
 | systemd 连续启动失败 | 查 `sudo traaauth logs`。修复端口或权限问题后运行 `sudo systemctl reset-failed traaauth` 和 `sudo traaauth start` |
 
 仅当账户、服务目录、`service.env` 和镜像已经就位，且确认缺少命令和服务单元时，才补装这两个文件。
@@ -95,13 +91,13 @@ sudo certbot renew --cert-name traaauth-api.example.com --dry-run
 [参考配置](deploy/nginx.conf)放在 Nginx 的 `http` 块中。按需选取站点，替换域名和证书，并核对上游端口。保留原配置，`sudo nginx -t` 通过后再运行 `sudo systemctl reload nginx`。切换失败时恢复原站点和域名。
 
 - **授权站点**　只公开 `GET /api/realtime`。向上游转发 HTTP/1.1、`Connection: Upgrade` 和 `Upgrade: traaauth/3`。升级成功返回 `101`，之后双向转发二进制帧。每个终端占用客户端和上游各一条连接。
-- **管理站点**　公网入口限制为可信来源。通过 HTTPS 转发 `GET /api/login` 和 `POST /api/manage`。登录路由不携带授权或软件范围请求头。管理请求保留 `Authorization` 和 `X-Traaauth-Software`。后端明文管理端口不得直接暴露到公网。
+- **管理站点**　公网入口限制为可信来源。通过 HTTPS 转发 `GET /api/login`、`/api/auth/*`、`POST /api/manage` 与 WebUI 静态资源。`/api/login` 不携带授权或软件范围请求头。管理请求保留 `Authorization` 和 `X-Traaauth-Software`。后端明文管理端口不得直接暴露到公网。
 - **来源地址**　需要记录来源 IP 时，把 `TRAAUTH_TRUSTED_PROXY` 设为服务实际看到的代理 IP，由该代理覆盖 `X-Real-IP`。仅当请求来自该可信代理且头值是合法的 IPv4/IPv6 字面量时才采信，其他来源的值或非法值会被忽略并记录真实对端地址。
-- **健康检查**　在服务器本机请求 `GET /health`。私有管理套接字目录保持 `0700`。
+- **健康检查**　在服务器本机请求 `GET /health`。
 
 ## 手动部署
 
-在 Linux 上用能执行 `docker info` 的服务账户，从仓库根目录按[源码启动步骤](../docs/QUICK-START.md#从源码启动)设置管理令牌。脚本遇到同名容器会停止，不会替换已有容器。
+在 Linux 上用能执行 `docker info` 的服务账户，从仓库根目录按[源码启动步骤](../docs/QUICK-START.md#从源码启动)执行 `sh server/start.sh`。脚本遇到同名容器会停止，不会替换已有容器。
 
 | 场景 | 命令 |
 | --- | --- |
@@ -118,17 +114,16 @@ sudo certbot renew --cert-name traaauth-api.example.com --dry-run
 
 | 变量 | 默认值 | 影响 |
 | --- | --- | --- |
-| `TRAAUTH_TOKEN` | 未设置 | 至少 24 个无空白的可见 ASCII 字符。未设置时不开启桌面管理端口 |
+| `TRAAUTH_ADMIN_USER` / `TRAAUTH_ADMIN_PASS` | 未设置 | 空库首次启动时自动创建的超级管理员账号与密码 |
 | `TRAAUTH_PORT` / `TRAAUTH_PUBLIC_PORT` | `8080` / `8081` | 宿主机回环地址上的管理端口和授权端口 |
 | `TRAAUTH_CONTAINER` / `TRAAUTH_IMAGE` | `traaauth` / `traaauth:source` | 容器名和源码构建镜像名 |
 | `TRAAUTH_DATA` | `server/data/` | 数据库和签名身份。自定义目录建议使用绝对路径 |
-| `TRAAUTH_USER` | 当前 UID:GID | 需能读写主工作台、数据、项目和模板，并拥有套接字目录 |
-| `TRAAUTH_SOCKET_DIR` | `/run/traaauth` | 私有套接字目录，权限 `0700`。首次创建可能需要 sudo |
+| `TRAAUTH_USER` | 当前 UID:GID | 需能读写数据、项目和模板 |
+| `TRAAUTH_WEB_DIR` | `web` | 同源静态 WebUI 目录（由 `npm run build:web` 输出） |
 | `TRAAUTH_NOFILE` | `65536` | 容器进程的文件描述符上限 |
 | `TRAAUTH_TRUSTED_PROXY` | 未设置 | 可信代理地址 |
 | `TRAAUTH_LOGIN_LIMIT` | `256/20` | 公开授权登录每来源的令牌桶 `<突发次数>/<每秒补充次数>`，按来源 IP（可信代理时用 `X-Real-IP`）。超出后直接关闭连接 |
 | `TRAAUTH_LOGIN_GLOBAL_LIMIT` | `1000/100` | 公开授权登录的全局令牌桶，所有来源共用，防止批量尝试挤占事务线程 |
-| `TRAAUTH_MAINTENANCE` | 关闭 | 设为 `1` 后允许[维护服务器资源](#服务器资源) |
 
 ## 停止、备份与升级
 
@@ -175,7 +170,7 @@ sudo traaauth start &&
 sudo traaauth status
 ```
 
-换机时先在新机完成同版安装并停服，核对专用账户 UID、GID 和文件归属。保留新机原目录，再切换到同一次恢复的 `server/`、`sdk/`、`client/` 和根目录构建文件。使用新机管理令牌，签名公钥应与原机一致。避免两份副本同时对外服务。
+换机时先在新机完成同版安装并停服，核对专用账户 UID、GID 和文件归属。保留新机原目录，再切换到同一次恢复的 `server/`、`sdk/`、`client/` 和根目录构建文件。初始化新管理员账号，签名公钥应与原机一致。避免两份副本同时对外服务。
 
 ### 源码部署的备份
 
@@ -187,7 +182,7 @@ sudo traaauth status
 
 | 检查对象 | 切换条件 |
 | --- | --- |
-| 数据库 | 空库，或同版 `applications`（`id, name, enabled, revision, settings`，类型 `string, string, boolean, unsigned, map`）、`application_data`、`application_live`、`service_identity` 的字段格式、引擎/临时属性与索引。格式、属性或索引不匹配时拒绝启动，不进行转换 |
+| 数据库 | 空库，或同版 `applications`、`application_data`、`application_live`、`service_identity`、`admin_users`、`admin_sessions` 的字段格式、引擎/临时属性与索引。格式、属性或索引不匹配时拒绝启动，不进行转换 |
 | 软件项目 | 启动时检查每个已登记软件的 `backend/main.lua`、`config/policy.lua`、`config/settings.lua` 是否存在，缺失时拒绝启动。切换前检查 `backend/main.lua` 操作表、`config/policy.lua`、`config/settings.lua` 与[概览字段](API.md#软件与卡密)。各模块使用项目根目录下的完整名称 |
 | 授权链路 | 服务端、代理、Lua 和 C11 终端同步使用 TraaAuth/3。验证登录、续验、下发、回执、退出和重新登录 |
 | 桌面端 | 管理接口使用 `traaauth/2`。按[升级前检查](../docs/RELEASE.md#升级前检查)在独立目录验证配套客户端和服务端后切换 |
@@ -202,35 +197,18 @@ sudo traaauth status
 
 分别处理站点、证书和凭据，保留共享服务。删除数据库、项目和备份前单独确认保留期。
 
-## 服务器资源
-
-`server/workbench/` 持久挂载到 `/work/workbench`，保存登录品牌配置 `ui/Login.json` 与工作台资源。服务账户需要读写权限。
-
-维护权限允许修改下次以服务身份执行的代码。默认关闭。先停服备份，只在可信维护时段设置 `TRAAUTH_MAINTENANCE=1` 并重启。主工作台在「管理服务器」页点「服务器资源」进入维护页面（页面标题为「服务器资源」）。
-
-| 路径 | 修改何时生效 |
-| --- | --- |
-| `/templates/ui/`、`/templates/backend/`、`/templates/config/` | 只影响之后创建的软件。受保护入口不可改名或删除 |
-| `/server/src/` | 保存核心清单内的 Lua 文件时检查语法。使用镜像部署时，从修改后的源码重建并部署 |
-| `/client/` | 编辑已列出的原生工程文件。保存返回 `client_build`，审核后在目标平台构建并发布程序 |
-| `/sdk/` | 只读 |
-
-首次开启维护时，启动脚本将 `server/templates/ui/` 复制到 `server/overrides/ui/`。定制目录存在时优先使用，关闭维护或重建镜像也不会覆盖它。已有软件从[自己的项目](API.md#软件项目)加载。
-
-关闭维护时模板只读。开启时，`server/src/` 和 `client/` 分别挂载到 `/project/server/src` 和 `/project/client`，模板改为读写。手动部署请保留目录的相对位置。服务账户需要创建和替换源码文件的权限。维护结束后移除维护变量并重启。已保存的离线镜像不包含之后的核心变更。
-
 ## 日志和诊断
 
 | 现象 | 从这里查 |
 | --- | --- |
 | 自动安装的服务无法启动 | `sudo traaauth logs`，检查端口、目录权限和镜像 |
 | 手动启动失败 | `docker logs --tail 100 traaauth`。容器已移除时用 `--foreground` 重现 |
-| 要查监听、保存或进程错误 | 主工作台「运行日志」页，当前进程最近 512 条 |
+| 要查监听、保存或进程错误 | 「设置 → 运行日志」，当前进程最近 512 条 |
 | 终端提示「软件处理失败」 | 软件工作区「运行诊断」，按操作和时间定位。每款软件最多 50 组，重启清空 |
-| 要查表、字段和索引 | 主窗口「数据库结构」，只显示结构 |
+| 要查表、字段和索引 | 「设置 → 数据库结构」，只显示结构 |
 | 要查登录、退出或解绑 | 软件工作区「操作记录」。默认业务保留最近 500 条 |
 
-查看日志和表结构无需开启资源维护。运行诊断不记录请求参数或原始调用栈。
+运行诊断不记录请求参数或原始调用栈。
 
 ## 独立测试
 

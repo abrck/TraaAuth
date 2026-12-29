@@ -4,9 +4,18 @@ local uuid = require("uuid")
 local fiber = require("fiber")
 local sdk = require("sdk.lua.traaauth")
 local rt = require("tests.realtime")
-local token = assert(os.getenv("TRAAUTH_TOKEN"))
 local private = "http://127.0.0.1:" .. (os.getenv("TRAAUTH_PORT") or "8080")
 local public = "http://127.0.0.1:" .. (os.getenv("TRAAUTH_PUBLIC_PORT") or "8081")
+local login_res = http.post(
+    private .. "/api/auth/login",
+    json.encode({
+        username = assert(os.getenv("TRAAUTH_ADMIN_USER")),
+        password = assert(os.getenv("TRAAUTH_ADMIN_PASS")),
+    }),
+    { timeout = 5, headers = { ["Content-Type"] = "application/json" } }
+)
+assert(login_res.status == 200, "login failed")
+local token = assert(json.decode(login_res.body).data.token)
 
 local function post(base, path, input, timeout)
     local headers = { ["Content-Type"] = "application/json" }

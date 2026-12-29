@@ -13,15 +13,22 @@
     "resolveJsonModule": true,
     "isolatedModules": true,
     "baseUrl": ".",
+    "types": ["vite/client"],
     "paths": {
       "@/*": ["src/renderer/src/*"],
-      "@shared/*": ["src/shared/*"]
+      "@shared/*": ["src/shared/*"],
+      "@assets/*": ["assets/*"]
     }
   },
   "include": [
     "src/renderer/src/**/*.ts",
     "src/renderer/src/**/*.tsx",
+    "src/sandbox/**/*.ts",
+    "src/sandbox/**/*.tsx",
     "src/shared/**/*.ts",
     "src/preload/index.d.ts"
+  ],
+  "exclude": [
+    "src/renderer/src/generated/**"
   ]
 }

@@ -49,10 +49,11 @@ npm ci
 npm run typecheck
 npm test
 npm run build
+npm run build:web
 npx electron-builder --publish never
 ```
 
-产物输出在 `client/release/`。不得随客户端分发服务端数据、连接历史、管理令牌或业务数据。
+产物输出在 `client/release/`。不得随客户端分发服务端数据、连接历史、管理员密码或业务数据。
 
 只分发在目标平台验证过的包。记录源码提交、系统、工具链和哈希，保留上一版及校验和。
 

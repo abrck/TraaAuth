@@ -4,6 +4,7 @@ import type {
   HttpRequestOptions,
   HttpResponsePayload,
   OpenedFileResult,
+  SavedCredentials,
   SaveFileResult
 } from '../shared/types'
 
@@ -20,11 +21,31 @@ const traaHost = {
   savePreferences: (next: HostPreferences): Promise<HostPreferences> =>
     ipcRenderer.invoke('traa:save-preferences', next),
 
+  canStoreCredentials: (): Promise<boolean> => ipcRenderer.invoke('traa:can-store-cred'),
+
+  getSavedCredentials: (url: string): Promise<SavedCredentials | null> =>
+    ipcRenderer.invoke('traa:get-saved-cred', url),
+
+  saveCredentials: (url: string, cred: SavedCredentials): Promise<boolean> =>
+    ipcRenderer.invoke('traa:save-cred', url, cred),
+
+  deleteCredentials: (url: string): Promise<void> =>
+    ipcRenderer.invoke('traa:delete-cred', url),
+
+  listSavedCredentialUrls: (): Promise<string[]> =>
+    ipcRenderer.invoke('traa:list-saved-cred-urls'),
+
   httpRequest: (options: HttpRequestOptions): Promise<HttpResponsePayload> =>
     ipcRenderer.invoke('traa:http-request', options),
 
-  windowControl: (action: 'minimize' | 'toggle-maximize' | 'close'): Promise<{ maximized: boolean }> =>
-    ipcRenderer.invoke('traa:window-control', action),
+  windowControl: (
+    action: 'minimize' | 'toggle-maximize' | 'close' | 'force-close'
+  ): Promise<{ maximized: boolean }> => ipcRenderer.invoke('traa:window-control', action),
+
+  setWindowMode: (mode: 'login' | 'workspace'): Promise<void> =>
+    ipcRenderer.invoke('traa:set-window-mode', mode),
+
+  setUnsaved: (dirty: boolean): Promise<void> => ipcRenderer.invoke('traa:set-unsaved', dirty),
 
   openFile: (opts?: {
     binary?: boolean
@@ -38,20 +59,17 @@ const traaHost = {
     base64?: boolean
   }): Promise<SaveFileResult> => ipcRenderer.invoke('traa:save-file', opts),
 
-  openExternal: (url: string): Promise<boolean> => ipcRenderer.invoke('traa:open-external', url),
-
-  onWindowState: (listener: (state: { maximized: boolean }) => void): (() => void) => {
-    const handler = (_event: Electron.IpcRendererEvent, state: { maximized: boolean }) =>
-      listener(state)
-    ipcRenderer.on('traa:window-state', handler)
-    return () => ipcRenderer.removeListener('traa:window-state', handler)
-  },
-
   onSystemTheme: (listener: (state: { dark: boolean }) => void): (() => void) => {
     const handler = (_event: Electron.IpcRendererEvent, state: { dark: boolean }) =>
       listener(state)
     ipcRenderer.on('traa:system-theme', handler)
     return () => ipcRenderer.removeListener('traa:system-theme', handler)
+  },
+
+  onConfirmClose: (listener: () => void): (() => void) => {
+    const handler = () => listener()
+    ipcRenderer.on('traa:confirm-close', handler)
+    return () => ipcRenderer.removeListener('traa:confirm-close', handler)
   }
 }
 

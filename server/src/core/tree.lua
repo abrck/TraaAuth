@@ -2,28 +2,6 @@ local fio = require("fio")
 local digest = require("digest")
 local utf8 = require("utf8")
 local data_dir = fio.abspath(os.getenv("TRAAUTH_DATA") or "data")
-local project_path = os.getenv("TRAAUTH_PROJECT")
-local project_dir = project_path and project_path ~= "" and fio.abspath(project_path)
-local core_sources = {
-    "/server/src/init.lua",
-    "/server/src/apps.lua",
-    "/server/src/core/channel.lua",
-    "/server/src/core/data.lua",
-    "/server/src/core/diagnostics.lua",
-    "/server/src/core/events.lua",
-    "/server/src/core/files.lua",
-    "/server/src/core/http.lua",
-    "/server/src/core/management.lua",
-    "/server/src/core/projects.lua",
-    "/server/src/core/runtime.lua",
-    "/server/src/core/sandbox.lua",
-    "/server/src/core/signals.lua",
-    "/server/src/core/store.lua",
-    "/server/src/core/tree.lua",
-    "/server/src/core/uploads.lua",
-    "/server/src/core/workbench.lua",
-    "/server/src/core/workspace.lua",
-}
 
 local function hidden(name)
     local lower = name:lower()
@@ -83,7 +61,7 @@ local function file_stamp(stat)
     return ("%s:%s:%.9f"):format(stat.ino, stat.size, stat.mtime)
 end
 
-local function scan(directory, maintenance)
+local function scan(directory)
     local paths, entries = {}, {}
     -- 空表默认编码为 []，用 __serialize 固定为 JSON 对象，保持快照契约。
     local stamps = setmetatable({}, { __serialize = "map" })
@@ -111,64 +89,7 @@ local function scan(directory, maintenance)
         paths[name] = file
         table.insert(entries, name)
     end
-    if maintenance then
-        local function directory_exists(file)
-            local stat = fio.lstat(file)
-            return stat and stat:is_dir() and fio.abspath(file) ~= data_dir
-        end
-        visit("templates")
-        visit("sdk")
-        -- 只列入源码和构建输入。target、dist、偏好和部署目录均不进入维护树。
-        if project_dir and directory_exists(project_dir) then
-            if directory_exists(project_dir .. "/client") then
-                local root = project_dir .. "/client"
-                paths["/client/"] = root
-                table.insert(entries, "/client/")
-                for _, name in ipairs({
-                    "src",
-                    "assets",
-                    "licenses",
-                    "package.json",
-                    "package-lock.json",
-                    "electron.vite.config.ts",
-                    "tsconfig.json",
-                    "tsconfig.node.json",
-                    "tsconfig.web.json",
-                    "vitest.config.ts",
-                }) do
-                    local file = root .. "/" .. name
-                    local stat = fio.lstat(file)
-                    if
-                        stat
-                        and (
-                            (name == "src" or name == "assets" or name == "licenses")
-                            or stat:is_reg()
-                        )
-                    then
-                        visit(file, "/client/" .. name)
-                    end
-                end
-            end
-            local service = project_dir .. "/server/src"
-            if directory_exists(service) and directory_exists(service .. "/core") then
-                paths["/server/"] = project_dir .. "/server"
-                paths["/server/src/"] = service
-                paths["/server/src/core/"] = service .. "/core"
-                table.insert(entries, "/server/")
-                table.insert(entries, "/server/src/")
-                table.insert(entries, "/server/src/core/")
-                for _, path in ipairs(core_sources) do
-                    local file = project_dir .. path
-                    local stat = fio.lstat(file)
-                    if stat and stat:is_reg() then
-                        visit(file, path)
-                    end
-                end
-            end
-        end
-    else
-        visit(assert(directory))
-    end
+    visit(assert(directory))
     table.sort(entries)
     return paths, entries, stamps
 end
@@ -210,8 +131,6 @@ local function snapshot_version(entries, stamps)
 end
 
 return {
-    core_sources = core_sources,
-    template_roots = { "/templates/ui/", "/templates/backend/", "/templates/config/" },
     visible = visible,
     template_script = function(path)
         return path:match("^/templates/backend/.+%.lua$")

@@ -65,6 +65,8 @@ local core_spaces = {
     application_data = true,
     application_live = true,
     service_identity = true,
+    admin_users = true,
+    admin_sessions = true,
 }
 
 function store.database_schema()

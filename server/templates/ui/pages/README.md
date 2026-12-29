@@ -1,16 +1,26 @@
-# 自定义页面目录
+# 软件页面目录
 
-在此目录下创建 `.tsx`、`.jsx` 或 `.html` 文件，桌面端会自动在当前软件的侧栏加载并在受限沙箱中热运行。
+此目录下的每个 `.tsx`、`.jsx` 或 `.html` 文件都会直接作为当前软件的侧栏页面运行，保存即热刷新生效；删除文件则自动从侧栏移除。
 
-支持的顶部元数据注解：
+## 顶部页面元数据（可选）
 
 ```tsx
-// @title 代理看板
+// @title 我的页面
 // @icon sparkles
-// @description 自定义业务统计视图
-// @replace overview
+// @order 70
+// @perm licenses
 ```
 
-- 省略 `@replace`：在侧栏「自定义页面」分组新增独立页面。
-- 设置 `@replace overview|licenses|sessions|devices`：优先展示本自定义页面替代对应内置页（随时可一键切回内置原页）。
-- 沙箱中通过 `window.traa.invoke(action, input)` / `window.traa.run(input)` 安全调用当前软件的 Lua 业务，无法接触管理令牌或跨软件数据。
+- `@title`：侧栏显示名称（默认使用文件名）
+- `@icon`：Lucide 图标名（如 `layout-dashboard`、`key-round`、`users`、`cpu`、`file-text`、`settings`、`sparkles`）
+- `@order`：侧栏排序权重（数字越小越靠前，默认 `100`；内置模板区间：`10~40` 核心业务、`100` 自定义页面、`200~230` 资源/数据/操作记录/运行诊断、`900` 软件设置）
+- `@perm`：可选权限过滤（`licenses` / `sessions` / `settings` / `resources` / `licenses_or_sessions`）
+
+## 内置模块与能力
+
+- `react`：React 19 与 Hooks
+- `@traa/ui`：官方 shadcn/ui 组件与 `useTraa()` 宿主桥接
+- `lucide-react`：图标库
+- `recharts`：图表组件
+- 相对路径导入：支持从 `../components/*`、`../lib/*` 或 `.css` / `.json` 导入项目内共享模块
+- 所有页面均运行在严格隔离的 `sandbox="allow-scripts allow-forms"` 沙箱中，仅通过 `useTraa()` / `window.traa` 访问当前软件作用域。

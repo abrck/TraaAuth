@@ -118,6 +118,9 @@ jobs:
       - name: 生产构建
         working-directory: client
         run: npm run build
+      - name: 构建 WebUI
+        working-directory: client
+        run: npm run build:web
 
   lua-lint:
     name: Lint（Lua）
@@ -179,7 +182,7 @@ jobs:
           TRAAUTH_TEST_IMAGE=traaauth:ci
           bash server/tests/live.sh
           data activity diagnostics hpke sandbox limits sdk-call
-          workbench maintenance manage management projects online duplex encrypted sdk-timing throttle
+          manage management projects online duplex encrypted sdk-timing throttle workbench
       - name: 运行安装与恢复部署测试
         run: bash server/tests/live.sh deployment
       - name: 校验服务端发布包

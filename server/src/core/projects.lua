@@ -28,8 +28,6 @@ local function publish(id, entries, stamps, files, checked, validated)
         files = files,
         version = version,
         checked = checked,
-        previous = old and old.version,
-        previous_stamps = old and old.stamps,
         changed = old and old.changed or fiber.cond(),
     }
     -- 磁盘快照供编辑器修复。只有试装成功的文件表才交给运行时。
@@ -189,7 +187,6 @@ end
 
 function index.initialize()
     ensure_directory("resources")
-    ensure_directory("workbench/resources")
     local paths, templates = tree.scan("templates"), {}
     for path, file in pairs(paths) do
         if tree.template_script(path) then

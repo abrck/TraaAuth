@@ -1,0 +1,126 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+@import "@fontsource-variable/inter";
+
+@source "../renderer/src/components/ui";
+@source ".";
+@source "../../../server/templates/ui";
+
+/* 预生成常见原子类，用户在资源管理器中自由修改页面样式时无需重新构建 Tailwind */
+@source inline("{flex,inline-flex,grid,block,inline-block,hidden,items-center,items-start,items-end,items-baseline,justify-between,justify-center,justify-end,justify-start,flex-col,flex-row,flex-wrap,flex-1,shrink-0,min-w-0,min-h-0,w-full,h-full,truncate,break-all,whitespace-nowrap,select-none,cursor-pointer}");
+@source inline("{grid-cols-1,grid-cols-2,grid-cols-3,grid-cols-4,grid-cols-5,grid-cols-6,sm:grid-cols-2,sm:grid-cols-3,sm:grid-cols-4,sm:grid-cols-5,lg:grid-cols-4,col-span-2,sm:col-span-2}");
+@source inline("{gap-1,gap-1.5,gap-2,gap-2.5,gap-3,gap-4,gap-5,gap-6,space-y-1,space-y-1.5,space-y-2,space-y-3,space-y-4,space-y-5,space-y-6,space-y-8}");
+@source inline("{p-1,p-2,p-3,p-4,p-5,p-6,px-2,px-3,px-4,px-5,px-6,py-1,py-1.5,py-2,py-2.5,py-3,py-4,py-5,pt-2,pt-3,pt-4,pb-3,pb-6,pb-20,mt-0.5,mt-1,mt-2,mt-3,mt-4,mb-2,mb-3,mb-4,mr-1,ml-auto,mx-auto}");
+@source inline("{max-w-2xl,max-w-3xl,max-w-4xl,max-w-5xl,max-w-6xl,w-24,w-28,w-32,w-40,w-48,w-56,w-60,w-64,h-7,h-8,h-9,h-52,max-h-64,max-h-72,max-h-96}");
+@source inline("{text-xs,text-sm,text-base,text-lg,text-xl,text-2xl,font-normal,font-medium,font-semibold,font-mono,tabular-nums,tracking-tight,text-center,text-right,text-left}");
+@source inline("{text-foreground,text-muted-foreground,text-destructive,text-primary,text-emerald-500,text-amber-500,text-sky-500,text-rose-500,bg-background,bg-card,bg-muted,bg-muted/20,bg-muted/30,bg-muted/40,bg-accent,bg-popover,bg-emerald-500,bg-amber-500,bg-sky-500,bg-destructive,bg-muted-foreground/50}");
+@source inline("{border,border-t,border-b,border-r,border-l,border-border,border-destructive/30,divide-y,divide-x,sm:divide-x,sm:divide-y-0,rounded-md,rounded-lg,rounded-xl,rounded-2xl,rounded-full,overflow-hidden,overflow-auto,overflow-x-auto,overflow-y-auto}");
+@source inline("{size-1.5,size-2,size-3,size-3.5,size-4,size-5,size-6,size-8,opacity-50,opacity-70,shadow-sm,shadow-lg}");
+
+@custom-variant dark (&:is(.dark *));
+
+:root {
+  --background: oklch(1 0 0);
+  --foreground: oklch(0.145 0 0);
+  --card: oklch(1 0 0);
+  --card-foreground: oklch(0.145 0 0);
+  --popover: oklch(1 0 0);
+  --popover-foreground: oklch(0.145 0 0);
+  --primary: oklch(0.205 0 0);
+  --primary-foreground: oklch(0.985 0 0);
+  --secondary: oklch(0.97 0 0);
+  --secondary-foreground: oklch(0.205 0 0);
+  --muted: oklch(0.97 0 0);
+  --muted-foreground: oklch(0.556 0 0);
+  --accent: oklch(0.97 0 0);
+  --accent-foreground: oklch(0.205 0 0);
+  --destructive: oklch(0.577 0.245 27.325);
+  --border: oklch(0.922 0 0);
+  --input: oklch(0.922 0 0);
+  --ring: oklch(0.708 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+  --radius: 0.625rem;
+}
+
+.dark {
+  --background: oklch(0.145 0 0);
+  --foreground: oklch(0.985 0 0);
+  --card: oklch(0.205 0 0);
+  --card-foreground: oklch(0.985 0 0);
+  --popover: oklch(0.205 0 0);
+  --popover-foreground: oklch(0.985 0 0);
+  --primary: oklch(0.922 0 0);
+  --primary-foreground: oklch(0.205 0 0);
+  --secondary: oklch(0.269 0 0);
+  --secondary-foreground: oklch(0.985 0 0);
+  --muted: oklch(0.269 0 0);
+  --muted-foreground: oklch(0.708 0 0);
+  --accent: oklch(0.269 0 0);
+  --accent-foreground: oklch(0.985 0 0);
+  --destructive: oklch(0.704 0.191 22.216);
+  --border: oklch(1 0 0 / 10%);
+  --input: oklch(1 0 0 / 15%);
+  --ring: oklch(0.556 0 0);
+  --chart-1: oklch(0.87 0 0);
+  --chart-2: oklch(0.556 0 0);
+  --chart-3: oklch(0.439 0 0);
+  --chart-4: oklch(0.371 0 0);
+  --chart-5: oklch(0.269 0 0);
+}
+
+@theme inline {
+  --font-sans: "Inter Variable", sans-serif;
+  --font-heading: var(--font-sans);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  html,
+  body,
+  #sandbox-root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    overflow: hidden;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+  }
+}

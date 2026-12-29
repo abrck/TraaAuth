@@ -57,7 +57,11 @@ local function unbind(ctx)
     end
     entitlement.unbind(ctx, card, live.info.device)
     card.unbinds = card.unbinds - 1
-    activity.invalidate(ctx, id)
+    if ctx.settings.unbind_policy == "reset" then
+        activity.invalidate(ctx, id)
+    else
+        activity.invalidate_device(ctx, id, live.info.device)
+    end
     ctx.data.set("license:" .. id, card)
     activity.audit(ctx, "自主解绑", id, live.info.device, live.info.id)
     return { unbound = true, remaining = card.unbinds }

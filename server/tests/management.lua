@@ -89,7 +89,9 @@ assert(first_ip() == here.ip)
 local capped, cap_status, cap_reason = public("login", { key = one.key, device = "c" })
 assert(not capped and cap_status == 403 and cap_reason == "绑定设备数已达上限")
 assert(public("unbind", {}, away, first.session).remaining == 0)
-assert(not apps.push(app.id, second.session, here))
+-- 解绑单个设备只断开该设备的会话，其他设备保持在线。
+assert(apps.push(app.id, second.session, here))
+assert(not apps.push(app.id, first.session, away))
 local third = assert(public("login", { key = one.key, device = "c" }))
 assert(math.abs(third.expires - first.expires - 8 * 3600) < 0.01)
 local bound, bind_status, bind_reason = public("unbind", {}, here, third.session)
@@ -323,8 +325,18 @@ do
         assert(device.unbind_effect == effect and read().unbind_effect == effect)
         checked("unbind", { id = card.id, device = device.device })
         local after = read()
-        assert(after.sessions == 0 and after.unbinds == 2)
-        assert(not apps.push(app.id, other.session, here))
+        local alive = 0
+        if apps.push(app.id, login.session, here) then
+            alive = alive + 1
+        end
+        if apps.push(app.id, other.session, here) then
+            alive = alive + 1
+        end
+        if policy == "reset" then
+            assert(after.sessions == 0 and alive == 0 and after.unbinds == 2)
+        else
+            assert(after.sessions == 1 and alive == 1 and after.unbinds == 2)
+        end
         if policy == "reset" then
             assert(
                 after.bound == 0 and not after.activated and not after.first and not after.expires
@@ -590,3 +602,59 @@ repeat
 until not cursor
 assert(total == 10000 and pages == 25)
 print("Overview, 10000 unused cards, requests", pages)
+
+-- 搜索必须越过前 20 条扫描后续页，不能误报无匹配。
+do
+    local batch_app = app
+    app = manage("create", { name = "Search pages" })
+    local keys = {}
+    for _ = 1, 5 do
+        fiber.yield()
+        local res = checked("issue_many", { count = 5, note = "page-search" })
+        for _, v in ipairs(res.items) do
+            keys[#keys + 1] = v.key
+        end
+    end
+    assert(#keys == 25)
+    local found_last = checked("licenses", { search = keys[25] })
+    assert(#found_last.items == 1 and found_last.items[1].key == keys[25])
+    local found_mid = checked("licenses", { search = keys[22] })
+    assert(#found_mid.items == 1 and found_mid.items[1].key == keys[22])
+    app = batch_app
+    print("Card search finds matches past the first 20 cards: OK")
+end
+
+-- 清空可选项须回落到项目默认值，不能把 null 写入配置。测试直接传入 box.NULL 模拟 JSON null。
+do
+    local batch_app = app
+    app = manage("create", {
+        name = "Clear settings",
+        settings = {
+            description = "clear",
+            free_mode = false,
+            verify_device = true,
+            session_timeout = 120,
+            verify_interval = 20,
+            unbind_policy = "add",
+            unbind_hours = 8,
+            auto_update = false,
+            version = "",
+            update_url = "",
+        },
+    })
+    app = manage("edit", {
+        id = app.id,
+        revision = app.revision,
+        name = app.name,
+        settings = {
+            verify_interval = box.NULL,
+            session_timeout = box.NULL,
+            unbind_hours = box.NULL,
+        },
+    })
+    assert(app.settings.verify_interval == nil)
+    assert(app.settings.session_timeout == nil)
+    assert(app.settings.unbind_hours == 1)
+    app = batch_app
+    print("Clearing optional settings resets defaults: OK")
+end

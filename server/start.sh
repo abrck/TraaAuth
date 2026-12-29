@@ -17,17 +17,13 @@ wait_ready() {
         }
         case $status in
             healthy)
-                if [ -n "${TRAAUTH_TOKEN:-}" ]; then
-                    echo "TraaAuth 已就绪。授权地址 http://127.0.0.1:${TRAAUTH_PUBLIC_PORT:-8081}，管理接口已启用，桌面端可填写管理令牌连接（远程使用 SSH 转发或 HTTPS 代理）。"
-                else
-                    echo "TraaAuth 已就绪。授权地址 http://127.0.0.1:${TRAAUTH_PUBLIC_PORT:-8081}。未设置 TRAAUTH_TOKEN，桌面端无法连接管理接口。"
-                fi
+                echo "TraaAuth 已就绪。授权地址 http://127.0.0.1:${TRAAUTH_PUBLIC_PORT:-8081}，管理与 WebUI 地址 http://127.0.0.1:${TRAAUTH_PORT:-8080}（使用管理员账号登录，首次运行自动引导初始化）。"
                 exit 0 ;;
             unhealthy) break ;;
         esac
         sleep 1
     done
-    echo "服务未就绪。请检查数据、项目和套接字目录权限，运行 docker logs $name 查看日志。" >&2
+    echo "服务未就绪。请检查数据、项目和目录权限，运行 docker logs $name 查看日志。" >&2
     exit 1
 }
 
@@ -44,19 +40,6 @@ fi
     echo '缺少服务入口、工作台或模板，请检查 server/src、server/workbench 和 server/templates。' >&2
     exit 1
 }
-
-if [ -z "${TRAAUTH_SOCKET_VOLUME:-}" ]; then
-    socket_dir=${TRAAUTH_SOCKET_DIR:-/run/traaauth}
-    user=${TRAAUTH_USER:-$(id -u):$(id -g)}
-    if [ ! -d "$socket_dir" ] && ! mkdir -m 700 "$socket_dir" 2>/dev/null; then
-        echo "需要管理员权限为服务账户创建 $socket_dir"
-        sudo install -d -m 700 -o "${user%:*}" -g "${user#*:}" "$socket_dir"
-    fi
-    [ "$(stat -c '%u:%a' "$socket_dir")" = "${user%:*}:700" ] || {
-        echo "请确认 $socket_dir 属于 UID ${user%:*}，权限为 700。" >&2
-        exit 1
-    }
-fi
 
 if [ "${1:-}" = --offline ]; then
     shift
