@@ -7,7 +7,7 @@
 - **前端与桌面端**：Node.js 22+、npm（位于 `client/`）
 - **服务端联调与部署测试**：Linux 或 WSL、Docker 28+、Bash、Python 3
 - **Lua 静态检查**（可选）：Luacheck 1.2.0、StyLua 2.7.0
-- **C11 SDK 构建与格式化**（可选）：CMake、C11 编译器、`libcurl`、`OpenSSL`、`json-c`、`clang-format` 22.1.3
+- **C11 SDK 构建与格式化**（可选）：CMake、C11 编译器、`clang-format` 22.1.3（SDK 零第三方依赖）
 
 ## 仓库目录速览
 

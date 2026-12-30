@@ -170,7 +170,7 @@ export function SoftwarePageView({
 
   const currentFilters = pageFilters[pageMeta.id] || pageFilters[pageMeta.slug] || {}
 
-  const bundle = useMemo<{ code?: string; html?: string; compileError?: string } | null>(() => {
+  const bundle = useMemo<{ code?: string; compileError?: string } | null>(() => {
     if (!mergedFiles || !sandboxRuntime) return null
     return sandboxRuntime.compileUiBundle(entryRelPath, mergedFiles, ++mountSeqRef.current)
     // eslint-disable-next-line react-hooks/exhaustive-deps

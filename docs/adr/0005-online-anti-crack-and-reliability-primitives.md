@@ -27,14 +27,14 @@
   - `config.lua` 新增 `block_vm`、`block_debugger`、`require_attestation`、`attestation_action`（`disconnect` / `degrade`）、`attest_secret`、`attest_digests`（最多 8 项）、`attest_probes`（最多 32 项 `{ offset, length, digest }`）与 `vault_secret`。
   - 开启 `require_attestation` 时，心跳推送附带随机挑战；配置 `attest_probes` 时随机抽检区间并下发 `offset`/`length`，终端通过 `confirm.attest_proof` 回传 HMAC-SHA256 证明（支持 `HMAC(secret, nonce)`、`HMAC(secret, nonce:digest)` 或区间抽检 `HMAC(secret, nonce:offset:length:digest)` 常量时间比对）。
   - 失败处置支持两种策略：`disconnect` 通过宿主 `ctx.live.delete(key, true)` 在 403 事务回滚后立即清理在线槽位并踢下线；`degrade` 返回 200 保持在线但静默标脏会话（`tainted = true`），提高逆向定位校验点的成本。
-- **可编辑动态密钥库与拆分执行（[`backend/vault.lua`](../../server/templates/backend/vault.lua)）**：
+- **可编辑动态密钥库与拆分执行（原 `backend/vault.lua`，已随精简移除）**：
   - 提供 `public.fetch_secret`（按 `scope` 与可选 `ent:` 权益动态派生会话密钥，永不落盘）与 `public.compute`（将关键参数派生/计算留在服务端）；对已标脏会话静默返回 200 与不可用伪密钥或降级计算结果。
   - 宿主运行时提供 `ctx.hmac_sha256(key, text)` 与 `ctx.live.delete(key, on_reject?)` 原语。
 - **C11 与 Lua SDK 协同加固**：
-  - C11 新增 [`shield.h`](../../sdk/c/include/traaauth/shield.h)（`traa_cleanse`、`traa_unmask_key`、`traa_hash_region`、`traa_hmac_sha256_hex`）与 [`fingerprint.h`](../../sdk/c/include/traaauth/fingerprint.h)（跨平台采集含 `tpm` 的硬件因子与 VM/调试器/Hook 信号，本地 SHA-256 哈希后通过 `traa_login_with_profile` 登录），提供 `on_attest` / `on_attest_range` 回调及 `traa_preauth_call`/`traa_authenticate`/`traa_login_password`/`traa_login_token`/`traa_login_anonymous` 封装（示例见 `examples/account.c`）。
+  - C11 新增防破解原语（原 `shield.h`，现并入 [`crypto.h`](../../sdk/c/include/traaauth/crypto.h) 与 [`client.h`](../../sdk/c/include/traaauth/client.h)）：`traa_cleanse`、`traa_unmask_key`、`traa_hash_region`、`traa_hmac_sha256_hex`，以及 [`fingerprint.h`](../../sdk/c/include/traaauth/fingerprint.h)（跨平台采集含 `tpm` 的硬件因子与 VM/调试器/Hook 信号，本地 SHA-256 哈希后通过 `traa_login_with_profile` 登录），提供 `on_attest` / `on_attest_range` 回调及 `traa_preauth_call`/`traa_authenticate`/`traa_login_password`/`traa_login_token`/`traa_login_anonymous` 封装（示例见 `examples/account.c`）。
   - Lua SDK 新增 `sdk.hmac_sha256_hex`、`options.on_attest(nonce, tag, attest)`、`client.login(key, device, extra)` 及 `client.preauth`/`authenticate`/`register`/`claim_license`/`renew_license`/`self_unbind`/`change_password`/`cloud_config`/`login_password`/`login_token`/`login_anonymous` 封装（示例见 `sdk/lua/account.lua`）。
 
-### 2. Webhook 持久化重试队列与出站 SSRF 防护（[`core/webhooks.lua`](../../server/src/core/webhooks.lua)）
+### 2. Webhook 持久化重试队列与出站 SSRF 防护（原 `core/webhooks.lua`，已移除）
 
 - 新增 Tarantool `webhook_deliveries` 持久化空间（含 `by_hook`、`by_app`、`by_retry` 索引），单软件最多保留 200 条记录。
 - 后台 worker 按 `5s → 30s → 120s → 600s` 退避最多重试 5 次；新增 `GET /api/apps/:id/webhooks/:wid/deliveries` 与 `POST /api/apps/:id/webhooks/:wid/deliveries/:did/replay`，并在模板「软件设置 → Webhook」中提供投递记录抽屉与一键重放。

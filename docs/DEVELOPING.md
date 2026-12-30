@@ -70,7 +70,7 @@ npm run dev
 | 输入/输出与指令预算 | `limits` | public 16 KiB / 20 万指令，manage 256 KiB / 600 万指令与 4 秒 slice 生效 |
 | 数据、权限、管理路由与策略 | `data activity manage management` | 声明式权限默认拒绝、原文冲突、分页、有效期、设备与并发上限 |
 | 公开协议与限流 | `hpke encrypted online throttle` | 登录、自动确认、错误终态、断线重登与握手令牌桶 |
-| C11 SDK 与协议互通 | [构建示例、CTest 与 sdk-c](../sdk/c/README.md#开发验证) | CTest `lifecycle` / `protocol` 全部通过；`sdk-c` 套件联调通过 |
+| C11 SDK 与协议互通 | [构建示例、CTest 与 sdk-c](../sdk/c/README.md#构建与验证) | CTest `lifecycle` / `protocol` 全部通过；`sdk-c` 套件联调通过 |
 | 安装与备份恢复 | `bash server/tests/live.sh deployment` | 原目录重启与独立目录恢复后，软件 ID、签名公钥与卡密一致 |
 
 ## 本地检查
@@ -92,4 +92,4 @@ npm run dev
 
 ## 实时通信验证与容量评估
 
-[历史测量和限制](ENGINEERING.md#实时通信测量)记录短时回环测试的负载、延迟和适用范围。评估生产容量时，请按实际网络、反向代理、业务脚本与峰值并发重新实测。
+[历史测量和限制](ENGINEERING.md#实时通信参考)记录短时回环测试的负载、延迟和适用范围。评估生产容量时，请按实际网络、反向代理、业务脚本与峰值并发重新实测。

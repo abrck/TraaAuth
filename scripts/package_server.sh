@@ -20,7 +20,7 @@ for file in "${sdk[@]}"; do
 done
 cp --parents -- "${sdk[@]}" "$stage/TraaAuth"
 # 只在完整仓库中提供依赖服务端测试目录的操作步骤。
-sed -i '/^完整源码另可通过/,$d' "$stage/TraaAuth/sdk/c/README.md"
+sed -i '/^真实服务端联调/,$d' "$stage/TraaAuth/sdk/c/README.md"
 (
     cd "$stage"
     zip -q -r TraaAuth-SDK.zip TraaAuth

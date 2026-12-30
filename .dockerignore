@@ -2,7 +2,6 @@
 !server/src/*.lua
 !server/src/core/*.lua
 !server/src/routes/*.lua
-!sdk/c/**
 **/.git
 **/.env*
 **/.ssh

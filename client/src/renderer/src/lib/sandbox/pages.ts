@@ -16,8 +16,8 @@ const VALID_REQUIRES = new Set<string>(['password', 'key'])
 
 /**
  * 发现软件项目中 ui/pages/ 下的所有可运行页面文件：
- * - 顶层文件：ui/pages/<name>.{tsx,jsx,html}
- * - 目录入口：ui/pages/<dir>/index.{tsx,jsx,html}
+ * - 顶层文件：ui/pages/<name>.{tsx,jsx}
+ * - 目录入口：ui/pages/<dir>/index.{tsx,jsx}
  * 任意以下划线 `_` 开头的路径段视为私有辅助模块，不作为侧栏页面挂载。
  */
 export function discoverSoftwarePagePaths(softwareId: string, entries: string[]): string[] {

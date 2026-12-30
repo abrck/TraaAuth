@@ -1,5 +1,7 @@
 # ADR-0002：从单路由 `/api/manage` 迁移至 RESTful 管理 API 与声明式权限
 
+> 注：本记录保留历史决策背景。后续精简已移除开放 API Key、Webhook 与底层业务数据路由，当前路由以 [server/API.md](../../server/API.md) 与源码为准。
+
 - **状态**：已采纳
 - **日期**：2026-12
 

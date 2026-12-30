@@ -207,10 +207,6 @@ export function maskSecret(value?: string | null): string {
   return `•••• ${chars.slice(-4).join('')}`
 }
 
-export function localTimezoneOffsetMinutes(): number {
-  return -new Date().getTimezoneOffset()
-}
-
 export function parseOptionalNumber(raw: string): number | undefined {
   const t = raw.trim()
   if (!t) return undefined

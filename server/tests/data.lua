@@ -317,7 +317,7 @@ do
     assert(not r2 and s2 == 500)
     local _, s3, r3 = apps.public(app.id, "logout", { v = 1 / 0 }, {})
     assert(s3 == 400 and tostring(r3):find("有效的 JSON 参数", 1, true), tostring(r3))
-    local _, s4, r4 = apps.invoke(app.id, "activity", { v = 0 / 0 }, { revision = app.revision })
+    local _, s4, r4 = apps.invoke(app.id, "dashboard", { v = 0 / 0 }, { revision = app.revision })
     assert(s4 == 400 and tostring(r4):find("有效的 JSON 参数", 1, true), tostring(r4))
     require("core.store").delete(app.id)
     print("NaN/Inf and non-UTF-8 data rejected at storage and response boundaries")

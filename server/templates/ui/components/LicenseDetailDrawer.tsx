@@ -179,7 +179,7 @@ export function LicenseDetailDrawer({
                   variant="outline"
                   onClick={() => {
                     onClose()
-                    void traa.navigate('sessions', { license: card.id })
+                    void traa.navigate('devices', { license: card.id, tab: 'sessions' })
                   }}
                 >
                   查看会话
@@ -189,20 +189,10 @@ export function LicenseDetailDrawer({
                   variant="outline"
                   onClick={() => {
                     onClose()
-                    void traa.navigate('devices', { license: card.id })
+                    void traa.navigate('devices', { license: card.id, tab: 'devices' })
                   }}
                 >
                   查看设备
-                </Button>
-                <Button
-                  size="xs"
-                  variant="outline"
-                  onClick={() => {
-                    onClose()
-                    void traa.navigate('audit', { license: card.id })
-                  }}
-                >
-                  查看操作记录
                 </Button>
               </div>
 

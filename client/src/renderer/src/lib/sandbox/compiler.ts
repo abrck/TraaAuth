@@ -6,10 +6,6 @@ export function escapeScriptClose(code: string): string {
   return code.replace(/<\/script/gi, '<\\/script')
 }
 
-export function getSandboxRuntimeCss(): string {
-  return sandboxRuntimeCss
-}
-
 export function compileTsxModule(source: string): { code?: string; error?: string } {
   try {
     const result = transform(source, {
