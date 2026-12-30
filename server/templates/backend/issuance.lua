@@ -70,18 +70,6 @@ local function resolve_owner(ctx, raw)
     return uname
 end
 
-local function validate_duration(ctx, input)
-    if input.days ~= nil then
-        validate.integer(ctx, input.days, 1, 36500, "有效天数")
-    end
-    if input.hours ~= nil then
-        if input.days ~= nil then
-            ctx.reject(400, "不能同时指定小时和天数")
-        end
-        validate.integer(ctx, input.hours, 1, 876000, "有效小时")
-    end
-end
-
 local function checked_key(ctx, key)
     if type(key) ~= "string" or #key < 1 or #key > 128 or key:find("[%c%s,]") then
         ctx.reject(400, "卡密须为 1–128 字节，不能包含空白、逗号或控制字符")
@@ -125,7 +113,6 @@ local function generate(ctx, count, spec_override)
     local input = spec_override or ctx.input
     validate.integer(ctx, count, 1, 100, "单次提交数量")
     local effective = apply_card_type_defaults(ctx, input)
-    validate_duration(ctx, effective)
     local owner = resolve_owner(ctx, effective.owner)
     local length = validate.integer(ctx, effective.length or 16, 8, 64, "卡密长度")
     local prefix = effective.prefix or ""
@@ -141,10 +128,8 @@ local function generate(ctx, count, spec_override)
     for _ = 1, count do
         local card = {
             created = ctx.now,
-            days = effective.days,
             hours = effective.hours,
             unbinds = 1,
-            origin = "generate",
             owner = owner,
         }
         properties(ctx, card, effective)
@@ -189,7 +174,7 @@ local function edit(ctx, card)
     local limit, unbinds, note = card.max_devices, card.unbinds or 0, card.note or ""
     local old_card_type, old_owner = card.card_type_id or "", card.owner or ""
     local old_meta = canonical(card.metadata or {})
-    local days, hours, expires = card.days, card.hours, card.expires
+    local hours, expires = card.hours, card.expires
     properties(ctx, card, input)
     if input.owner ~= nil then
         if type(input.owner) ~= "string" then
@@ -211,7 +196,7 @@ local function edit(ctx, card)
     local adjust = input.adjust or "keep"
     if adjust ~= "keep" then
         local amount = validate.integer(ctx, input.amount, 1, 876000, "调整小时数")
-        local original = hours or (days or 0) * 24
+        local original = hours or 0
         local duration = original
         if adjust == "set" then
             duration = amount
@@ -236,11 +221,7 @@ local function edit(ctx, card)
         end
         if duration ~= original then
             validate.integer(ctx, duration, 1, 876000, "有效小时")
-            if days and duration % 24 == 0 then
-                card.days, card.hours = duration / 24, nil
-            else
-                card.days, card.hours = nil, duration
-            end
+            card.hours = duration
         end
     end
     local policy_changed = limit ~= card.max_devices
@@ -250,7 +231,6 @@ local function edit(ctx, card)
     local changed = policy_changed
         or note ~= (card.note or "")
         or old_meta ~= canonical(card.metadata or {})
-        or days ~= card.days
         or hours ~= card.hours
         or expires ~= card.expires
     local invalidate = changed

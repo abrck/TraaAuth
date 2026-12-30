@@ -56,7 +56,6 @@ interface SessionRecord {
   key?: string
   license?: string
   owner?: string
-  user?: string
   device?: string
   ip?: string
   started?: number
@@ -89,8 +88,7 @@ function formatTaintReason(reason?: string): string {
 
 function formatSessionSubject(s: SessionRecord): string {
   if (s.license) return s.license
-  const ownerName = s.owner || s.user
-  if (ownerName) return `账号：${ownerName}`
+  if (s.owner) return `账号：${s.owner}`
   return '—'
 }
 
@@ -191,8 +189,7 @@ export default function DevicesPage() {
         (s.device || '').toLowerCase().includes(q) ||
         (s.ip || '').toLowerCase().includes(q) ||
         (s.key || '').toLowerCase().includes(q) ||
-        (s.owner || '').toLowerCase().includes(q) ||
-        (s.user || '').toLowerCase().includes(q)
+        (s.owner || '').toLowerCase().includes(q)
     )
   }, [sessions, query])
 
@@ -209,7 +206,7 @@ export default function DevicesPage() {
   }, [devices, query])
 
   const renderSubject = (s: SessionRecord) => {
-    const ownerName = s.owner || s.user
+    const ownerName = s.owner
     if (s.license) {
       return (
         <div className="flex flex-wrap items-center gap-1.5">

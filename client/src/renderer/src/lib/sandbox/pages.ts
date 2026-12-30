@@ -78,7 +78,7 @@ export function parseSoftwarePageMeta(
   const lines = source.split(/\r?\n/).slice(0, 24)
   for (const line of lines) {
     const match = line.match(
-      /^\s*(?:\/\/|\/\*|\*|<!--)?\s*@(title|icon|order|perm|requires|description)\s+(.+?)(?:\s*(?:\*\/|-->))?\s*$/i
+      /^\s*(?:\/\/|\/\*|\*)?\s*@(title|icon|order|perm|requires|description)\s+(.+?)(?:\s*\*\/)?\s*$/i
     )
     if (match) {
       meta[match[1].toLowerCase()] = match[2].trim()

@@ -61,8 +61,8 @@ export function formatLicensesExport(
   if (format === 'json') {
     return JSON.stringify(
       cards.map((c) => {
-        const isPermanent = Boolean(c.permanent || (!c.hours && !c.days && !c.expires))
-        const isFixed = Boolean(c.expires && !c.hours && !c.days)
+        const isPermanent = Boolean(c.permanent || (!c.hours && !c.expires))
+        const isFixed = Boolean(c.expires && !c.hours)
         return {
           id: c.id,
           key: c.key,
@@ -71,7 +71,6 @@ export function formatLicensesExport(
           ...(c.card_type_name ? { card_type_name: c.card_type_name } : {}),
           ...(showOwner && c.owner ? { owner: c.owner } : {}),
           ...(c.hours ? { hours: c.hours } : {}),
-          ...(c.days ? { days: c.days } : {}),
           ...(isPermanent ? { permanent: true } : {}),
           ...(isFixed ? { fixed: true } : {}),
           ...(c.activated ? { activated: Math.floor(c.activated) } : {}),
@@ -108,9 +107,9 @@ export function formatLicensesExport(
   return buildCsv(
     headers,
     cards.map((c) => {
-      const isPermanent = Boolean(c.permanent || (!c.hours && !c.days && !c.expires))
-      const isFixed = Boolean(c.expires && !c.hours && !c.days)
-      const hours = c.hours ?? (c.days ? c.days * 24 : '')
+      const isPermanent = Boolean(c.permanent || (!c.hours && !c.expires))
+      const isFixed = Boolean(c.expires && !c.hours)
+      const hours = c.hours ?? ''
       return [
         c.key,
         LICENSE_STATUS_META[c.status]?.label || c.status,

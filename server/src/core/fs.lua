@@ -9,8 +9,6 @@ local data_dir = fio.abspath(os.getenv("TRAAUTH_DATA") or "data")
 local max_resource = 8 * 1024 * 1024
 local uploads = {}
 
-fs.max_size = max_resource
-
 local function hidden(name)
     local lower = name:lower()
     return lower:sub(1, 1) == "."
@@ -509,7 +507,6 @@ function fs.upload_receive(id, request, validator)
         path:match("%.lua$")
         or rel:match("^ui/pages/.+%.tsx$")
         or rel:match("^ui/pages/.+%.jsx$")
-        or rel:match("^ui/pages/.+%.html$")
     then
         if size > 512 * 1024 then
             return nil, 413, "代码不能超过 512 KiB"

@@ -54,21 +54,13 @@ function validate.normalize_username(ctx, raw)
     return trimmed, trimmed:lower()
 end
 
-function validate.auth_mode(ctx)
-    local mode = ctx.settings.auth_mode
-    if mode == "key" or mode == "password" or mode == "mixed" then
-        return mode
-    end
-    return "key"
-end
-
 function validate.supports_key(ctx)
-    local mode = validate.auth_mode(ctx)
+    local mode = ctx.settings.auth_mode
     return mode == "key" or mode == "mixed"
 end
 
 function validate.supports_password(ctx)
-    local mode = validate.auth_mode(ctx)
+    local mode = ctx.settings.auth_mode
     return mode == "password" or mode == "mixed"
 end
 

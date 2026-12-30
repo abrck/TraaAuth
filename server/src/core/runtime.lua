@@ -14,7 +14,7 @@ local channel = require("core.channel")
 local limited, limited_with, compile, reject =
     sandbox.limited, sandbox.limited_with, sandbox.compile, sandbox.reject
 local templates, resources, permissions_cache = {}, {}, {}
--- 终端业务输入 16 KiB；管理 invoke 最多 256 KiB JSON 信封。管理侧批量动作（导入、概览、批量会话失效）
+-- 终端业务输入 16 KiB；管理 invoke 最多 256 KiB JSON 信封。管理侧批量动作（概览、批量会话失效）
 -- 在同类 16 MiB 堆限制下允许最多 600 万条指令，并把 Tarantool 默认 1 秒的 fiber slice 错误时限
 -- 设为单次请求固定 4 秒（set_slice 重置而非 extend 累积）；两者都是有界预算，结果仍在 64 KiB 以内。
 local public_input_limit = 16 * 1024

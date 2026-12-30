@@ -96,7 +96,7 @@ local function matches_card(
     card_type_filter,
     owner_filter
 )
-    local hours = card.hours or (card.days or 0) * 24
+    local hours = card.hours or 0
     return (not status or card.status == status)
         and (not duration or hours == duration)
         and (not since or card.created >= since)

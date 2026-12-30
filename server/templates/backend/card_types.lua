@@ -111,13 +111,6 @@ local function wake_card_type_sessions(ctx, type_id)
     until not cursor
 end
 
-function card_types.get(ctx, id)
-    if type(id) ~= "string" or #id < 1 or #id > 32 or not id:match("^[%w_%-]+$") then
-        return nil
-    end
-    return ctx.data.get(PREFIX .. id)
-end
-
 function card_types.map(ctx)
     local by_id = {}
     for _, item in ipairs(load_all(ctx)) do

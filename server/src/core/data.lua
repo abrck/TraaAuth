@@ -528,11 +528,6 @@ function data.clear_records(id)
     data.clear_indexes(id)
 end
 
-function data.delete_app(id)
-    data.clear(id)
-    data.clear_records(id)
-end
-
 data.finite_json = finite_json
 
 return data

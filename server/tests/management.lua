@@ -135,19 +135,11 @@ do
         assert(preview.changed and box.info.lsn == before)
         assert(checked("edit_license", input).changed == 1)
         local row = read(card)
-        assert(
-            row.days == preview.days
-                and row.hours == preview.hours
-                and row.expires == preview.expires
-        )
+        assert(row.hours == preview.hours and row.expires == preview.expires)
         return row
     end
     local named = checked("issue", { card_type_id = "week", key = "test-named-15" })
-    assert(
-        named.key == "test-named-15"
-            and read(named).unbinds == 1
-            and read(named).origin == "generate"
-    )
+    assert(named.key == "test-named-15" and read(named).unbinds == 1)
     local lsn = box.info.lsn
     local duplicate, code = invoke("issue", { card_type_id = "week", key = named.key })
     assert(not duplicate and code == 409 and box.info.lsn == lsn)
@@ -261,13 +253,13 @@ do
         max_devices = 1,
         unbinds = 3,
     }).item
-    local function verify(policy, days, effect, delta)
+    local function verify(policy, timed, effect, delta)
         opts.unbind_policy = policy
         app = manage(
             "edit",
             { id = app.id, revision = app.revision, name = "Unbind", settings = opts }
         )
-        local card = checked("issue", { card_type_id = days and ct_timed2.id or ct_perm2.id })
+        local card = checked("issue", { card_type_id = timed and ct_timed2.id or ct_perm2.id })
         local function read()
             return checked("licenses", { search = card.key }).items[1]
         end
@@ -301,7 +293,7 @@ do
             )
         else
             assert(after.bound == 1 and after.activated and after.first)
-            if days then
+            if timed then
                 local diff = after.expires - login.expires
                 assert(math.abs(diff - delta) < 0.01, policy .. " delta " .. diff)
             else

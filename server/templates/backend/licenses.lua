@@ -116,7 +116,6 @@ local function preview_license(ctx)
     local card = require_card(ctx, ctx.input.id)
     local changed, invalidate = issuance.edit(ctx, card)
     return {
-        days = card.days,
         hours = card.hours,
         expires = card.expires,
         owner = card.owner,

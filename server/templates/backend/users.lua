@@ -168,17 +168,11 @@ local function load_owned_licenses(ctx, uname)
 end
 
 local function is_permanent(card)
-    return card.expires == nil and card.days == nil and card.hours == nil
+    return card.expires == nil and card.hours == nil
 end
 
 local function card_duration_sec(card)
-    if card.hours then
-        return card.hours * 3600
-    end
-    if card.days then
-        return card.days * 86400
-    end
-    return 0
+    return card.hours and card.hours * 3600 or 0
 end
 
 local function is_card_usable(ctx, card, type_map)
@@ -268,7 +262,6 @@ local function project_license(ctx, id, card, type_map, include_key)
         activated = card.activated,
         expires = card.expires,
         permanent = is_permanent(card),
-        days = card.days,
         hours = card.hours,
         max_devices = card.max_devices ~= nil and card.max_devices or 1,
         unbinds = card.unbinds or 0,
@@ -543,10 +536,9 @@ function users.renew_license(ctx)
     end
 
     if is_permanent(renew_card) then
-        target.days, target.hours, target.expires = nil, nil, nil
+        target.hours, target.expires = nil, nil
     else
         local add_sec = renew_card.hours and (renew_card.hours * 3600)
-            or renew_card.days and (renew_card.days * 86400)
             or math.max(0, (renew_card.expires or 0) - ctx.now)
         if target.expires then
             if target.frozen and target.expires > target.frozen then
@@ -555,13 +547,8 @@ function users.renew_license(ctx)
                 target.expires = math.max(ctx.now, target.expires) + add_sec
             end
         else
-            local total_hours = (target.hours or (target.days or 0) * 24)
+            target.hours = (target.hours or 0)
                 + math.max(1, math.floor((add_sec + 3599) / 3600))
-            if target.days and total_hours % 24 == 0 then
-                target.days, target.hours = total_hours / 24, nil
-            else
-                target.days, target.hours = nil, total_hours
-            end
         end
     end
 
@@ -697,7 +684,7 @@ function users.list(ctx)
 end
 
 function users.detail(ctx)
-    local uname, user = require_user(ctx, ctx.input.id or ctx.input.username)
+    local uname, user = require_user(ctx, ctx.input.id)
     local type_map = card_types.map(ctx)
     local owned = load_owned_licenses(ctx, uname)
     local licenses = {}
@@ -740,7 +727,7 @@ end
 
 function users.edit(ctx)
     local input = ctx.input
-    local uname, user = require_user(ctx, input.id or input.username)
+    local uname, user = require_user(ctx, input.id)
     local invalidate = false
 
     if input.password ~= nil and input.password ~= "" then
@@ -770,7 +757,7 @@ function users.edit(ctx)
 end
 
 function users.ban(ctx)
-    local uname, user = require_user(ctx, ctx.input.id or ctx.input.username)
+    local uname, user = require_user(ctx, ctx.input.id)
     user.banned = true
     ctx.data.set(USER_PREFIX .. uname, user)
     invalidate_owner_sessions(ctx, uname)
@@ -778,14 +765,14 @@ function users.ban(ctx)
 end
 
 function users.unban(ctx)
-    local uname, user = require_user(ctx, ctx.input.id or ctx.input.username)
+    local uname, user = require_user(ctx, ctx.input.id)
     user.banned = false
     ctx.data.set(USER_PREFIX .. uname, user)
     return { item = project_user(ctx, uname, user, card_types.map(ctx)) }
 end
 
 function users.delete(ctx)
-    local uname = require_user(ctx, ctx.input.id or ctx.input.username)
+    local uname = require_user(ctx, ctx.input.id)
     local revoke = ctx.input.revoke_licenses == true
     local owned = load_owned_licenses(ctx, uname)
 

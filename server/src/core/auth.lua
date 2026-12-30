@@ -243,9 +243,12 @@ function auth.initialize()
             format = users_format,
         })
     else
-        local current_fmt = users_space:format()
-        if #current_fmt < #users_format then
-            users_space:format(users_format)
+        local unsupported = "不支持此 admin_users 格式，请使用原版本打开备份"
+        assert(users_space.engine == "memtx" and users_space.temporary == false, unsupported)
+        local saved = users_space:format()
+        assert(#saved == #users_format, unsupported)
+        for i, field in ipairs(users_format) do
+            assert(saved[i].name == field.name and saved[i].type == field.type, unsupported)
         end
     end
     users_space:create_index("primary", { parts = { "id" }, if_not_exists = true })

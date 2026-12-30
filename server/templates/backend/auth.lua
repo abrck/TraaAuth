@@ -45,9 +45,6 @@ local function activate_and_start(ctx, id, card, device, owner, factors, taint)
     local bound_device = devices.bind(ctx, card, device, limit, factors, id, matched_device)
     if not card.activated then
         card.activated = ctx.now
-        if card.days then
-            card.expires = ctx.now + card.days * 86400
-        end
         if card.hours then
             card.expires = ctx.now + card.hours * 3600
         end
@@ -184,4 +181,4 @@ local function unbind(ctx)
     return { unbound = true, remaining = card.unbinds }
 end
 
-return { login = login, check_license = entitlement.check_license, unbind = unbind }
+return { login = login, unbind = unbind }

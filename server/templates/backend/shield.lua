@@ -35,18 +35,6 @@ local function ct_equal(a, b)
     return diff == 0
 end
 
-local function extract_profile_parts(saved)
-    if type(saved) ~= "table" then
-        return nil, nil, 0
-    end
-    if type(saved.current) == "table" then
-        local baseline = type(saved.baseline) == "table" and saved.baseline or saved.current
-        return saved.current, baseline, tonumber(saved.drift_count) or 0
-    end
-    -- 兼容旧版平铺结构：把旧画像同时视为 current 与 baseline。
-    return saved, saved, 0
-end
-
 local function factors_equal(a, b)
     for key in pairs(FACTOR_WEIGHTS) do
         if a[key] ~= b[key] then
@@ -120,8 +108,14 @@ function shield.match_bound(ctx, card, factors)
     local threshold = ctx.settings.fuzzy_device_threshold or defaults.fuzzy_device_threshold
     local best_id, best_score = nil, 0
     for _, dev_id in ipairs(card.devices or {}) do
-        local current, baseline, drift_count = extract_profile_parts(card.device_profiles[dev_id])
-        if current then
+        local profile = card.device_profiles[dev_id]
+        if
+            type(profile) == "table"
+            and type(profile.current) == "table"
+            and type(profile.baseline) == "table"
+        then
+            local current, baseline = profile.current, profile.baseline
+            local drift_count = tonumber(profile.drift_count) or 0
             local cur_score = shield.similarity(factors, current)
             local base_score = shield.similarity(factors, baseline)
             local exact_cur = factors_equal(factors, current)
@@ -156,7 +150,8 @@ function shield.merge_profile(card, dev_id, factors)
         }
         return
     end
-    local current, baseline, drift_count = extract_profile_parts(existing)
+    local current, baseline = existing.current, existing.baseline
+    local drift_count = existing.drift_count or 0
     local next_current = {}
     local changed = false
     for key in pairs(FACTOR_WEIGHTS) do

@@ -64,7 +64,7 @@ import { useAppStore } from '@/store/useAppStore'
 import type { AdminUser, MemberPermissions, PermissionCapability } from '@shared/types'
 
 const CAPABILITY_ITEMS: Array<{ key: PermissionCapability; label: string; desc: string }> = [
-  { key: 'licenses', label: '卡密管理', desc: '生成、导入、续期、冻结、封禁、删除卡密' },
+  { key: 'licenses', label: '卡密管理', desc: '生成、续期、冻结、封禁、删除卡密' },
   { key: 'sessions', label: '会话与设备', desc: '查看在线会话、绑定设备、解绑与远程调用客户端' },
   { key: 'settings', label: '软件设置', desc: '修改软件选项、启停与查看 SDK 接入' },
   { key: 'resources', label: '资源与数据', desc: '编辑页面/源码/资源、业务数据与运行诊断' },

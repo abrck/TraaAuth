@@ -3,20 +3,8 @@ export type LicenseStatus = 'unused' | 'active' | 'expired' | 'frozen' | 'banned
 export type AuthMode = 'key' | 'password' | 'mixed'
 
 export function resolveAuthMode(settings?: Record<string, unknown> | null): AuthMode {
-  if (!settings) return 'key'
-  if (
-    settings.auth_mode === 'key' ||
-    settings.auth_mode === 'password' ||
-    settings.auth_mode === 'mixed'
-  ) {
-    return settings.auth_mode
-  }
-  const legacy = settings.auth_methods as { key?: boolean; password?: boolean } | undefined
-  if (legacy && typeof legacy === 'object') {
-    if (legacy.key && legacy.password) return 'mixed'
-    if (legacy.password) return 'password'
-  }
-  return 'key'
+  const mode = settings?.auth_mode
+  return mode === 'password' || mode === 'mixed' ? mode : 'key'
 }
 
 export function isPasswordAuthEnabled(settings?: Record<string, unknown> | null): boolean {
@@ -34,7 +22,6 @@ export interface LicenseRecord {
   expires?: number | null
   permanent?: boolean
   hours?: number | null
-  days?: number | null
   bound?: number
   max_devices?: number
   sessions?: number
@@ -172,12 +159,11 @@ export function formatUnixDate(seconds?: number | null): string {
 }
 
 export function formatLicenseExpiry(
-  card: Pick<LicenseRecord, 'expires' | 'hours' | 'days' | 'permanent'>
+  card: Pick<LicenseRecord, 'expires' | 'hours' | 'permanent'>
 ): string {
   if (card.permanent) return '永久'
   if (card.expires) return formatUnixTime(card.expires)
   if (card.hours) return `${card.hours}h`
-  if (card.days) return `${card.days}天`
   return '永久'
 }
 

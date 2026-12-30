@@ -290,7 +290,7 @@ export function SettingsPolicyForm({
               <FieldDescription>
                 {form.attestationAction === 'disconnect'
                   ? '心跳完整性校验失败时立即踢下线并返回 403'
-                  : '保持在线但标脏会话，密钥库与远端计算静默返回降级结果'}
+                  : '保持在线但静默标脏会话，会话按降级状态继续运行'}
               </FieldDescription>
             </Field>
           </div>

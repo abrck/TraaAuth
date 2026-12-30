@@ -17,6 +17,12 @@ function channel.initialize()
     }
     local keys = box.space.service_identity
     if keys then
+        assert(keys.engine == "memtx" and keys.temporary == false, unsupported)
+        local saved = keys:format()
+        assert(#saved == #format, unsupported)
+        for i, field in ipairs(format) do
+            assert(saved[i].name == field.name and saved[i].type == field.type, unsupported)
+        end
         local primary = keys.index.primary
         assert(
             primary
@@ -25,8 +31,6 @@ function channel.initialize()
                 and primary.parts[1].type == "string",
             unsupported
         )
-        -- 旧版空间没有显式格式；按现有行校验后固定格式，字段不符直接拒绝启动。
-        assert(pcall(keys.format, keys, format), unsupported)
     else
         keys = box.schema.space.create("service_identity", { format = format })
         keys:create_index("primary", { parts = { 1, "string" } })

@@ -146,17 +146,8 @@ export function hasPermission(
 }
 
 export function resolveSoftwareAuthMode(software?: SoftwareSummary | null): AuthMode {
-  const settings = software?.settings
-  if (!settings) return 'key'
-  if (settings.auth_mode === 'key' || settings.auth_mode === 'password' || settings.auth_mode === 'mixed') {
-    return settings.auth_mode
-  }
-  const legacy = settings.auth_methods as { key?: boolean; password?: boolean } | undefined
-  if (legacy && typeof legacy === 'object') {
-    if (legacy.key && legacy.password) return 'mixed'
-    if (legacy.password) return 'password'
-  }
-  return 'key'
+  const mode = software?.settings?.auth_mode
+  return mode === 'password' || mode === 'mixed' ? mode : 'key'
 }
 
 export function canSeeSoftwarePage(

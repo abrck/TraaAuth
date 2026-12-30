@@ -34,7 +34,7 @@ export function formatBytes(bytes?: number | null): string {
 export function csvEscapeCell(raw: unknown): string {
   if (raw === null || raw === undefined) return ''
   let text = String(raw)
-  // 防公式注入（与服务端 CSV 导入剥离前导 ' 对称）
+  // 防表格公式注入
   if (/^[=+\-@\t\r']/.test(text)) {
     text = `'${text}`
   }
