@@ -26,16 +26,21 @@ else
         trap - EXIT
     fi
     image=tarantool/tarantool:3.9.0@sha256:e65502842723a7bad0c7a4c233ba2fed24cd94f90428a0d9882e170bec16fb5e
-    set -- -v "$PWD/src/core:/work/core:ro" -v "$PWD/src/init.lua:/work/init.lua:ro" \
-        -v "$PWD/src/apps.lua:/work/apps.lua:ro" -v "$PWD/.rocks:/work/.rocks:ro" -v "${PWD%/*}/sdk:/work/sdk:ro"
+    set -- -v "$PWD/src/core:/work/core:ro" -v "$PWD/src/routes:/work/routes:ro" \
+        -v "$PWD/src/init.lua:/work/init.lua:ro" -v "$PWD/src/apps.lua:/work/apps.lua:ro" \
+        -v "$PWD/.rocks:/work/.rocks:ro" -v "${PWD%/*}/sdk:/work/sdk:ro"
 fi
 set -- "$@" -p "127.0.0.1:${TRAAUTH_PUBLIC_PORT:-8081}:8081" -e TRAAUTH_PUBLIC_HOST=0.0.0.0
-for directory in templates templates/ui templates/backend templates/config workbench; do
+for directory in templates templates/ui templates/backend; do
     if [ -L "$directory" ] || [ ! -d "$directory" ]; then
-        echo "请检查工作台和模板目录 $directory" >&2
+        echo "请检查模板目录 $directory" >&2
         exit 1
     fi
 done
+if [ -L templates/config.lua ] || [ ! -f templates/config.lua ]; then
+    echo "请检查模板文件 templates/config.lua" >&2
+    exit 1
+fi
 health='curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8081/health && curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8080/health'
 set -- "$@" -p "127.0.0.1:${TRAAUTH_PORT:-8080}:8080" -e TRAAUTH_ADMIN_USER -e TRAAUTH_ADMIN_PASS
 if [ -d "$PWD/web" ] && [ -f "$PWD/web/index.html" ]; then
@@ -53,6 +58,6 @@ exec docker run --rm --name "${TRAAUTH_CONTAINER:-traaauth}" --entrypoint env \
     -e 'LUA_PATH=/work/.rocks/share/tarantool/?.lua;;' -e 'LUA_CPATH=/work/.rocks/lib/tarantool/?.so;;' \
     -v "$PWD/templates/ui:/work/templates/ui:ro" \
     -v "$PWD/templates/backend:/work/templates/backend:ro" \
-    -v "$PWD/templates/config:/work/templates/config:ro" \
-    -v "$PWD/workbench:/work/workbench:rw" -v "$PWD/resources:/work/resources:rw" -v "$data:/data:rw" -w /work \
+    -v "$PWD/templates/config.lua:/work/templates/config.lua:ro" \
+    -v "$PWD/resources:/work/resources:rw" -v "$data:/data:rw" -w /work \
     "$image" -u TT_INSTANCE_NAME -u TT_CONFIG tarantool init.lua

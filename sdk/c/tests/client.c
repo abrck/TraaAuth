@@ -1,3 +1,4 @@
+#define TRAAAUTH_IMPLEMENTATION
 #include "traaauth.h"
 #include <stdio.h>
 #include <string.h>
@@ -9,587 +10,323 @@
             return 1;                                                          \
         }                                                                      \
     } while (0)
+
 int register_version(traa_client* client, traa_handler_fn fn);
 
-static const char* echo(const char* params, void* user) {
+static const char* echo_cb(const char* params, void* user) {
     (void)user;
     return params;
 }
-static const char* notice(const char* params, void* user) {
+static const char* notice_cb(const char* params, void* user) {
     if (!strcmp(params, "{}"))
         (*(int*)user)++;
     return "{}";
 }
-static const char* version(const char* params, void* user) {
+static const char* version_cb(const char* params, void* user) {
     (void)params;
     return (const char*)user;
 }
-static json_object* dispatch(traa_client* c, json_object* msg) {
-    json_object* reply= json_object_new_object();
-    traa_detail_dispatch(c, msg, reply);
-    return reply;
+
+static int hex_decode(const char* hex, unsigned char* out, size_t out_len) {
+    if (strlen(hex) != out_len * 2)
+        return 0;
+    for (size_t i= 0; i < out_len; i++) {
+        unsigned hi= 0, lo= 0;
+        char c1= hex[i * 2], c2= hex[i * 2 + 1];
+        if (c1 >= '0' && c1 <= '9')
+            hi= (unsigned)(c1 - '0');
+        else if (c1 >= 'a' && c1 <= 'f')
+            hi= (unsigned)(c1 - 'a' + 10);
+        else
+            return 0;
+        if (c2 >= '0' && c2 <= '9')
+            lo= (unsigned)(c2 - '0');
+        else if (c2 >= 'a' && c2 <= 'f')
+            lo= (unsigned)(c2 - 'a' + 10);
+        else
+            return 0;
+        out[i]= (unsigned char)((hi << 4) | lo);
+    }
+    return 1;
 }
-/* 字段缺失时 text_field 返回 NULL，先判空再比较，避免回归时直接崩溃。 */
-static int text_is(json_object* obj, const char* key, const char* want) {
-    const char* v= traa_detail_text_field(obj, key);
-    return v && !strcmp(v, want);
+
+static int hpke_open_test(const unsigned char enc[32],
+                          const unsigned char skR[32],
+                          const unsigned char pkR[32],
+                          const unsigned char* info, size_t info_len,
+                          const unsigned char* ct, size_t ct_len,
+                          unsigned char* pt, traa_hpke_ctx* out_ctx) {
+    static const unsigned char kem[5]= {'K', 'E', 'M', 0x00, 0x20};
+    unsigned char dh[32], prk[32], kctx[64], ss[32];
+    crypto_x25519(dh, skR, enc);
+    memcpy(kctx, enc, 32);
+    memcpy(kctx + 32, pkR, 32);
+    if (!traa_hpke_extract(kem, 5, NULL, 0, "eae_prk", dh, 32, prk) ||
+        !traa_hpke_expand(kem, 5, prk, "shared_secret", kctx, 64, ss, 32) ||
+        !traa_hpke_schedule(out_ctx, ss, info, info_len))
+        return 0;
+    crypto_aead_ctx aead;
+    crypto_aead_init_ietf(&aead, out_ctx->key, out_ctx->base_nonce);
+    return crypto_aead_read(&aead, pt, ct + ct_len - 16, NULL, 0, ct,
+                            ct_len - 16) == 0;
 }
-/* 用临时 Ed25519 密钥按协议格式构造签名 offer。 */
-static json_object* signed_offer(EVP_PKEY* key, const unsigned char pub[32],
-                                 long long expires) {
-    /* 签名原文：前缀、零字节分隔、接收方公钥、十进制到期时间。 */
+
+static int make_signed_offer(const unsigned char sk[64],
+                             const unsigned char pub[32], long long expires,
+                             char* out, size_t cap) {
     unsigned char msg[sizeof("TraaAuth/3 signing") + 32 + 24]=
         "TraaAuth/3 signing";
     size_t off= sizeof("TraaAuth/3 signing");
     memcpy(msg + off, pub, 32);
     off+= 32;
-    int digits= snprintf((char*)msg + off, 24, "%lld", (long long)expires);
+    int digits= snprintf((char*)msg + off, 24, "%lld", expires);
+    if (digits <= 0)
+        return 0;
     unsigned char sig[64];
-    size_t n= sizeof(sig);
-    EVP_MD_CTX* ctx= EVP_MD_CTX_new();
-    if (!ctx || digits <= 0 ||
-        EVP_DigestSignInit(ctx, NULL, NULL, NULL, key) != 1 ||
-        EVP_DigestSign(ctx, sig, &n, msg, off + (size_t)digits) != 1 ||
-        n != sizeof(sig)) {
-        EVP_MD_CTX_free(ctx);
-        return NULL;
-    }
-    EVP_MD_CTX_free(ctx);
-    char text[128];
-    json_object* offer= json_object_new_object();
-    int keylen= EVP_EncodeBlock((unsigned char*)text, pub, 32);
-    json_object_object_add(offer, "key",
-                           json_object_new_string_len(text, keylen));
-    int siglen= EVP_EncodeBlock((unsigned char*)text, sig, 64);
-    json_object_object_add(offer, "signature",
-                           json_object_new_string_len(text, siglen));
-    json_object_object_add(offer, "expires", json_object_new_int64(expires));
-    return offer;
+    crypto_ed25519_sign(sig, sk, msg, off + (size_t)digits);
+    char k64[64], s64[128], exp_s[32];
+    traa_b64_encode(k64, pub, 32);
+    traa_b64_encode(s64, sig, 64);
+    snprintf(exp_s, sizeof(exp_s), "%lld", expires);
+    int n=
+        mjson_snprintf(out, cap, "{\"key\":%Q,\"signature\":%Q,\"expires\":%s}",
+                       k64, s64, exp_s);
+    return n > 0 && (size_t)n < cap;
 }
-/* 无连接覆盖：Base64 规范校验、offer 验签、密封与 AEAD 防篡改。 */
+
 static int crypto_cases(void) {
+    unsigned char a_sk[32], a_pk[32], b_sk[32], b_pk[32], ss1[32], ss2[32],
+        exp_apk[32], exp_bpk[32], exp_ss[32];
+    CHECK(hex_decode("77076d0a7318a57d3c16c17251b26645df4c2f87ebc0992ab177fba51"
+                     "db92c2a",
+                     a_sk, 32));
+    CHECK(hex_decode("8520f0098930a754748b7ddcb43ef75a0dbf3a0d26381af4eba4a98ea"
+                     "a9b4e6a",
+                     exp_apk, 32));
+    CHECK(hex_decode("5dab087e624a8a4b79e17f8b83800ee66f3bb1292618b6fd1c2f8b27f"
+                     "f88e0eb",
+                     b_sk, 32));
+    CHECK(hex_decode("de9edb7d7b7dc1b4d35b61c2ece435373f8343c85b78674dadfc7e146"
+                     "f882b4f",
+                     exp_bpk, 32));
+    CHECK(hex_decode("4a5d9d5ba4ce2de1728e3bf480350f25e07e21c947d19e3376f09b3c1"
+                     "e161742",
+                     exp_ss, 32));
+    crypto_x25519_public_key(a_pk, a_sk);
+    crypto_x25519_public_key(b_pk, b_sk);
+    crypto_x25519(ss1, a_sk, b_pk);
+    crypto_x25519(ss2, b_sk, a_pk);
+    CHECK(!memcmp(a_pk, exp_apk, 32) && !memcmp(b_pk, exp_bpk, 32) &&
+          !memcmp(ss1, exp_ss, 32) && !memcmp(ss2, exp_ss, 32));
+
+    unsigned char seed[32], pk[32], sk[64], sig[64], exp_pk[32], exp_sig[64];
+    CHECK(hex_decode("9d61b19deffd5a60ba844af492ec2cc44449c5697b326919703bac031"
+                     "cae7f60",
+                     seed, 32));
+    CHECK(hex_decode("d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f"
+                     "707511a",
+                     exp_pk, 32));
+    CHECK(hex_decode("e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e0652"
+                     "2490155"
+                     "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438"
+                     "e7a100b",
+                     exp_sig, 64));
+    crypto_ed25519_key_pair(sk, pk, seed);
+    CHECK(!memcmp(pk, exp_pk, 32));
+    crypto_ed25519_sign(sig, sk, (const unsigned char*)"", 0);
+    CHECK(!memcmp(sig, exp_sig, 64));
+    CHECK(crypto_ed25519_check(sig, pk, (const unsigned char*)"", 0) == 0);
+    sig[0]^= 1;
+    CHECK(crypto_ed25519_check(sig, pk, (const unsigned char*)"", 0) != 0);
+
+    unsigned char key[32], nonce[12], aad[12], exp_tag[16], tag[16];
+    CHECK(hex_decode("808182838485868788898a8b8c8d8e8f909192939495969798999a9b9"
+                     "c9d9e9f",
+                     key, 32));
+    CHECK(hex_decode("070000004041424344454647", nonce, 12));
+    CHECK(hex_decode("50515253c0c1c2c3c4c5c6c7", aad, 12));
+    CHECK(hex_decode("1ae10b594f09e26a7e902ecbd0600691", exp_tag, 16));
+    const char* pt=
+        "Ladies and Gentlemen of the class of '99: If I could offer you only "
+        "one tip for the future, sunscreen would be it.";
+    size_t plen= strlen(pt);
+    unsigned char ct[128], dec[128];
+    crypto_aead_ctx aead;
+    crypto_aead_init_ietf(&aead, key, nonce);
+    crypto_aead_write(&aead, ct, tag, aad, sizeof(aad),
+                      (const unsigned char*)pt, plen);
+    CHECK(!memcmp(tag, exp_tag, 16));
+    crypto_aead_init_ietf(&aead, key, nonce);
+    CHECK(crypto_aead_read(&aead, dec, tag, aad, sizeof(aad), ct, plen) == 0 &&
+          !memcmp(dec, pt, plen));
+    tag[0]^= 1;
+    crypto_aead_init_ietf(&aead, key, nonce);
+    CHECK(crypto_aead_read(&aead, dec, tag, aad, sizeof(aad), ct, plen) != 0);
+
     size_t n= 0;
-    unsigned char* raw= traa_detail_unbase64("TQ==", &n);
+    unsigned char* raw= traa_b64_decode("TQ==", 4, &n);
     CHECK(raw && n == 1 && raw[0] == 'M');
-    free(raw);
-    CHECK(!traa_detail_unbase64("AB==", &n) && /* 非规范填充位 */
-          !traa_detail_unbase64("A A=", &n) && /* 带空白 */
-          !traa_detail_unbase64("AAA", &n) &&  /* 长度非 4 的倍数 */
-          !traa_detail_unbase64("", &n));      /* 空串 */
-    EVP_PKEY_CTX* pctx= EVP_PKEY_CTX_new_from_name(NULL, "ED25519", NULL);
-    EVP_PKEY* key= NULL;
-    CHECK(pctx && EVP_PKEY_keygen_init(pctx) > 0 &&
-          EVP_PKEY_keygen(pctx, &key) > 0);
-    EVP_PKEY_CTX_free(pctx);
-    unsigned char pin[32];
-    size_t pinlen= sizeof(pin);
-    CHECK(EVP_PKEY_get_raw_public_key(key, pin, &pinlen) == 1 &&
-          pinlen == sizeof(pin));
-    traa_detail_wire w;
+    TRAA_FREE(raw);
+    CHECK(!traa_b64_decode("AB==", 4, &n) && !traa_b64_decode("A A=", 4, &n) &&
+          !traa_b64_decode("AAA", 3, &n) && !traa_b64_decode("", 0, &n));
+
+    unsigned char s2[32], pin[32], sk2[64];
+    CHECK(traa_random_bytes(s2, 32));
+    crypto_ed25519_key_pair(sk2, pin, s2);
+    traa_wire w;
     memset(&w, 0, sizeof(w));
-    memcpy(w.pin, pin, sizeof(pin));
-    json_object* offer= signed_offer(key, pin, time(NULL) + 60);
-    CHECK(offer && traa_detail_verify_offer(&w, offer) &&
-          !memcmp(w.receiver, pin, sizeof(pin)));
-    json_object_put(offer);
-    /* 篡改 key、签名或签名长度、到期时间都被拒绝。 */
-    offer= signed_offer(key, pin, time(NULL) + 60);
-    CHECK(offer);
-    char* text= (char*)json_object_get_string(traa_detail_field(offer, "key"));
-    text[0]= text[0] == 'A' ? 'B' : 'A';
-    CHECK(!traa_detail_verify_offer(&w, offer));
-    json_object_put(offer);
-    offer= signed_offer(key, pin, time(NULL) + 60);
-    CHECK(offer);
-    text= (char*)json_object_get_string(traa_detail_field(offer, "signature"));
-    text[0]= text[0] == 'A' ? 'B' : 'A';
-    CHECK(!traa_detail_verify_offer(&w, offer));
-    json_object_put(offer);
-    offer= signed_offer(key, pin, time(NULL) + 60);
-    CHECK(offer);
-    json_object_object_del(offer, "signature");
-    json_object_object_add(offer, "signature", json_object_new_string("TQ=="));
-    CHECK(!traa_detail_verify_offer(&w, offer));
-    json_object_put(offer);
-    offer= signed_offer(key, pin, time(NULL) - 1);
-    CHECK(offer && !traa_detail_verify_offer(&w, offer));
-    json_object_put(offer);
-    /* 密封登录可被对端解封，导出的会话密钥加密回读一致。 */
-    EVP_PKEY_CTX* xctx= EVP_PKEY_CTX_new_from_name(NULL, "X25519", NULL);
-    EVP_PKEY* recv= NULL;
-    CHECK(xctx && EVP_PKEY_keygen_init(xctx) > 0 &&
-          EVP_PKEY_keygen(xctx, &recv) > 0);
-    EVP_PKEY_CTX_free(xctx);
-    unsigned char recv_pub[32];
-    size_t publen= sizeof(recv_pub);
-    CHECK(EVP_PKEY_get_raw_public_key(recv, recv_pub, &publen) == 1 &&
-          publen == sizeof(recv_pub));
+    memcpy(w.pin, pin, 32);
+    char offer[512];
+    CHECK(make_signed_offer(sk2, pin, (long long)time(NULL) + 60, offer,
+                            sizeof(offer)));
+    CHECK(traa_verify_offer(&w, offer, (int)strlen(offer)) &&
+          !memcmp(w.receiver, pin, 32));
+    CHECK(make_signed_offer(sk2, pin, (long long)time(NULL) - 1, offer,
+                            sizeof(offer)));
+    CHECK(!traa_verify_offer(&w, offer, (int)strlen(offer)));
+
+    unsigned char rsk[32], rpk[32], enc[32];
+    CHECK(traa_random_bytes(rsk, 32));
+    crypto_x25519_public_key(rpk, rsk);
     const char* login= "{\"version\":3}";
-    json_object* envelope= json_object_new_object();
-    OSSL_HPKE_CTX* snd= traa_detail_seal_login(recv_pub, login, envelope);
-    CHECK(snd);
-    static const OSSL_HPKE_SUITE suite= {OSSL_HPKE_KEM_ID_X25519,
-                                         OSSL_HPKE_KDF_ID_HKDF_SHA256,
-                                         OSSL_HPKE_AEAD_ID_CHACHA_POLY1305};
-    size_t enclen= 0, bodylen= 0;
-    unsigned char* enc=
-        traa_detail_unbase64(traa_detail_text_field(envelope, "enc"), &enclen);
-    unsigned char* body= traa_detail_unbase64(
-        traa_detail_text_field(envelope, "body"), &bodylen);
-    CHECK(enc && body);
     static const unsigned char info[]= "TraaAuth/3 login";
-    OSSL_HPKE_CTX* rcv= OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, suite,
-                                          OSSL_HPKE_ROLE_RECEIVER, NULL, NULL);
-    CHECK(rcv &&
-          OSSL_HPKE_decap(rcv, enc, enclen, recv, info, sizeof(info) - 1) == 1);
-    OSSL_HPKE_CTX* rcv2= OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, suite,
-                                           OSSL_HPKE_ROLE_RECEIVER, NULL, NULL);
-    unsigned char* opened= (unsigned char*)malloc(bodylen ? bodylen : 1);
-    size_t openlen= bodylen;
-    CHECK(opened && rcv2 &&
-          OSSL_HPKE_open(rcv, opened, &openlen, NULL, 0, body, bodylen) == 1 &&
-          openlen == strlen(login) && !memcmp(opened, login, openlen));
-    /* 篡改密文后解封失败。 */
-    CHECK(OSSL_HPKE_decap(rcv2, enc, enclen, recv, info, sizeof(info) - 1) ==
-          1);
-    openlen= bodylen;
-    body[0]^= 1;
-    CHECK(OSSL_HPKE_open(rcv2, opened, &openlen, NULL, 0, body, bodylen) != 1);
-    /* AEAD 帧：两个方向各自封帧后对端开帧一致，方向误用与篡改必须被拒绝。 */
-    CHECK(traa_detail_keys(&w, snd));
-    traa_detail_wire peer;
+    traa_hpke_ctx snd, rcv;
+    unsigned char sealed[64], opened[64];
+    CHECK(traa_hpke_setup_sender(&snd, enc, rpk, info, sizeof(info) - 1));
+    CHECK(traa_hpke_seal(&snd, (const unsigned char*)login, strlen(login),
+                         sealed));
+    CHECK(hpke_open_test(enc, rsk, rpk, info, sizeof(info) - 1, sealed,
+                         strlen(login) + 16, opened, &rcv));
+    CHECK(!memcmp(opened, login, strlen(login)));
+    sealed[0]^= 1;
+    traa_hpke_ctx rcv2;
+    CHECK(!hpke_open_test(enc, rsk, rpk, info, sizeof(info) - 1, sealed,
+                          strlen(login) + 16, opened, &rcv2));
+
+    CHECK(traa_hpke_export(&snd, traa_aad_c2s, sizeof(traa_aad_c2s) - 1,
+                           w.tx_key, 32));
+    CHECK(traa_hpke_export(&snd, traa_aad_s2c, sizeof(traa_aad_s2c) - 1,
+                           w.rx_key, 32));
+    traa_wire peer;
     memset(&peer, 0, sizeof(peer));
-    CHECK(traa_detail_keys(&peer, rcv));
-    char frame[96], saved[96];
-    const char* payload= "payload for AEAD check";
-    size_t plen= strlen(payload);
-    memcpy(frame, payload, plen);
-    CHECK(traa_detail_cipher(&w, 0, 1, (unsigned char*)frame, (int)plen) &&
-          w.tx == 1);
-    memcpy(saved, frame, plen + 16);
-    CHECK(traa_detail_cipher(&peer, 0, 0, (unsigned char*)frame, (int)plen) &&
-          peer.tx == 1 && !memcmp(frame, payload, plen));
-    memcpy(frame, payload, plen);
-    CHECK(traa_detail_cipher(&peer, 1, 1, (unsigned char*)frame, (int)plen) &&
-          peer.rx == 1);
-    CHECK(traa_detail_cipher(&w, 1, 0, (unsigned char*)frame, (int)plen) &&
-          w.rx == 1 && !memcmp(frame, payload, plen));
-    /* 失败的尝试同样消耗序号：协议要求失败后整条连接丢弃，序号不再复用。 */
-    memcpy(frame, saved, plen + 16);
-    CHECK(!traa_detail_cipher(&w, 1, 0, (unsigned char*)frame,
-                              (int)plen)); /* s2c 槽开 c2s 帧必须失败 */
-    memcpy(frame, saved, plen + 16);
-    frame[0]^= 1;
-    peer.tx= 0; /* 用原 nonce 重放篡改帧，必须失败。 */
-    CHECK(!traa_detail_cipher(&peer, 0, 0, (unsigned char*)frame, (int)plen));
-    OSSL_HPKE_CTX_free(snd);
-    OSSL_HPKE_CTX_free(rcv);
-    OSSL_HPKE_CTX_free(rcv2);
-    EVP_PKEY_free(recv);
-    EVP_PKEY_free(key);
-    free(opened);
-    free(enc);
-    free(body);
-    json_object_put(envelope);
+    CHECK(traa_hpke_export(&rcv, traa_aad_c2s, sizeof(traa_aad_c2s) - 1,
+                           peer.tx_key, 32));
+    CHECK(traa_hpke_export(&rcv, traa_aad_s2c, sizeof(traa_aad_s2c) - 1,
+                           peer.rx_key, 32));
+    unsigned char frame[64];
+    memcpy(frame, "hello aead", 10);
+    CHECK(traa_wire_cipher(&w, 0, 1, frame, 10));
+    CHECK(traa_wire_cipher(&peer, 0, 0, frame, 10) &&
+          !memcmp(frame, "hello aead", 10));
     return 0;
 }
-/* 响应字段按 JSON 类型严格校验：json-c 的 get_boolean
- * 把非空字符串和非零数字当作 true。 */
-static int response_cases(void) {
-    const char* fields= "{\"a\":true,\"b\":\"false\",\"c\":1,\"d\":false}";
-    json_object* obj= traa_detail_parse_object(fields, strlen(fields));
-    CHECK(obj && traa_detail_true_field(obj, "a") &&
-          !traa_detail_true_field(obj, "b") &&
-          !traa_detail_true_field(obj, "c") &&
-          !traa_detail_true_field(obj, "d") &&
-          !traa_detail_true_field(obj, "missing"));
-    json_object_put(obj);
-    const char* ok_text= "{\"status\":200,\"data\":{\"x\":1}}";
-    const char* array_text= "{\"status\":200,\"data\":[]}";
-    const char* empty_text= "{\"status\":200}";
-    const char* reject_text= "{\"status\":403,\"error\":\"denied\"}";
-    char detail[TRAA_DETAIL_MAX + 1]= "stale";
-    json_object* data= NULL;
-    json_object* msg= traa_detail_parse_object(ok_text, strlen(ok_text));
-    CHECK(msg && traa_detail_response(msg, &data, detail) == TRAA_OK && data);
-    json_object_put(data);
-    data= NULL;
-    json_object_put(msg);
-    msg= traa_detail_parse_object(array_text, strlen(array_text));
-    CHECK(msg && traa_detail_response(msg, &data, detail) == TRAA_OK && data);
-    json_object_put(data);
-    data= NULL;
-    json_object_put(msg);
-    msg= traa_detail_parse_object(empty_text, strlen(empty_text));
-    CHECK(msg && traa_detail_response(msg, &data, detail) == TRAA_VERIFY &&
-          !data);
-    json_object_put(msg);
-    msg= traa_detail_parse_object(reject_text, strlen(reject_text));
-    detail[0]= 0;
-    CHECK(msg && traa_detail_response(msg, &data, detail) == 403 && !data &&
-          !strcmp(detail, "denied"));
-    json_object_put(msg);
-    msg= json_object_new_object();
-    json_object_object_add(msg, "valid_for", json_object_new_double(2.5));
-    CHECK(traa_detail_expiry(msg, 1000) == 3500);
-    json_object_object_del(msg, "valid_for");
-    json_object_object_add(msg, "valid_for", json_object_new_int(86401));
-    CHECK(traa_detail_expiry(msg, 1000) == 0);
-    json_object_object_del(msg, "valid_for");
-    json_object_object_add(msg, "valid_for", json_object_new_int(0));
-    CHECK(traa_detail_expiry(msg, 1000) == 0);
-    json_object_object_del(msg, "valid_for");
-    json_object_object_add(msg, "valid_for", json_object_new_string("30"));
-    CHECK(traa_detail_expiry(msg, 1000) == 0);
-    json_object_put(msg);
-    return 0;
-}
-/* 接收线程先拿到响应：200/403 只唤醒调用方，401 另外返回给接收循环按 401
- * 停止会话。 */
-static int pending_cases(traa_client* c) {
-    traa_detail_pending req;
-    memset(&req, 0, sizeof(req));
-#ifdef _WIN32
-    InitializeConditionVariable(&req.ready);
-#else
-    CHECK(pthread_cond_init(&req.ready, NULL) == 0);
-#endif
-    int done= 0;
-    req.id= 7;
-    req.action= "test";
-    req.next= c->pending;
-    c->pending= &req;
-    atomic_store(&c->deadline, traa_detail_now_ms() + 5000);
-    const char* ok= "{\"id\":7,\"status\":200,\"data\":{\"x\":1}}";
-    json_object* msg= traa_detail_parse_object(ok, strlen(ok));
-    CHECK(msg && traa_detail_complete(c, msg, &done) == TRAA_OK && !done &&
-          req.status == TRAA_OK && req.id == 0 && req.result &&
-          c->pending == &req);
-    json_object_put(req.result);
-    req.result= NULL;
-    json_object_put(msg);
-    req.id= 8;
-    const char* reject= "{\"id\":8,\"status\":403,\"error\":\"denied\"}";
-    msg= traa_detail_parse_object(reject, strlen(reject));
-    CHECK(msg && traa_detail_complete(c, msg, &done) == TRAA_OK &&
-          req.status == 403 && !req.result && !strcmp(req.detail, "denied"));
-    json_object_put(msg);
-    req.id= 9;
-    const char* unauth= "{\"id\":9,\"status\":401,\"error\":\"expired\"}";
-    msg= traa_detail_parse_object(unauth, strlen(unauth));
-    CHECK(msg && traa_detail_complete(c, msg, &done) == 401 && !done &&
-          req.status == 401 && req.id == 0);
-    json_object_put(msg);
-    const char* unknown= "{\"id\":10,\"status\":200,\"data\":{}}";
-    msg= traa_detail_parse_object(unknown, strlen(unknown));
-    CHECK(msg && traa_detail_complete(c, msg, &done) == TRAA_VERIFY);
-    json_object_put(msg);
-    req.id= 11;
-    req.result= NULL;
-    req.action= "logout";
-    const char* logout_bad=
-        "{\"id\":11,\"status\":200,\"data\":{\"logged_out\":\"yes\"}}";
-    msg= traa_detail_parse_object(logout_bad, strlen(logout_bad));
-    CHECK(msg && traa_detail_complete(c, msg, &done) == TRAA_VERIFY && !done &&
-          req.status == TRAA_VERIFY && !req.result);
-    json_object_put(msg);
-    req.id= 12;
-    const char* logout_ok=
-        "{\"id\":12,\"status\":200,\"data\":{\"logged_out\":true}}";
-    msg= traa_detail_parse_object(logout_ok, strlen(logout_ok));
-    CHECK(msg && traa_detail_complete(c, msg, &done) == TRAA_OK && done &&
-          req.status == TRAA_OK && req.result);
-    json_object_put(req.result);
-    req.result= NULL;
-    json_object_put(msg);
-    done= 0;
-    req.id= 13;
-    req.action= "unbind";
-    const char* unbind_bad=
-        "{\"id\":13,\"status\":200,\"data\":{\"unbound\":true,\"remaining\":"
-        "\"2\"}}";
-    msg= traa_detail_parse_object(unbind_bad, strlen(unbind_bad));
-    CHECK(msg && traa_detail_complete(c, msg, &done) == TRAA_VERIFY && !done &&
-          req.status == TRAA_VERIFY && !req.result);
-    json_object_put(msg);
-    req.id= 14;
-    const char* unbind_big=
-        "{\"id\":14,\"status\":200,\"data\":{\"unbound\":true,\"remaining\":"
-        "4294967296}}";
-    msg= traa_detail_parse_object(unbind_big, strlen(unbind_big));
-    CHECK(msg && traa_detail_complete(c, msg, &done) == TRAA_VERIFY && !done &&
-          req.status == TRAA_VERIFY && !req.result);
-    json_object_put(msg);
-    req.id= 15;
-    const char* unbind_ok=
-        "{\"id\":15,\"status\":200,\"data\":{\"unbound\":true,\"remaining\":"
-        "2}}";
-    msg= traa_detail_parse_object(unbind_ok, strlen(unbind_ok));
-    CHECK(msg && traa_detail_complete(c, msg, &done) == TRAA_OK && done &&
-          req.status == TRAA_OK && req.result);
-    json_object_put(req.result);
-    req.result= NULL;
-    json_object_put(msg);
-    done= 0;
-    /* confirm 的 200 结果缺少合法 valid_for 是验证失败而不是会话结束。 */
-    traa_detail_control* job= (traa_detail_control*)malloc(sizeof(*job));
-    CHECK(job);
-    memset(job, 0, sizeof(*job));
-    job->id= 21;
-    job->confirm= 1;
-    job->start= traa_detail_now_ms();
-    job->next= c->controls;
-    c->controls= job;
-    const char* bad_confirm= "{\"id\":21,\"status\":200,\"data\":{}}";
-    msg= traa_detail_parse_object(bad_confirm, strlen(bad_confirm));
-    CHECK(msg && traa_detail_complete(c, msg, &done) == TRAA_VERIFY &&
-          !c->controls);
-    json_object_put(msg);
-    job= (traa_detail_control*)malloc(sizeof(*job));
-    CHECK(job);
-    memset(job, 0, sizeof(*job));
-    job->id= 22;
-    job->confirm= 1;
-    job->start= traa_detail_now_ms();
-    job->next= c->controls;
-    c->controls= job;
-    const char* good_confirm=
-        "{\"id\":22,\"status\":200,\"data\":{\"valid_for\":30}}";
-    msg= traa_detail_parse_object(good_confirm, strlen(good_confirm));
-    CHECK(msg && traa_detail_complete(c, msg, &done) == TRAA_OK &&
-          !c->controls &&
-          atomic_load(&c->deadline) > traa_detail_now_ms() + 20000);
-    json_object_put(msg);
-    c->pending= req.next;
-    atomic_store(&c->deadline, 0);
-#ifndef _WIN32
-    pthread_cond_destroy(&req.ready);
-#endif
-    return 0;
-}
-/* JSON 严格解析、结束动作字段、closed 终态帧与 verify 挑战校验。 */
-static int strict_cases(traa_client* c) {
+
+static int json_and_protocol_cases(traa_client* c) {
+    const char* sample=
+        "{\"msg\":\"卡密已停用\",\"count\":42,\"ok\":true,\"nested\":{\"k\":"
+        "\"v\"}}";
+    char sbuf[64];
+    int64_t iv= 0;
+    bool bv= false;
+    CHECK(traa_json_str(sample, "$.msg", sbuf, sizeof(sbuf)) > 0 &&
+          !strcmp(sbuf, "卡密已停用"));
+    CHECK(traa_json_str(sample, "$.nested.k", sbuf, sizeof(sbuf)) == 1 &&
+          !strcmp(sbuf, "v"));
+    CHECK(traa_json_int(sample, "$.count", &iv) && iv == 42);
+    CHECK(traa_json_bool(sample, "$.ok", &bv) && bv == true);
+    CHECK(!traa_json_bool("{\"ok\":\"true\"}", "$.ok", &bv));
+    CHECK(!traa_json_bool("{\"ok\":1}", "$.ok", &bv));
+
     const char bad1[]= "{\"a\":1} x";
     const char bad2[]= "{\"a\":1}\0x";
     const char bad3[]= "{\"a\":1}\0";
     const char bad4[]= "{\"a\":NaN}";
     const char bad5[]= "{\"a\":Infinity}";
-    const char bad6[]= "{\"a\":-Infinity}";
-    const char bad7[]= "{\"a\":1e999}";
-    const char bad8[]= "{\"a\":[1,2e999]}";
-    const char bad9[]= "{\"a\":{\"b\":NaN}}";
-    const char* bad[]= {bad1, bad2, bad3, bad4, bad5, bad6, bad7, bad8, bad9};
-    const size_t sizes[]= {
-        sizeof(bad1) - 1, sizeof(bad2) - 1, sizeof(bad3) - 1,
-        sizeof(bad4) - 1, sizeof(bad5) - 1, sizeof(bad6) - 1,
-        sizeof(bad7) - 1, sizeof(bad8) - 1, sizeof(bad9) - 1};
-    for (size_t i= 0; i < sizeof(bad) / sizeof(*bad); i++) {
-        json_object* v= traa_detail_parse_object(bad[i], sizes[i]);
-        CHECK(!v);
-    }
-    const char whitespace[]= "{\"a\":1}   \t\r\n";
-    json_object* obj=
-        traa_detail_parse_object(whitespace, sizeof(whitespace) - 1);
-    CHECK(obj && json_object_get_int(traa_detail_field(obj, "a")) == 1);
-    json_object_put(obj);
-    const char dup[]= "{\"a\":1,\"a\":2}";
-    obj= traa_detail_parse_object(dup, sizeof(dup) - 1);
-    CHECK(obj && json_object_get_int(traa_detail_field(obj, "a")) == 2);
-    json_object_put(obj);
-    unsigned remaining= 9;
-    const char yes[]= "{\"unbound\":true,\"remaining\":3}";
-    obj= traa_detail_parse_object(yes, sizeof(yes) - 1);
-    CHECK(obj && traa_detail_unbind_ok(obj, &remaining) && remaining == 3);
-    json_object_put(obj);
-    const char text_remaining[]= "{\"unbound\":true,\"remaining\":\"3\"}";
-    obj= traa_detail_parse_object(text_remaining, sizeof(text_remaining) - 1);
-    CHECK(obj && !traa_detail_unbind_ok(obj, &remaining) && remaining == 3);
-    json_object_put(obj);
-    const char max_remaining[]= "{\"unbound\":true,\"remaining\":4294967295}";
-    obj= traa_detail_parse_object(max_remaining, sizeof(max_remaining) - 1);
-    CHECK(obj && traa_detail_unbind_ok(obj, &remaining) &&
-          remaining == 4294967295u);
-    json_object_put(obj);
-    const char logged_yes[]= "{\"logged_out\":\"yes\"}";
-    obj= traa_detail_parse_object(logged_yes, sizeof(logged_yes) - 1);
-    CHECK(obj && !traa_detail_logout_ok(obj));
-    json_object_put(obj);
-    const char logged_true[]= "{\"logged_out\":true}";
-    obj= traa_detail_parse_object(logged_true, sizeof(logged_true) - 1);
-    CHECK(obj && traa_detail_logout_ok(obj));
-    json_object_put(obj);
+    const char bad6[]= "{\"a\":1e999}";
+    const char bad7[]= "{\"a\":\"\xff\"}";
+    CHECK(!traa_json_valid_object(bad1, sizeof(bad1) - 1));
+    CHECK(!traa_json_valid_object(bad2, sizeof(bad2) - 1));
+    CHECK(!traa_json_valid_object(bad3, sizeof(bad3) - 1));
+    CHECK(!traa_json_valid_object(bad4, sizeof(bad4) - 1));
+    CHECK(!traa_json_valid_object(bad5, sizeof(bad5) - 1));
+    CHECK(!traa_json_valid_object(bad6, sizeof(bad6) - 1));
+    CHECK(!traa_json_valid_object(bad7, sizeof(bad7) - 1));
+    CHECK(traa_json_valid_object("{\"a\":1} \t\r\n", 11));
+    CHECK(traa_json_valid_object(sample, strlen(sample)));
+
+    int64_t dup= 0;
+    const char* dups= "{\"a\":1,\"a\":2}";
+    CHECK(traa_json_obj_i64(dups, (int)strlen(dups), "a", &dup) && dup == 2);
+
     const char* closed= "{\"type\":\"closed\",\"status\":403,\"error\":\"x\"}";
-    json_object* msg= traa_detail_parse_object(closed, strlen(closed));
-    CHECK(msg && traa_detail_handle_message(c, msg) == 403);
-    json_object_put(msg);
+    CHECK(traa_handle_message(c, closed, (int)strlen(closed)) == 403);
     const char* closed_bad= "{\"type\":\"closed\",\"status\":200}";
-    msg= traa_detail_parse_object(closed_bad, strlen(closed_bad));
-    CHECK(msg && traa_detail_handle_message(c, msg) == TRAA_VERIFY);
-    json_object_put(msg);
-    const char* closed_none= "{\"type\":\"closed\"}";
-    msg= traa_detail_parse_object(closed_none, strlen(closed_none));
-    CHECK(msg && traa_detail_handle_message(c, msg) == TRAA_VERIFY);
-    json_object_put(msg);
-    char verify[256];
-    char challenge[80];
-    memset(challenge, 'a', 65);
-    challenge[65]= 0;
-    sprintf(verify, "{\"type\":\"verify\",\"challenge\":\"%s\"}", challenge);
-    msg= traa_detail_parse_object(verify, strlen(verify));
-    CHECK(msg && traa_detail_handle_message(c, msg) == TRAA_VERIFY);
-    json_object_put(msg);
+    CHECK(traa_handle_message(c, closed_bad, (int)strlen(closed_bad)) ==
+          TRAA_VERIFY);
     const char* non_hex= "{\"type\":\"verify\",\"challenge\":\"zz\"}";
-    msg= traa_detail_parse_object(non_hex, strlen(non_hex));
-    CHECK(msg && traa_detail_handle_message(c, msg) == TRAA_VERIFY);
-    json_object_put(msg);
-    const char* empty_challenge= "{\"type\":\"verify\",\"challenge\":\"\"}";
-    msg= traa_detail_parse_object(empty_challenge, strlen(empty_challenge));
-    CHECK(msg && traa_detail_handle_message(c, msg) == TRAA_VERIFY);
-    json_object_put(msg);
-    return 0;
-}
-int main(void) {
-    traa_config cfg= TRAA_CONFIG_INIT(
-        "https://example.test", "00000000-0000-0000-0000-000000000000",
-        "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
-    CHECK(!cfg.on_stop && !cfg.user);
-    CHECK(*traa_strerror(TRAA_OK) && *traa_strerror(403) &&
-          *traa_strerror(-99));
-    CHECK(!strcmp(traa_last_error(NULL), traa_strerror(TRAA_INVALID)));
-    traa_client* c= NULL;
-    CHECK(traa_create(&cfg, &c) == 0 && !traa_authorized(c));
-    CHECK(!*traa_last_error(c));
-    char name[66];
-    memset(name, 'a', 65);
-    name[65]= 0;
-    CHECK(traa_on(c, name, echo, NULL) == TRAA_INVALID);
-    name[64]= 0;
-    CHECK(traa_on(c, name, echo, NULL) == TRAA_OK);
-    CHECK(traa_on(c, "9version", echo, NULL) == TRAA_INVALID);
-    const char* call= "{\"method\":\"version\",\"params\":{},\"id\":\"one\"}";
-    json_object *req= traa_detail_parse_object(call, strlen(call)),
-                *reply= NULL;
-    CHECK(traa_on(c, "version", echo, NULL) == TRAA_OK);
+    CHECK(traa_handle_message(c, non_hex, (int)strlen(non_hex)) == TRAA_VERIFY);
+
+    CHECK(traa_on(c, "9bad", echo_cb, NULL) == TRAA_INVALID);
+    CHECK(traa_on(c, "version", echo_cb, NULL) == TRAA_OK);
     CHECK(register_version(c, NULL) == TRAA_INVALID);
     CHECK(!strcmp(traa_last_error(c), traa_strerror(TRAA_INVALID)));
-    /* 失败的注册不得破坏同名 handler。 */
-    reply= dispatch(c, req);
-    CHECK(traa_detail_field(reply, "result"));
-    json_object_put(reply);
-    CHECK(register_version(c, version) == TRAA_OK && !*traa_last_error(c));
-    reply= dispatch(c, req);
-    CHECK(text_is(reply, "error", "no reply"));
-    json_object_put(reply);
-    char buffer[15 * 1024 + 2]= "{\"n\":1}";
-    CHECK(traa_on(c, "version", version, buffer) == TRAA_OK);
-    reply= dispatch(c, req);
-    strcpy(buffer, "[]");
-    CHECK(json_object_get_int(
-              traa_detail_field(traa_detail_field(reply, "result"), "n")) == 1);
-    CHECK(text_is(reply, "id", "one"));
-    json_object_put(reply);
-    reply= dispatch(c, req);
-    CHECK(text_is(reply, "error", "invalid reply"));
-    json_object_put(reply);
-    memset(buffer, ' ', sizeof(buffer) - 1);
-    buffer[0]= '{';
-    buffer[1]= '}';
-    buffer[sizeof(buffer) - 1]= 0;
-    reply= dispatch(c, req);
-    CHECK(text_is(reply, "error", "result too large"));
-    json_object_put(reply);
-    buffer[15 * 1024]= 0;
-    reply= dispatch(c, req);
-    CHECK(traa_detail_field(reply, "result"));
-    json_object_put(reply);
-    json_object_put(req);
-    int notifications= 0;
-    CHECK(traa_on(c, "notice", notice, &notifications) == TRAA_OK);
+    CHECK(register_version(c, version_cb) == TRAA_OK && !*traa_last_error(c));
+
+    int notices= 0;
+    CHECK(traa_on(c, "notice", notice_cb, &notices) == TRAA_OK);
     const char* batch=
         "{\"type\":\"batch\",\"items\":["
         "{\"type\":\"notify\",\"method\":\"notice\",\"params\":{}},"
         "{\"type\":\"notify\",\"method\":\"unknown\",\"params\":{}},"
         "{\"type\":\"notify\",\"method\":\"notice\",\"params\":{}}]}";
-    json_object* msg= traa_detail_parse_object(batch, strlen(batch));
-    atomic_store(&c->deadline, traa_detail_now_ms() + 5000);
-    CHECK(traa_detail_handle_message(c, msg) == TRAA_OK && notifications == 2 &&
-          !c->wire.http && !c->controls);
-    atomic_store(&c->deadline, 0);
-    json_object_put(msg);
-    /* 批次数、条目结构与未授权会话在本地校验，无需连接。 */
-    const char* invalid_batches[]= {
-        "{\"type\":\"batch\",\"items\":[]}",
-        "{\"type\":\"batch\",\"items\":[{\"type\":\"wat\",\"method\":\"test\","
-        "\"params\":{}}]}",
-        "{\"type\":\"batch\",\"items\":[{\"type\":\"call\",\"method\":\"test\","
-        "\"params\":{}}]}",
-        "{\"type\":\"batch\",\"items\":[{\"type\":\"call\",\"id\":\"one\","
-        "\"method\":\"9bad\",\"params\":{}}]}",
-        "{\"type\":\"batch\",\"items\":[{\"type\":\"call\",\"id\":\"one\","
-        "\"method\":\"test\",\"params\":[]}]}",
-    };
-    for (size_t i= 0; i < sizeof(invalid_batches) / sizeof(*invalid_batches);
-         i++) {
-        msg= traa_detail_parse_object(invalid_batches[i],
-                                      strlen(invalid_batches[i]));
-        CHECK(msg && traa_detail_handle_message(c, msg) == TRAA_VERIFY);
-        json_object_put(msg);
-    }
-    char many[2048];
-    int off= sprintf(many, "{\"type\":\"batch\",\"items\":[");
-    for (int i= 0; i < 17; i++)
-        off+= sprintf(many + off,
-                      "%s{\"type\":\"notify\",\"method\":\"notice\","
-                      "\"params\":{}}",
-                      i ? "," : "");
-    sprintf(many + off, "]}");
-    msg= traa_detail_parse_object(many, strlen(many));
-    CHECK(msg && traa_detail_handle_message(c, msg) == TRAA_VERIFY);
-    json_object_put(msg);
-    msg= traa_detail_parse_object(
-        "{\"type\":\"batch\",\"items\":[{\"type\":\"call\",\"id\":\"one\","
-        "\"method\":\"test\",\"params\":{}}]}",
-        strlen("{\"type\":\"batch\",\"items\":[{\"type\":\"call\",\"id\":"
-               "\"one\",\"method\":\"test\",\"params\":{}}]}"));
-    CHECK(msg && traa_detail_handle_message(c, msg) == TRAA_SESSION);
-    json_object_put(msg);
+    traa_a64_store(&c->deadline, traa_now_ms() + 5000);
+    CHECK(traa_handle_message(c, batch, (int)strlen(batch)) == TRAA_OK &&
+          notices == 2);
+    traa_a64_store(&c->deadline, 0);
+
     char* out= NULL;
     CHECK(traa_call(c, "test", "{}", &out) == TRAA_SESSION && !out);
-    CHECK(!traa_authorized(c) &&
-          !strcmp(traa_last_error(c), traa_strerror(TRAA_SESSION)));
     CHECK(traa_call(c, "test", "{\"session\":null}", &out) == TRAA_INVALID);
     CHECK(traa_call(c, "confirm", NULL, &out) == TRAA_INVALID);
     CHECK(traa_call(c, "test", "[]", &out) == TRAA_INVALID);
-    CHECK(!strcmp(traa_last_error(c), traa_strerror(TRAA_INVALID)));
-    /* 超过 16 KiB 的业务输入在写帧前拒绝，无需连接。 */
     char oversized[16386]= "{\"x\":\"";
     memset(oversized + 6, 'a', 16377);
     oversized[16383]= '"';
     oversized[16384]= '}';
     oversized[16385]= 0;
-    atomic_store(&c->deadline, traa_detail_now_ms() + 5000);
+    traa_a64_store(&c->deadline, traa_now_ms() + 5000);
     CHECK(traa_call(c, "test", oversized, &out) == TRAA_INVALID && !out);
-    atomic_store(&c->deadline, 0);
-    /* 超过 98304 字节的帧上限在解析前拒绝。 */
-    char huge[98306]= "[";
-    memset(huge + 1, ' ', 98304);
-    huge[98305]= 0;
-    CHECK(traa_call(c, "test", huge, &out) == TRAA_INVALID && !out);
-    CHECK(traa_logout(c) == 0 && !*traa_last_error(c));
-    if (pending_cases(c))
+    traa_a64_store(&c->deadline, 0);
+    return 0;
+}
+
+int main(void) {
+    int err= 0;
+    traa_config cfg= {
+        .url= "http://example.test:8081",
+        .app_id= "00000000-0000-0000-0000-000000000000",
+        .public_key= "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=",
+    };
+    traa_config bad_https= cfg;
+    bad_https.url= "https://example.test";
+    CHECK(traa_create(&bad_https, &err) == NULL && err == TRAA_INVALID);
+
+    traa_client* c= traa_create(&cfg, &err);
+    CHECK(c != NULL && err == TRAA_OK && !traa_authorized(c));
+    CHECK(!*traa_last_error(c));
+    CHECK(!strcmp(traa_last_error(NULL), traa_strerror(TRAA_INVALID)));
+
+    if (json_and_protocol_cases(c))
         return 1;
-    if (strict_cases(c))
-        return 1;
+    CHECK(traa_logout(c) == TRAA_OK);
     traa_destroy(c);
+
     cfg.public_key= "invalid";
-    CHECK(traa_create(&cfg, &c) == TRAA_INVALID && !c);
+    CHECK(traa_create(&cfg, &err) == NULL && err == TRAA_INVALID);
     if (crypto_cases())
         return 1;
-    if (response_cases())
-        return 1;
-    puts("C11 callback replacement, snapshots, invalid and oversized results, "
-         "notifications, protocol bounds, strict responses, crypto and "
-         "lifecycle "
-         "OK");
+
+    puts("C11 stb/sokol SDK: mjson, Monocypher RFC vectors, HPKE, multi-TU "
+         "and lifecycle OK");
     return 0;
 }

@@ -1,9 +1,13 @@
 -- 授权状态、卡密检查和解绑策略只在软件自己的业务目录中定义。
+-- 全系统以 license:<id> 作为唯一授权真源，User 仅表示身份归属。
 local entitlement = {}
 
 function entitlement.license_status(card, now)
     if card.banned then
         return "banned"
+    end
+    if card.renewed_into then
+        return "renewed"
     end
     if card.frozen then
         return "frozen"
@@ -25,12 +29,40 @@ function entitlement.check_license(ctx, id)
     local status = entitlement.license_status(card, ctx.now)
     if status == "banned" then
         ctx.reject(403, "卡密已封禁")
+    elseif status == "renewed" then
+        ctx.reject(403, "该卡密已作为续期券核销")
     elseif status == "frozen" then
         ctx.reject(403, "卡密已冻结")
     elseif status == "expired" then
         ctx.reject(403, "授权已到期")
     end
+    if card.card_type_id then
+        local ct = ctx.data.get("card_type:" .. card.card_type_id)
+        if ct and ct.enabled == false then
+            ctx.reject(403, "该卡种已停用")
+        end
+    end
+    if card.owner then
+        local owner = ctx.data.get("user:" .. card.owner)
+        if owner and owner.banned then
+            ctx.reject(403, "账号已封禁")
+        end
+    end
     return card
+end
+
+function entitlement.resolve_entitlements(ctx, card, type_map)
+    if not card then
+        return nil
+    end
+    if card.card_type_id then
+        local ct = type_map and type_map[card.card_type_id]
+            or ctx.data.get("card_type:" .. card.card_type_id)
+        if ct then
+            return ct.entitlements
+        end
+    end
+    return card.entitlements
 end
 
 function entitlement.license_filter(ctx)
@@ -56,7 +88,7 @@ function entitlement.unbind_effect(ctx, card)
     return "有效期不变。", 0
 end
 
-function entitlement.unbind(ctx, card, device)
+function entitlement.unbind(ctx, card, device, id)
     if device then
         local found = false
         for i, value in ipairs(card.devices or {}) do
@@ -72,14 +104,22 @@ function entitlement.unbind(ctx, card, device)
         if card.usage then
             card.usage[device] = nil
         end
+        if card.device_profiles then
+            card.device_profiles[device] = nil
+        end
     else
-        card.devices, card.usage = nil, nil
+        card.devices, card.usage, card.device_profiles = nil, nil, nil
     end
     local _, delta = entitlement.unbind_effect(ctx, card)
     if not delta then
-        card.activated, card.expires, card.first, card.devices, card.usage = nil, nil, nil, nil, nil
+        card.activated, card.expires, card.first = nil, nil, nil
+        card.devices, card.usage, card.device_profiles = nil, nil, nil
     elseif delta ~= 0 then
         card.expires = card.expires + delta
     end
+    if id and (not card.devices or #card.devices == 0) then
+        ctx.data.index_delete("bound_license", id, id)
+    end
 end
+
 return entitlement

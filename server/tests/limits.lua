@@ -4,15 +4,15 @@ assert(not fio.stat("data") and not fio.stat("resources"), "请使用空白测�
 assert(fio.mkdir("data"))
 box.cfg({ memtx_dir = "data", wal_dir = "data", vinyl_dir = "data" })
 require("core.store").initialize()
-local workspace = require("core.workspace")
-workspace.initialize()
+local projects = require("core.projects")
+projects.initialize()
 local apps = require("apps")
 local json = require("json")
 
-local app = assert(apps.handle({ op = "create", name = "Limits" }))
+local app = assert(apps.create("Limits"))
 local root = "/resources/" .. app.id .. "/"
 local main = root .. "backend/main.lua"
-local source = assert(apps.handle({ op = "read_resource", path = main }, app.id)).text
+local source = assert(projects.read_file(app.id, main)).text
 local function replace_once(text, needle, insert)
     local at = assert(text:find(needle, 1, true), needle)
     return text:sub(1, at - 1) .. insert .. text:sub(at)
@@ -25,7 +25,7 @@ local spin = [[
         end
         return { total = total }
 ]]
-local updated = replace_once(source, "    manage.client_result = function(ctx)\n", [[
+local updated = replace_once(source, "    manage.integration = require(\"backend.integration\")\n", [[
     manage.spin = function(ctx)
 ]] .. spin .. [[
     end
@@ -35,20 +35,13 @@ updated = replace_once(updated, "        login = auth.login,\n", [[
 ]] .. spin .. [[
         end,
 ]])
-local saved, saved_status, saved_reason =
-    apps.handle({ op = "save_source", path = main, expected = source, source = updated }, app.id)
+local saved, saved_status, saved_reason = projects.save_file(app.id, main, updated, source)
 assert(saved and saved.app, tostring(saved_status) .. " " .. tostring(saved_reason))
 assert(saved.app.revision == app.revision + 1)
 app = saved.app
 
 local function manage(action, input)
-    return apps.handle({
-        op = "invoke",
-        id = app.id,
-        revision = app.revision,
-        action = action,
-        input = input,
-    }, app.id)
+    return apps.invoke(app.id, action, input, { revision = app.revision })
 end
 local function public(action, input)
     return apps.public(app.id, action, input, {})
@@ -74,12 +67,12 @@ assert(
 local _, over_status, over_reason = public("logout", input_of(16 * 1024 + 1))
 assert(over_status == 400 and over_reason:find("16 KiB", 1, true), tostring(over_reason))
 -- 管理动作仍可超过 public 的 16 KiB，并恰好接受到 256 KiB。
-local fine = assert(manage("activity", input_of(16 * 1024 + 1, { mode = "audit" })))
+local fine = assert(manage("sessions", input_of(16 * 1024 + 1)))
 assert(type(fine.items) == "table")
-local limit = assert(manage("activity", input_of(256 * 1024, { mode = "audit" })))
+local limit = assert(manage("sessions", input_of(256 * 1024)))
 assert(type(limit.items) == "table")
 local _, manage_status, manage_reason =
-    manage("activity", input_of(256 * 1024 + 1, { mode = "audit" }))
+    manage("sessions", input_of(256 * 1024 + 1))
 assert(manage_status == 400 and manage_reason:find("256 KiB", 1, true), tostring(manage_reason))
 
 -- JSON 数组不是对象参数：public 与管理动作都拒绝。
@@ -88,7 +81,7 @@ assert(
     array_status == 400 and array_reason:find("JSON 对象参数", 1, true),
     tostring(array_status) .. " " .. tostring(array_reason)
 )
-local _, manage_array, manage_array_reason = manage("activity", { "a", "b" })
+local _, manage_array, manage_array_reason = manage("sessions", { "a", "b" })
 assert(
     manage_array == 400 and manage_array_reason:find("JSON 对象参数", 1, true),
     tostring(manage_array) .. " " .. tostring(manage_array_reason)
@@ -107,6 +100,6 @@ local over, over_code, over_limit = manage("spin", { n = 4000000 })
 assert(not over and over_code == 422 and tostring(over_limit):find("指令上限", 1, true))
 -- 超限回滚并恢复钩子：同一软件后续调用仍正常。
 assert(public("spin", { n = 10 }) and public("spin", { n = 10 }).total == 55)
-assert(apps.handle({ op = "delete", id = app.id, revision = app.revision }, app.id))
+assert(apps.delete(app.id, app.revision))
 print("Public 16 KiB / manage 256 KiB input limits and 200k / 6M instruction budgets verified")
 os.exit(0)

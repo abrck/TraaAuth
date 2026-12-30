@@ -15,8 +15,8 @@ static const char* update(const char* params, void* user) {
 
 int main(void) {
     traa_config cfg= example_config();
-    traa_client* client= NULL;
-    int rc= traa_create(&cfg, &client);
+    int rc= TRAA_OK;
+    traa_client* client= traa_create(&cfg, &rc);
     if (!rc)
         rc= traa_on(client, "app_version", app_version, NULL);
     if (!rc)

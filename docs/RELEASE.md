@@ -16,7 +16,7 @@ sha256sum -c --ignore-missing SHA256SUMS
 | --- | --- |
 | `install.sh` | 在使用 systemd 的 Linux 服务器上首次安装。脚本固定源码提交，安装需联网 |
 | `TraaAuth-*.exe` / `.AppImage` / `.dmg` | Windows / Linux / macOS 桌面管理端安装包或便携程序 |
-| `TraaAuth-SDK.zip` | 解压后从 `TraaAuth/sdk/c/README.md` 或 `TraaAuth/docs/LUA-SDK.md` 开始 |
+| `TraaAuth-SDK.zip` | 解压后从 `TraaAuth/sdk/c/README.md` 开始 |
 
 用户安装见[快速开始](QUICK-START.md)。以下打包命令从干净的仓库根目录执行。
 
@@ -41,7 +41,7 @@ CI 的 `server-test` 会在合并前运行同一部署测试，并校验 `packag
 
 ## 构建桌面端安装包
 
-准备 Node.js 22+ 与[桌面开发环境](DEVELOPING.md#桌面客户端)。在目标平台执行：
+准备 Node.js 22+ 与[桌面与 WebUI 开发环境](DEVELOPING.md#桌面与-webui)。在目标平台执行：
 
 ```sh
 cd client
@@ -68,6 +68,6 @@ npx electron-builder --publish never
 
 ## 升级前检查
 
-- 先按[服务端备份与恢复](../server/README.md#停止备份与升级)演练同版恢复。核对 `server/workbench/`、`server/src/`、`server/templates/`、`client/`、`sdk/` 和根目录构建文件，另存桌面用户偏好。
+- 先按[服务端备份与恢复](../server/README.md#停止备份与升级)演练同版恢复。核对 `server/src/`、`server/templates/`、`client/`、`sdk/` 和根目录构建文件，另存桌面用户偏好。
 - 按[配套版本要求](../server/README.md#升级前检查数据和客户端)核对项目、数据库、签名公钥、代理和终端。只使用空库或同版数据。客户端与服务端在独立环境配套验证后切换。
 - 任何关键检查失败都暂停切换。回退前先停新实例并保存新数据。恢复旧备份会丢失备份之后的写入。

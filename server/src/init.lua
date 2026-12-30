@@ -35,6 +35,7 @@ box.cfg({
 -- 受控退出让 Tarantool 正常关闭恢复时打开的 WAL。
 local ready, reason = pcall(function()
     store.initialize()
+    events.initialize()
     auth.initialize()
 end)
 if not ready then
@@ -42,8 +43,8 @@ if not ready then
     os.exit(1)
 end
 require("core.channel").initialize()
-require("core.workspace").initialize()
+require("core.projects").initialize()
 apps.load_projects()
 events.add("信息", "启动", "存储与软件项目已加载")
-http.start(host, port, apps.handle)
+http.start(host, port)
 http.start_public(os.getenv("TRAAUTH_PUBLIC_HOST") or "127.0.0.1", public_port, apps)

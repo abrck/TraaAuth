@@ -1,12 +1,14 @@
-local rt = require("sdk.lua.realtime")
+local proto = require("tests.protocol")
 local clock = require("clock")
 local test = { port = tonumber(os.getenv("TRAAUTH_PUBLIC_PORT")) or 8081 }
 
 function test.connect(id, pin, input)
     local link = { events = {}, id = 0 }
-    local reply = rt.login(
+    local reply = proto.handshake(
         link,
-        { host = "127.0.0.1", port = test.port, public_key = pin },
+        "127.0.0.1",
+        test.port,
+        pin,
         id,
         input,
         clock.monotonic() + 5
@@ -37,15 +39,20 @@ function test.login(id, pin, input, expected)
     return link, data
 end
 
+function test.preauth(id, pin, action, input, expected)
+    local reply = proto.preauth(test.port, id, pin, action, input)
+    return check(action, reply, expected)
+end
+
 function test.request(link, action, input, expected)
     local deadline = clock.monotonic() + 5
     link.id = link.id + 1
     if not input or not next(input) then
         input = setmetatable({}, { __serialize = "map" })
     end
-    rt.send(link, { id = link.id, action = action, input = input }, deadline)
+    proto.send(link, { id = link.id, action = action, input = input }, deadline)
     while true do
-        local message = rt.receive(link, deadline)
+        local message = proto.receive(link, deadline)
         if message.id then
             assert(message.id == link.id)
             return check(action, message, expected)
@@ -57,35 +64,14 @@ end
 function test.event(link, timeout)
     return table.remove(link.events, 1)
         or table.remove(link.deferred or {}, 1)
-        or rt.receive(link, clock.monotonic() + (timeout or 5))
-end
-
--- 管理操作分次提交，推送可以合批也可以分帧。
--- 定时 verify 帧转入 link.deferred，由显式的 rt.event 消费，不打断批次读取。
-function test.items(link, count)
-    local items = {}
-    repeat
-        local event = table.remove(link.events, 1) or rt.receive(link, clock.monotonic() + 5)
-        if event.type ~= "batch" then
-            assert(event.type == "verify")
-            link.deferred = link.deferred or {}
-            table.insert(link.deferred, event)
-        else
-            assert(#event.items > 0 and #event.items <= 16)
-            for _, item in ipairs(event.items) do
-                table.insert(items, item)
-            end
-        end
-    until #items >= count
-    assert(#items == count)
-    return items
+        or proto.receive(link, clock.monotonic() + (timeout or 5))
 end
 
 function test.closed(link, timeout)
     local deadline = clock.monotonic() + (timeout or 1)
     local closed
     while true do
-        local ok, message = pcall(rt.receive, link, deadline)
+        local ok, message = pcall(proto.receive, link, deadline)
         if not ok then
             assert(tostring(message):find("连接已断开", 1, true), tostring(message))
             break

@@ -1,33 +1,43 @@
 import fs from 'node:fs'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
-import { managementPortFromUrl, normalizeServerUrl } from './api'
-import { buildCsv, csvEscapeCell, maskSecret } from './format'
-import { useAppStore } from '@/store/useAppStore'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
-  buildHtmlPageDocument,
+  ApiError,
+  buildApiUrl,
+  buildQueryString,
+  clearDiagnostics,
+  deleteResourceEntry,
+  deleteSoftware,
+  editSoftware,
+  fetchAppFiles,
+  fetchServerLogs,
+  fetchSigningKey,
+  invokeSoftwareAction,
+  listDiagnostics,
+  listSecurityAudit,
+  managementPortFromUrl,
+  normalizeServerUrl,
+  readResourceFile,
+  saveResourceFile,
+  saveSystemBrand,
+  updateAdmin
+} from './api'
+import { buildCsv, csvEscapeCell, maskSecret } from './format'
+import {
   buildSandboxBootShell,
   buildSoftwareNavItems,
-  compileTsxModule,
   compileUiBundle,
   discoverSoftwarePagePaths,
   discoverUiModulePaths,
   parseSoftwarePageMeta,
   sortSoftwarePages
-} from './softwarePages'
+} from './sandbox'
+import { canSeeSoftwarePage, useAppStore } from '@/store/useAppStore'
+import type { HttpRequestOptions, HttpResponsePayload } from '@shared/types'
 
-function loadTemplateImportBatch(): { splitImportContent: (raw: string) => string[] } {
-  const filePath = path.resolve(__dirname, '../../../../../server/templates/ui/lib/importBatch.ts')
-  const source = fs.readFileSync(filePath, 'utf8')
-  const compiled = compileTsxModule(source)
-  if (compiled.error || !compiled.code) {
-    throw new Error(compiled.error || 'compile failed')
-  }
-  const mod: { exports: Record<string, unknown> } = { exports: {} }
-  const fn = new Function('require', 'module', 'exports', compiled.code)
-  fn(() => ({}), mod, mod.exports)
-  return mod.exports as { splitImportContent: (raw: string) => string[] }
-}
+afterEach(() => {
+  vi.unstubAllGlobals()
+})
 
 describe('URL 与格式化工具', () => {
   it('规范化管理地址并提取本机端口', () => {
@@ -35,6 +45,10 @@ describe('URL 与格式化工具', () => {
     expect(normalizeServerUrl('http://127.0.0.1:8080///')).toBe('http://127.0.0.1:8080')
     expect(managementPortFromUrl('http://127.0.0.1:8080')).toBe(8080)
     expect(managementPortFromUrl('https://admin.example.com')).toBeUndefined()
+    expect(buildQueryString({ a: '1', b: true, c: undefined, d: '' })).toBe('?a=1&b=1')
+    expect(buildApiUrl('http://127.0.0.1:8080/', '/api/apps', { revision: 3 })).toBe(
+      'http://127.0.0.1:8080/api/apps?revision=3'
+    )
   })
 
   it('CSV 导出防公式注入并与服务端对称', () => {
@@ -46,34 +60,96 @@ describe('URL 与格式化工具', () => {
   })
 })
 
-describe('模板卡密分批导入切片器', () => {
-  const { splitImportContent } = loadTemplateImportBatch()
-  it('CSV 超过 24 KiB 时保留表头并自动分批', () => {
-    const header = 'key,note'
-    const rows = Array.from(
-      { length: 1200 },
-      (_, i) => `KEY-${String(i).padStart(6, '0')},测试备注-${i}`
-    )
-    const batches = splitImportContent([header, ...rows].join('\n'))
-    expect(batches.length).toBeGreaterThan(1)
-    for (const batch of batches) {
-      expect(batch.startsWith('key,note\n')).toBe(true)
-      expect(new TextEncoder().encode(batch).length).toBeLessThanOrEqual(24 * 1024)
-    }
+describe('v2 REST API 协议映射', () => {
+  function mockDesktopHttp(
+    handler: (opts: HttpRequestOptions) => HttpResponsePayload
+  ): HttpRequestOptions[] {
+    const calls: HttpRequestOptions[] = []
+    vi.stubGlobal('window', {
+      traaHost: {
+        httpRequest: vi.fn(async (opts: HttpRequestOptions) => {
+          calls.push(opts)
+          return handler(opts)
+        })
+      }
+    })
+    return calls
+  }
+
+  it('软件、文件、诊断与系统接口全部走 RESTful 路径且不出现 /api/manage', async () => {
+    const calls = mockDesktopHttp(() => ({
+      ok: true,
+      status: 200,
+      body: JSON.stringify({ protocol: 'traaauth/2', data: { ok: true, items: [] } })
+    }))
+
+    const opts = { serverUrl: 'http://127.0.0.1:8080', token: 'tok-1' }
+    const app = { id: 'app-1', revision: 7 }
+
+    await saveSystemBrand(opts, 'NewBrand')
+    await fetchServerLogs(opts, { after: 10 })
+    await fetchSigningKey(opts)
+    await updateAdmin(opts, 'alice', { enabled: false })
+    await editSoftware(opts, app, 'Demo', { auth_mode: 'key' })
+    await deleteSoftware(opts, app)
+    await fetchAppFiles(opts, 'app-1', { index_only: true })
+    await readResourceFile(opts, 'app-1', '/resources/app-1/config.lua')
+    await saveResourceFile(opts, 'app-1', '/resources/app-1/config.lua', 'old', 'new')
+    await deleteResourceEntry(opts, 'app-1', '/resources/app-1/tmp.txt')
+    await listDiagnostics(opts, app)
+    await clearDiagnostics(opts, 'app-1')
+    await invokeSoftwareAction(opts, app, 'dashboard', { range: '7d' })
+    await listSecurityAudit(opts, { category: 'auth', after: 5 })
+
+    expect(calls.every((c) => !c.url.includes('/api/manage'))).toBe(true)
+    expect(calls.every((c) => c.headers?.Authorization === 'Bearer tok-1')).toBe(true)
+
+    expect(calls[0]).toMatchObject({ method: 'PUT', url: 'http://127.0.0.1:8080/api/system/settings' })
+    expect(calls[1]).toMatchObject({ method: 'GET', url: 'http://127.0.0.1:8080/api/system/logs?after=10' })
+    expect(calls[2]).toMatchObject({ method: 'GET', url: 'http://127.0.0.1:8080/api/system/signing-key' })
+    expect(calls[3]).toMatchObject({ method: 'PUT', url: 'http://127.0.0.1:8080/api/system/admins/alice' })
+    expect(calls[4]).toMatchObject({ method: 'PUT', url: 'http://127.0.0.1:8080/api/apps/app-1' })
+    expect(calls[5]).toMatchObject({ method: 'DELETE', url: 'http://127.0.0.1:8080/api/apps/app-1?revision=7' })
+    expect(calls[6]).toMatchObject({ method: 'GET', url: 'http://127.0.0.1:8080/api/apps/app-1/files?index_only=1' })
+    expect(calls[7]).toMatchObject({
+      method: 'GET',
+      url: 'http://127.0.0.1:8080/api/apps/app-1/files/content?path=%2Fresources%2Fapp-1%2Fconfig.lua'
+    })
+    expect(calls[8]).toMatchObject({ method: 'PUT', url: 'http://127.0.0.1:8080/api/apps/app-1/files/content' })
+    expect(calls[9]).toMatchObject({
+      method: 'DELETE',
+      url: 'http://127.0.0.1:8080/api/apps/app-1/files?path=%2Fresources%2Fapp-1%2Ftmp.txt'
+    })
+    expect(calls[10]).toMatchObject({
+      method: 'GET',
+      url: 'http://127.0.0.1:8080/api/apps/app-1/diagnostics?revision=7'
+    })
+    expect(calls[11]).toMatchObject({
+      method: 'DELETE',
+      url: 'http://127.0.0.1:8080/api/apps/app-1/diagnostics'
+    })
+    expect(calls[12]).toMatchObject({
+      method: 'POST',
+      url: 'http://127.0.0.1:8080/api/apps/app-1/invoke/dashboard',
+      headers: expect.objectContaining({ 'X-TraaAuth-Revision': '7' })
+    })
+    expect(calls[13]).toMatchObject({
+      method: 'GET',
+      url: 'http://127.0.0.1:8080/api/system/audit?category=auth&after=5'
+    })
   })
 
-  it('JSON 对象分批时保留顶层默认参数', () => {
-    const payload = {
-      hours: 720,
-      max_devices: 2,
-      items: Array.from({ length: 1100 }, (_, i) => ({ key: `J-${i}` }))
-    }
-    const batches = splitImportContent(JSON.stringify(payload))
-    expect(batches.length).toBeGreaterThan(1)
-    const first = JSON.parse(batches[0])
-    expect(first.hours).toBe(720)
-    expect(first.max_devices).toBe(2)
-    expect(first.items.length).toBeLessThanOrEqual(1000)
+  it('401 响应自动触发 onUnauthorized 回调并抛出 ApiError', async () => {
+    mockDesktopHttp(() => ({
+      ok: false,
+      status: 401,
+      body: JSON.stringify({ error: '登录已失效' })
+    }))
+    const onUnauthorized = vi.fn()
+    await expect(
+      fetchSigningKey({ serverUrl: 'http://127.0.0.1:8080', token: 'expired', onUnauthorized })
+    ).rejects.toThrow(ApiError)
+    expect(onUnauthorized).toHaveBeenCalledTimes(1)
   })
 })
 
@@ -91,7 +167,6 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
     ])
     expect(found).toEqual([
       `/resources/${id}/ui/pages/overview.tsx`,
-      `/resources/${id}/ui/pages/report.html`,
       `/resources/${id}/ui/pages/vip/index.tsx`
     ])
 
@@ -108,7 +183,6 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
       `/resources/${id}/ui/data.json`,
       `/resources/${id}/ui/lib/format.ts`,
       `/resources/${id}/ui/pages/overview.tsx`,
-      `/resources/${id}/ui/pages/report.html`,
       `/resources/${id}/ui/styles/main.css`
     ])
   })
@@ -130,16 +204,43 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
     expect(sorted[1].perm).toBe('licenses')
     expect(sorted[0].icon).toBe('layout-dashboard')
 
-    // 校验模板全部页面与宿主工具统一重排后的顺序：核心业务 -> 自定义页面 -> 资源/数据/记录/诊断 -> 软件设置
     const templateRoot = path.resolve(__dirname, '../../../../../server/templates/ui/pages')
-    const templatePages = ['overview', 'licenses', 'sessions', 'devices', 'audit', 'settings'].map(
-      (slug) =>
-        parseSoftwarePageMeta(
-          id,
-          `/resources/${id}/ui/pages/${slug}.tsx`,
-          fs.readFileSync(path.join(templateRoot, `${slug}.tsx`), 'utf8')
-        )
+    const templatePages = [
+      'overview',
+      'licenses',
+      'users',
+      'devices',
+      'vars',
+      'settings'
+    ].map((slug) =>
+      parseSoftwarePageMeta(
+        id,
+        `/resources/${id}/ui/pages/${slug}.tsx`,
+        fs.readFileSync(path.join(templateRoot, `${slug}.tsx`), 'utf8')
+      )
     )
+    const usersPage = templatePages.find((p) => p.slug === 'users')!
+    expect(usersPage.requires).toBe('password')
+    const owner = { id: 'u1', username: 'admin', role: 'owner' as const, enabled: true }
+    expect(
+      canSeeSoftwarePage(owner, usersPage.perm, usersPage.requires, {
+        id,
+        name: 'KeyOnly',
+        enabled: true,
+        revision: 1,
+        settings: { auth_mode: 'key' }
+      })
+    ).toBe(false)
+    expect(
+      canSeeSoftwarePage(owner, usersPage.perm, usersPage.requires, {
+        id,
+        name: 'MixedApp',
+        enabled: true,
+        revision: 1,
+        settings: { auth_mode: 'mixed' }
+      })
+    ).toBe(true)
+
     const customPage = parseSoftwarePageMeta(
       id,
       `/resources/${id}/ui/pages/custom.tsx`,
@@ -149,12 +250,11 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
     expect(nav.map((x) => x.id)).toEqual([
       'page:overview',
       'page:licenses',
-      'page:sessions',
+      'page:users',
       'page:devices',
+      'page:vars',
       'page:custom',
       'resources',
-      'data',
-      'page:audit',
       'diagnostics',
       'page:settings'
     ])
@@ -175,29 +275,29 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
     }
     walk(uiRoot)
 
-    // 注入一个带语法错误的无关草稿文件，不应阻断正常页面编译
     filesMap['ui/pages/broken_draft.tsx'] = 'export default function Broken( { return <div'
+    filesMap['ui/pages/minimal.tsx'] = 'export default function Minimal() { return <div>ok</div> }'
     filesMap['ui/lib/unused.ts'] = 'export const unused = 1'
 
     for (const page of [
       'ui/pages/overview.tsx',
       'ui/pages/licenses.tsx',
-      'ui/pages/sessions.tsx',
+      'ui/pages/users.tsx',
       'ui/pages/devices.tsx',
-      'ui/pages/audit.tsx',
+      'ui/pages/vars.tsx',
       'ui/pages/settings.tsx'
     ]) {
       const res = compileUiBundle(page, filesMap, 1)
       expect(res.compileError, `${page} 编译失败`).toBeUndefined()
       expect(res.code).toContain('__TRAA_MOUNT_ENTRY__')
-      if (page === 'ui/pages/settings.tsx') {
-        expect(res.code).not.toContain('ui/lib/format.ts')
-      } else {
-        expect(res.code).toContain('ui/lib/format.ts')
-      }
       expect(res.code).not.toContain('ui/lib/unused.ts')
       expect(res.code).not.toContain('broken_draft.tsx')
     }
+
+    const minimal = compileUiBundle('ui/pages/minimal.tsx', filesMap, 1)
+    expect(minimal.compileError).toBeUndefined()
+    expect(minimal.code).not.toContain('ui/lib/format.ts')
+    expect(minimal.code).not.toContain('ui/lib/unused.ts')
 
     const broken = compileUiBundle('ui/pages/broken_draft.tsx', filesMap, 2)
     expect(broken.compileError).toBeTruthy()
@@ -205,21 +305,6 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
     const shell = buildSandboxBootShell('ch-1', true)
     expect(shell).toContain('sandbox-root')
     expect(shell).toContain('ch-1')
-
-    const htmlDoc = buildHtmlPageDocument('<h1>Hello</h1>', 'ch-html', false, {
-      software: { id: 'sw-1', name: 'Demo' },
-      permissions: { canManageResources: true },
-      filters: { key: 'initial-key' },
-      serverUrl: 'http://127.0.0.1:8080',
-      managementPort: 8080
-    })
-    expect(htmlDoc).toContain('window.traa')
-    expect(htmlDoc).toContain('sandbox-ready')
-    expect(htmlDoc).toContain('context-update')
-    expect(htmlDoc).toContain('setFilter')
-    expect(htmlDoc).toContain('onSoftwareChange')
-    expect(htmlDoc).toContain('deleteSoftware')
-    expect(htmlDoc).toContain('initial-key')
   })
 })
 
@@ -252,15 +337,11 @@ describe('工作台前进/后退导航历史', () => {
     store.navigateForward()
     expect(useAppStore.getState().softwarePage).toBe('resources')
 
-    // 新跳转截断前进分支
     store.setSoftwarePage('page:settings')
     expect(useAppStore.getState().navHistory).toHaveLength(4)
     expect(useAppStore.getState().navIndex).toBe(3)
 
-    // 删除 sw-1 后历史中不再残留 sw-1
     store.removeAppSummary('sw-1')
-    expect(
-      useAppStore.getState().navHistory.every((e) => e.activeSoftwareId !== 'sw-1')
-    ).toBe(true)
+    expect(useAppStore.getState().navHistory.every((e) => e.activeSoftwareId !== 'sw-1')).toBe(true)
   })
 })

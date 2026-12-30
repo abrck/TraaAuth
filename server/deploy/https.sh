@@ -56,7 +56,7 @@ EOF
 )
 if $management; then
     block=$(sed '/^upstream traaauth_public {/,$d' "$template")
-    [[ $block == *'location = /api/login {'* && $block == *'location = /api/manage {'* && $block != *'/api/realtime'* ]] ||
+    [[ $block == *'location = /api/login {'* && $block == *'location ^~ /api/ {'* && $block != *'/api/realtime'* ]] ||
         fail '请检查管理站点模板。'
     block=$(sed -e "s/manage\.example\.test/$domain/g" \
         -e "s/127\.0\.0\.1:8080;/127.0.0.1:$backend;/" \
@@ -68,7 +68,7 @@ else
     if [ -s /proc/net/if_inet6 ]; then
         block=$(sed -e '/listen 443 ssl;/a\    listen [::]:443 ssl;' <<< "$block")
     fi
-    [[ $block == *'/api/realtime'* && $block != *'/api/manage'* && $block != *'/api/login'* ]] || fail '请检查授权站点模板。'
+    [[ $block == *'/api/realtime'* && $block != *'location ^~ /api/ {'* && $block != *'/api/login'* ]] || fail '请检查授权站点模板。'
 fi
 block=$(sed -e "s|/etc/nginx/traaauth/fullchain.pem|$directory/fullchain.pem|g" \
     -e "s|/etc/nginx/traaauth/private.key|$directory/privkey.pem|g" <<< "$block")

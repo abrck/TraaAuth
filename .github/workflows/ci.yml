@@ -143,27 +143,50 @@ jobs:
       - run: make lua-lint
 
   sdk-c:
-    name: 格式、构建与测试（C11 SDK）
+    name: 格式、构建与测试（C11 SDK，${{ matrix.os }}）
     needs: changes
     if: needs.changes.outputs.code == 'true'
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        if: matrix.os == 'ubuntu-latest'
         with:
           python-version: "3.12"
-      - run: python -m pip install --disable-pip-version-check clang-format==22.1.3
-      - run: make c-format
-      - name: 安装依赖
+      - name: 检查 C11 代码格式
+        if: matrix.os == 'ubuntu-latest'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake libcurl4-openssl-dev libssl-dev libjson-c-dev
-      - run: cmake -S sdk/c -B build/sdk-c
-      - run: cmake --build build/sdk-c
-      - run: ctest --test-dir build/sdk-c --output-on-failure
+          python -m pip install --disable-pip-version-check clang-format==22.1.3
+          make c-format
+      - name: 构建与测试（零第三方依赖）
+        shell: bash
+        run: |
+          cmake -S sdk/c -B build/sdk-c -DCMAKE_C_STANDARD=11 -DCMAKE_C_EXTENSIONS=OFF
+          cmake --build build/sdk-c --config Release
+          ctest --test-dir build/sdk-c -C Release --output-on-failure
+      - name: Clang 严格模式交叉构建与测试
+        if: matrix.os == 'ubuntu-latest'
+        run: |
+          CC=clang cmake -S sdk/c -B build/sdk-c-clang -DCMAKE_C_STANDARD=11 -DCMAKE_C_EXTENSIONS=OFF -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          cmake --build build/sdk-c-clang
+          ctest --test-dir build/sdk-c-clang --output-on-failure
+      - name: Android NDK（arm64-v8a）交叉编译验证
+        if: matrix.os == 'ubuntu-latest' && env.ANDROID_NDK_LATEST_HOME != ''
+        run: |
+          cmake -S sdk/c -B build/sdk-c-android \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a \
+            -DANDROID_PLATFORM=android-21 \
+            -DCMAKE_C_STANDARD=11 -DCMAKE_C_EXTENSIONS=OFF \
+            -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
+          cmake --build build/sdk-c-android --target first-login first-shield sdk-test sdk-shield
 
   server-test:
     name: 测试（服务端）
@@ -181,8 +204,8 @@ jobs:
         run: >
           TRAAUTH_TEST_IMAGE=traaauth:ci
           bash server/tests/live.sh
-          data activity diagnostics hpke sandbox limits sdk-call
-          manage management projects online duplex encrypted sdk-timing throttle workbench
+          data activity diagnostics hpke sandbox limits
+          manage management projects online encrypted throttle workbench shield
       - name: 运行安装与恢复部署测试
         run: bash server/tests/live.sh deployment
       - name: 校验服务端发布包

@@ -2,30 +2,24 @@ local http = require("http.client")
 local json = require("json")
 local apps = require("apps")
 local threads = require("threads")
-local sdk = require("sdk.lua.traaauth")
-local wire = require("sdk.lua.transport")
+local proto = require("tests.protocol")
 local rt = require("tests.realtime")
-local app = assert(apps.handle({ op = "create", name = "Encrypted API" }))
-local pin = apps.handle({ op = "signing_key" }, app.id).public_key
-local card = assert(
-    apps.handle(
-        { op = "invoke", id = app.id, revision = app.revision, action = "issue", input = {} },
-        app.id
-    )
-)
+local app = assert(apps.create("Encrypted API"))
+local pin = require("core.channel").pin
+local card = assert(apps.invoke(app.id, "issue", { card_type_id = "permanent" }, { revision = app.revision }))
 local base = "http://127.0.0.1:" .. rt.port
 local health = http.get(base .. "/health", { timeout = 5 })
 assert(health.status == 200 and json.decode(health.body).ok)
-assert(http.post(base .. "/api/manage", "{}", { timeout = 5 }).status == 404)
+assert(http.get(base .. "/api/apps", { timeout = 5 }).status == 404)
 assert(http.get(base .. "/api/realtime", { timeout = 5 }).status == 400)
 
 local offer = threads.eval("app", [[return require('core.channel').offer()]])[1][1]
-assert(wire.verify(pin, offer) and offer.seed == nil and offer.secret == nil)
+assert(proto.verify(pin, offer) and offer.seed == nil and offer.secret == nil)
 local bad = table.copy(offer)
 bad.expires = bad.expires + 1
-assert(not pcall(wire.verify, pin, bad))
+assert(not pcall(proto.verify, pin, bad))
 local credentials = { key = card.key, device = "encrypted-test" }
-local envelope, codec = wire.login(pin, offer, app.id, credentials)
+local envelope, codec = proto.login(pin, offer, app.id, credentials)
 assert(not json.encode(envelope):find(card.key, 1, true))
 local broken = table.copy(envelope)
 broken.body = (broken.body:sub(1, 1) == "A" and "B" or "A") .. broken.body:sub(2)
@@ -74,7 +68,7 @@ for _, result in ipairs(seen) do
 end
 local accepted = codec.open(assert(response))
 assert(accepted.id == 0 and accepted.status == 200 and accepted.data.valid_for == 30)
-local _, other = wire.login(pin, offer, app.id, credentials)
+local _, other = proto.login(pin, offer, app.id, credentials)
 assert(not pcall(other.open, response))
 print("All public workers share one login admission, mismatched response rejected")
 
@@ -82,8 +76,9 @@ local link, data = rt.login(app.id, pin, credentials)
 assert(not data.session and data.valid_for == 30)
 assert(rt.request(link, "logout").logged_out)
 rt.closed(link)
-local client = sdk.new(app.id, { host = "127.0.0.1", port = rt.port, public_key = pin })
-assert(client.login(card.key, credentials.device))
-assert(client.authorized() and client.logout())
-assert(not client.login("wrong", credentials.device) and not client.authorized())
-print("Realtime SDK: signed offer, encrypted login and rejection, no client session, logout OK")
+local relink, rdata = rt.login(app.id, pin, credentials)
+assert(not rdata.session and rdata.valid_for == 30)
+assert(rt.request(relink, "logout").logged_out)
+rt.closed(relink)
+rt.login(app.id, pin, { key = "wrong", device = credentials.device }, 403)
+print("Realtime: signed offer, encrypted login and rejection, no client session, logout OK")

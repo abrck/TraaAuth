@@ -35,9 +35,9 @@ if docker container inspect "$name" >/dev/null 2>&1; then
     echo "容器 $name 已存在，请先用 docker inspect $name 核对，未替换已有容器。" >&2
     exit 1
 fi
-[ -f src/init.lua ] && [ -f workbench/ui/Login.json ] &&
-    [ -d templates/ui ] && [ -f templates/backend/main.lua ] && [ -f templates/config/policy.lua ] || {
-    echo '缺少服务入口、工作台或模板，请检查 server/src、server/workbench 和 server/templates。' >&2
+[ -f src/init.lua ] &&
+    [ -d templates/ui ] && [ -f templates/backend/main.lua ] && [ -f templates/config.lua ] || {
+    echo '缺少服务入口或模板，请检查 server/src 和 server/templates。' >&2
     exit 1
 }
 

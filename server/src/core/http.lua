@@ -30,7 +30,7 @@ local MIME_TYPES = {
     map = "application/json; charset=utf-8",
 }
 
-local function response(status, body, extra_headers)
+function http.response(status, body, extra_headers)
     local headers = {
         ["content-type"] = "application/json; charset=utf-8",
         ["cache-control"] = "no-store",
@@ -48,8 +48,12 @@ local function response(status, body, extra_headers)
     }
 end
 
-local function read_message(request, limit)
-    local length = tonumber(request.headers["content-length"])
+function http.read_json(request, limit, allow_empty)
+    local raw_len = request.headers["content-length"]
+    local length = tonumber(raw_len)
+    if allow_empty and (raw_len == nil or length == 0) then
+        return {}
+    end
     if not length or length <= 0 or length > limit then
         request._remaining = 0
         return nil, 413, "需要非空请求，最大 " .. (limit / 1024) .. " KiB"
@@ -77,44 +81,20 @@ local function read_message(request, limit)
     return message
 end
 
-local function request_error()
-    events.add("错误", "请求", "请求处理失败")
-end
-
-local function reply(handler, request)
+function http.reply(handler, request)
     local ok, result, status, reason, extra_headers = pcall(handler, request)
     if not ok then
         log.error("请求处理失败: %s", tostring(result))
-        request_error()
-        return response(500, { error = "服务端处理失败" })
+        events.add("错误", "请求", "请求处理失败")
+        return http.response(500, { error = "服务端处理失败" })
     end
     if not result then
-        return response(status, { error = reason }, extra_headers)
+        return http.response(status or 500, { error = reason or "服务端处理失败" }, extra_headers)
     end
-    return response(200, { protocol = "traaauth/2", data = result }, extra_headers)
+    return http.response(200, { protocol = "traaauth/2", data = result }, extra_headers)
 end
 
--- 认证失败按对端地址做粗粒度限速，避免在线暴力尝试；成功一次即清除计数。
-local failures, failure_hosts = {}, 0
-local failure_window, failure_limit = 60, 10
-local function failed_login(host)
-    local now = clock.monotonic()
-    local entry = failures[host]
-    if not entry or now - entry.start >= failure_window then
-        if not entry then
-            failure_hosts = failure_hosts + 1
-            if failure_hosts > 1024 then
-                failures, failure_hosts = {}, 1
-            end
-        end
-        failures[host] = { start = now, count = 1 }
-        return false
-    end
-    entry.count = entry.count + 1
-    return entry.count > failure_limit
-end
-
-local function extract_session_token(request)
+function http.extract_token(request)
     local header = request.headers.authorization
     if type(header) == "string" then
         local bearer = header:match("^[Bb]earer%s+([A-Za-z0-9._%-]+)$")
@@ -134,7 +114,7 @@ local function extract_session_token(request)
     return nil
 end
 
-local function build_session_cookie(request, value, max_age)
+function http.session_cookie(request, value, max_age)
     local proto = (request.headers["x-forwarded-proto"] or ""):lower()
     local parts = {
         SESSION_COOKIE .. "=" .. value,
@@ -147,6 +127,47 @@ local function build_session_cookie(request, value, max_age)
         table.insert(parts, "Secure")
     end
     return table.concat(parts, "; ")
+end
+
+function http.authenticate(request)
+    local token = http.extract_token(request)
+    local session = require("core.auth").verify_token(token)
+    if not session then
+        return nil, 401, "登录已失效，请重新登录"
+    end
+    return session
+end
+
+function http.parse_revision(request, body)
+    if type(body) == "table" and body.revision ~= nil then
+        return body.revision
+    end
+    local raw = request:query_param("revision") or request.headers["x-traaauth-revision"]
+    if raw == nil or raw == "" then
+        return nil
+    end
+    local n = tonumber(raw)
+    if not n or n % 1 ~= 0 or n < 0 then
+        return nil, 400, "版本号格式无效"
+    end
+    return n
+end
+
+function http.query_bool(request, name)
+    local v = request:query_param(name)
+    return v == "1" or v == "true"
+end
+
+function http.query_int(request, name)
+    local raw = request:query_param(name)
+    if raw == nil or raw == "" then
+        return nil
+    end
+    local n = tonumber(raw)
+    if not n or n % 1 ~= 0 then
+        return false
+    end
+    return n
 end
 
 local function read_static_file(web_root, req_path)
@@ -205,118 +226,25 @@ local function read_static_file(web_root, req_path)
     }
 end
 
-local function register_api(listener, handle, web_root)
-    local workbench = require("core.workbench")
-    local files = require("core.files")
-    local auth = require("core.auth")
-
-    local function manage(request)
-        local token = extract_session_token(request)
-        local session = auth.verify_token(token)
-        if not session then
-            return nil, 401, "登录已失效，请重新登录"
-        end
-        local scope = request.headers["x-traaauth-software"]
-        local message, status, reason = read_message(request, 512 * 1024)
-        if not message then
-            return nil, status, reason
-        end
-        if type(message.op) ~= "string" then
-            return nil, 400, "请求格式无效"
-        end
-        return handle(message, scope, session)
-    end
-
+local function register_routes(listener, web_root)
     listener:route({ path = "/health", method = "GET" }, function()
-        return response(200, { ok = true })
+        return http.response(200, { ok = true })
     end)
 
-    listener:route({ path = "/api/login", method = "GET" }, function(request)
-        return reply(function()
-            local info, status, reason = workbench.login(files.read_ui_file)
-            if not info then
-                return nil, status, reason
-            end
-            return {
-                brand = info.brand,
-                needs_setup = auth.needs_setup(),
-            }
-        end, request)
-    end)
-
-    listener:route({ path = "/api/auth/setup", method = "POST" }, function(request)
-        return reply(function(req)
-            local message, status, reason = read_message(req, 16 * 1024)
-            if not message then
-                return nil, status, reason
-            end
-            local res, err_status, err_reason = auth.setup(message.username, message.password)
-            if not res then
-                return nil, err_status, err_reason
-            end
-            return res, nil, nil, {
-                ["set-cookie"] = build_session_cookie(req, res.token, 7 * 86400),
-            }
-        end, request)
-    end)
-
-    listener:route({ path = "/api/auth/login", method = "POST" }, function(request)
-        return reply(function(req)
-            local host = req.peer and req.peer.host or "local"
-            local message, status, reason = read_message(req, 16 * 1024)
-            if not message then
-                return nil, status, reason
-            end
-            local res, err_status, err_reason = auth.login(message.username, message.password)
-            if not res then
-                if err_status == 401 and failed_login(host) then
-                    return nil, 429, "登录尝试过于频繁，请稍后再试"
-                end
-                return nil, err_status, err_reason
-            end
-            failures[host] = nil
-            return res, nil, nil, {
-                ["set-cookie"] = build_session_cookie(req, res.token, 7 * 86400),
-            }
-        end, request)
-    end)
-
-    listener:route({ path = "/api/auth/logout", method = "POST" }, function(request)
-        return reply(function(req)
-            local token = extract_session_token(req)
-            auth.logout(token)
-            return { ok = true }, nil, nil, {
-                ["set-cookie"] = build_session_cookie(req, "", 0),
-            }
-        end, request)
-    end)
-
-    listener:route({ path = "/api/auth/me", method = "GET" }, function(request)
-        return reply(function(req)
-            local session = auth.verify_token(extract_session_token(req))
-            if not session then
-                return nil, 401, "未登录"
-            end
-            return {
-                user = session.user,
-                needs_setup = false,
-            }
-        end, request)
-    end)
-
-    listener:route({ path = "/api/manage", method = "POST" }, function(request)
-        return reply(manage, request)
-    end)
+    require("routes.auth").register(listener, http)
+    require("routes.system").register(listener, http)
+    require("routes.files").register(listener, http)
+    require("routes.apps").register(listener, http)
 
     if web_root then
         local function serve_web(request)
             local path = request.path or "/"
             if path:sub(1, 5) == "/api/" or path == "/health" then
-                return response(404, { error = "接口不存在" })
+                return http.response(404, { error = "接口不存在" })
             end
             local res = read_static_file(web_root, path)
             if not res then
-                return response(404, { error = "资源不存在" })
+                return http.response(404, { error = "资源不存在" })
             end
             if request.method == "HEAD" then
                 res.body = ""
@@ -361,10 +289,10 @@ function http.listen_public(host, port)
     local proxy = os.getenv("TRAAUTH_TRUSTED_PROXY")
     local function invoke(_, request)
         if request.method == "GET" and request.path == "/health" then
-            return response(200, { ok = true })
+            return http.response(200, { ok = true })
         end
         if request.method ~= "GET" or request.path ~= "/api/realtime" then
-            return response(404, { error = "接口不存在" })
+            return http.response(404, { error = "接口不存在" })
         end
         local headers = request.headers
         if
@@ -373,7 +301,7 @@ function http.listen_public(host, port)
             or headers["transfer-encoding"]
             or tonumber(headers["content-length"] or "0") ~= 0
         then
-            return response(400, { error = "请升级实时连接" })
+            return http.response(400, { error = "请升级实时连接" })
         end
         local peer = request.peer or {}
         local client = { ip = peer.host }
@@ -412,10 +340,10 @@ local function resolve_web_root()
     return nil
 end
 
-function http.start(host, port, handle)
+function http.start(host, port)
     local web_root = resolve_web_root()
     local listener = server.new(host, port, { log_requests = false, idle_timeout = 20 })
-    register_api(listener, handle, web_root)
+    register_routes(listener, web_root)
     assert(listener:start())
     if web_root then
         log.info("TraaAuth 管理接口与 WebUI 正在监听 %s:%d (%s)", host, port, web_root)

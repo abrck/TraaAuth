@@ -29,6 +29,9 @@ end
 
 local stdlib = { string = string, table = table }
 local raw_rep, raw_concat = stdlib.string.rep, stdlib.table.concat
+local raw_gsub = stdlib.string.gsub
+local raw_find, raw_match, raw_gmatch =
+    stdlib.string.find, stdlib.string.match, stdlib.string.gmatch
 
 -- 标准库会把数字字符串按数字处理并截断取整。预留必须按实际生效的整数计算，
 -- 否则传入 "67108864" 之类的计数会跳过预留，在单条指令里分配整段结果。
@@ -39,9 +42,12 @@ local function to_integer(value)
     end
 end
 
--- 这两个函数在单条指令里分配整段结果，先按输出长度预留。直接替换标准库函数，
--- 字符串方法（"x":rep）也会经过检查；受限调用之外 ceiling 为空，行为不变。
-stdlib.string.rep = function(value, count, sep)
+-- 这两个函数在单条指令里分配整段结果，先按输出长度预留。
+-- 不在模块加载时全局猴补标准库；仅注入到沙箱环境并在 limited_with 期间临时切换，退出即恢复原生实现。
+local function guarded_rep(value, count, sep)
+    if not ceiling then
+        return raw_rep(value, count, sep)
+    end
     local unit = text_size(value)
     local n = to_integer(count)
     if unit and n and n > 0 then
@@ -58,7 +64,10 @@ stdlib.string.rep = function(value, count, sep)
     return raw_rep(value, count, sep)
 end
 
-stdlib.table.concat = function(list, sep, first, last)
+local function guarded_concat(list, sep, first, last)
+    if not ceiling then
+        return raw_concat(list, sep, first, last)
+    end
     if type(list) == "table" then
         local count = #list
         local from = first == nil and 1 or to_integer(first)
@@ -86,8 +95,6 @@ stdlib.table.concat = function(list, sep, first, last)
     end
     return raw_concat(list, sep, first, last)
 end
-
-local raw_gsub = stdlib.string.gsub
 
 -- gsub 的输出长度取决于匹配次数和每次替换的结果。字符串替换不改写模式：
 -- 先用实际匹配数、被删长度和捕获长度算出精确输出，放得进预算才走原生 raw_gsub；
@@ -243,7 +250,7 @@ local function check_pattern(pattern)
     end
 end
 
-stdlib.string.gsub = function(value, pattern, replacement, limit)
+local function guarded_gsub_fn(value, pattern, replacement, limit)
     if not ceiling then
         return raw_gsub(value, pattern, replacement, limit)
     end
@@ -268,29 +275,36 @@ stdlib.string.gsub = function(value, pattern, replacement, limit)
     return gsub_guarded(value, pattern, replacement, limit)
 end
 
-local raw_find, raw_match, raw_gmatch =
-    stdlib.string.find, stdlib.string.match, stdlib.string.gmatch
-
-stdlib.string.find = function(value, pattern, init, plain)
+local function guarded_find(value, pattern, init, plain)
     if ceiling and plain ~= true then
         check_pattern(pattern)
     end
     return raw_find(value, pattern, init, plain)
 end
 
-stdlib.string.match = function(value, pattern, init)
+local function guarded_match(value, pattern, init)
     if ceiling then
         check_pattern(pattern)
     end
     return raw_match(value, pattern, init)
 end
 
-stdlib.string.gmatch = function(value, pattern)
+local function guarded_gmatch(value, pattern)
     if ceiling then
         check_pattern(pattern)
     end
     return raw_gmatch(value, pattern)
 end
+
+local guarded_string = table.copy(stdlib.string)
+guarded_string.rep = guarded_rep
+guarded_string.gsub = guarded_gsub_fn
+guarded_string.find = guarded_find
+guarded_string.match = guarded_match
+guarded_string.gmatch = guarded_gmatch
+
+local guarded_table = table.copy(stdlib.table)
+guarded_table.concat = guarded_concat
 
 local function compile(source, filename)
     if type(source) ~= "string" or #source > 65536 or not utf8.len(source) then
@@ -317,6 +331,18 @@ local function limited_with(max_instructions, fn, ...)
     local outer = ceiling
     local limit = collectgarbage("count") + memory_limit
     ceiling = outer and math.min(outer, limit) or limit
+    -- 仅在顶层受限调用期间临时切换字符串元表与标准库函数，退出即无条件恢复，避免污染宿主全局运行态。
+    local string_mt = getmetatable("")
+    local prev_index = string_mt.__index
+    if not outer then
+        string_mt.__index = guarded_string
+        stdlib.string.rep = guarded_rep
+        stdlib.string.gsub = guarded_gsub_fn
+        stdlib.string.find = guarded_find
+        stdlib.string.match = guarded_match
+        stdlib.string.gmatch = guarded_gmatch
+        stdlib.table.concat = guarded_concat
+    end
     -- 字符串倍增每条指令都可能翻倍，计数钩子需要逐条指令检查。指令上限沿用同一钩子。
     local instructions = 0
     debug.sethook(function()
@@ -334,6 +360,15 @@ local function limited_with(max_instructions, fn, ...)
     end, "", 1)
     local ok, result = pcall(fn, ...)
     debug.sethook(previous, mask, count)
+    if not outer then
+        string_mt.__index = prev_index
+        stdlib.string.rep = raw_rep
+        stdlib.string.gsub = raw_gsub
+        stdlib.string.find = raw_find
+        stdlib.string.match = raw_match
+        stdlib.string.gmatch = raw_gmatch
+        stdlib.table.concat = raw_concat
+    end
     ceiling = outer
     if running then
         jit.on()
@@ -374,9 +409,9 @@ local function environment(files, scope, project)
         ipairs = ipairs,
         select = select,
         utf8 = { len = utf8.len },
-        string = table.copy(string),
+        string = table.copy(guarded_string),
         math = table.copy(math),
-        table = table.copy(table),
+        table = table.copy(guarded_table),
     }
     -- require 只能访问工作区 Lua 模块，实例缓存随请求释放。
     local instances, loading = { traaauth = { read_resource = read_resource, scope = scope } }, {}
@@ -413,11 +448,55 @@ local function reject(status, reason)
     error({ status = status, reason = reason, reject = reject }, 0)
 end
 
+local valid_permissions = {
+    public = true,
+    owner = true,
+    licenses = true,
+    sessions = true,
+    settings = true,
+    resources = true,
+    software_manage = true,
+    licenses_or_sessions = true,
+}
+
+local valid_capabilities = {
+    licenses = true,
+    sessions = true,
+    settings = true,
+    resources = true,
+    software_manage = true,
+}
+
+local function check_permissions(perms)
+    if perms == nil then
+        return
+    end
+    assert(type(perms) == "table", "permissions 必须是动作权限表")
+    for name, rule in pairs(perms) do
+        assert(
+            type(name) == "string" and name:match("^[%a_][%w_]*$"),
+            "permissions 的键必须是合法动作名"
+        )
+        if type(rule) == "string" then
+            assert(valid_permissions[rule], "permissions 包含未知权限声明：" .. rule)
+        elseif type(rule) == "table" then
+            assert(#rule > 0, "permissions 权限列表不能为空")
+            for _, cap in ipairs(rule) do
+                assert(
+                    type(cap) == "string" and valid_capabilities[cap],
+                    "permissions 权限列表仅支持能力权限名"
+                )
+            end
+        else
+            error("permissions 的权限声明必须是字符串或能力列表", 0)
+        end
+    end
+end
+
 local function load_handlers(chunk, env, requested)
     setfenv(chunk, env)
     local handlers = chunk()
     assert(type(handlers) == "table", "backend/main.lua 需要返回操作表")
-    assert(type(handlers.run) == "function", "backend/main.lua 需要定义 run 函数")
     if
         type(handlers.public) == "table"
         and handlers.public.login
@@ -438,6 +517,10 @@ local function load_handlers(chunk, env, requested)
     end
     -- 保存和列出操作时检查整张表。单次请求只解析它实际调用的入口。
     if requested then
+        if requested == "permissions" then
+            check_permissions(handlers.permissions)
+            return handlers.permissions
+        end
         local actions = handlers[requested]
         assert(actions == nil or type(actions) == "table", "请提供操作表")
         return actions
@@ -456,6 +539,7 @@ local function load_handlers(chunk, env, requested)
             end
         end
     end
+    check_permissions(handlers.permissions)
     return handlers
 end
 

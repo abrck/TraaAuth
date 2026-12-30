@@ -316,7 +316,7 @@ local function create_session(user_row)
     return raw_token, expires_at
 end
 
-function auth.setup(username_raw, password_raw)
+function auth.setup(username_raw, password_raw, ip)
     if users_space:len() > 0 then
         return nil, 409, "管理员已初始化，请直接登录"
     end
@@ -353,6 +353,13 @@ function auth.setup(username_raw, password_raw)
         return nil, 409, "管理员已初始化，请直接登录"
     end
     events.add("信息", "认证", "首个超级管理员已初始化")
+    events.audit("auth", "setup", {
+        actor = username,
+        ip = ip,
+        target = row.id,
+        result = "success",
+        detail = "首个超级管理员已初始化",
+    })
     return {
         token = token,
         expires_at = expires_at,
@@ -360,7 +367,7 @@ function auth.setup(username_raw, password_raw)
     }
 end
 
-function auth.login(username_raw, password_raw)
+function auth.login(username_raw, password_raw, ip)
     if users_space:len() == 0 then
         return nil, 409, "尚未初始化管理员账号"
     end
@@ -372,19 +379,46 @@ function auth.login(username_raw, password_raw)
     if not row then
         hash_password(password_raw, "00000000000000000000000000000000")
         events.add("警告", "认证", "管理端登录校验未通过")
+        events.audit("auth", "login", {
+            actor = username ~= "" and username or nil,
+            ip = ip,
+            result = "failure",
+            detail = "用户名或密码错误",
+        })
         return nil, 401, "用户名或密码错误"
     end
     local computed = hash_password(password_raw, row.salt)
     if not constant_equal(computed, row.password_hash) then
         events.add("警告", "认证", "管理端登录校验未通过")
+        events.audit("auth", "login", {
+            actor = row.username,
+            ip = ip,
+            target = row.id,
+            result = "failure",
+            detail = "用户名或密码错误",
+        })
         return nil, 401, "用户名或密码错误"
     end
     if not row.enabled then
+        events.audit("auth", "login", {
+            actor = row.username,
+            ip = ip,
+            target = row.id,
+            result = "denied",
+            detail = "账号已停用",
+        })
         return nil, 403, "该账号已停用"
     end
     prune_expired_sessions()
     local token, expires_at = create_session(row)
     events.add("信息", "认证", "成员 " .. row.username .. " 已登录")
+    events.audit("auth", "login", {
+        actor = row.username,
+        ip = ip,
+        target = row.id,
+        result = "success",
+        detail = "管理端登录成功",
+    })
     return {
         token = token,
         expires_at = expires_at,
@@ -443,7 +477,7 @@ function auth.list_users(session)
     return { items = list }
 end
 
-function auth.create_user(session, input)
+function auth.create_user(session, input, ip)
     if not auth.is_owner(session) then
         return nil, 403, "仅超级管理员可创建成员"
     end
@@ -476,18 +510,26 @@ function auth.create_user(session, input)
         now,
         perms,
     })
-    events.add("信息", "成员", "已创建成员账号 " .. username)
+    events.add("信息", "成员", "已创建成员账号 " .. username, session.username)
+    events.audit("admin", "create", {
+        actor = session.username,
+        ip = ip,
+        target = username,
+        result = "success",
+        detail = "role=" .. role,
+    })
     return project_user(row)
 end
 
-function auth.update_user(session, input)
+function auth.update_user(session, input, ip)
     if not auth.is_owner(session) then
         return nil, 403, "仅超级管理员可修改成员"
     end
-    if type(input) ~= "table" or type(input.id) ~= "string" then
-        return nil, 400, "缺少成员 ID"
+    local username = type(input) == "table" and input.username
+    if type(username) ~= "string" or username == "" then
+        return nil, 400, "缺少成员账号"
     end
-    local target = users_space:get(input.id)
+    local target = users_space.index.username:get(username)
     if not target then
         return nil, 404, "成员不存在"
     end
@@ -539,34 +581,49 @@ function auth.update_user(session, input)
     if revoke_all then
         revoke_user_sessions(target.id, target.id == session.user_id and session.token_hash or nil)
     end
-    events.add("信息", "成员", "已更新成员 " .. target.username .. " 的配置或权限")
+    events.add("信息", "成员", "已更新成员 " .. target.username .. " 的配置或权限", session.username)
+    events.audit("admin", "update", {
+        actor = session.username,
+        ip = ip,
+        target = target.username,
+        result = "success",
+        detail = "role=" .. next_role .. ",enabled=" .. tostring(next_enabled),
+    })
     return project_user(updated)
 end
 
-function auth.delete_user(session, input)
+function auth.delete_user(session, input, ip)
     if not auth.is_owner(session) then
         return nil, 403, "仅超级管理员可删除成员"
     end
-    if type(input) ~= "table" or type(input.id) ~= "string" then
-        return nil, 400, "缺少成员 ID"
+    local username = type(input) == "table" and input.username
+    if type(username) ~= "string" or username == "" then
+        return nil, 400, "缺少成员账号"
     end
-    if input.id == session.user_id then
-        return nil, 409, "不能删除当前登录账号"
-    end
-    local target = users_space:get(input.id)
+    local target = users_space.index.username:get(username)
     if not target then
         return nil, 404, "成员不存在"
+    end
+    if target.id == session.user_id then
+        return nil, 409, "不能删除当前登录账号"
     end
     if target.role == "owner" and active_owner_count(target.id) < 1 then
         return nil, 409, "至少需保留一名启用的超级管理员"
     end
     revoke_user_sessions(target.id)
     users_space:delete(target.id)
-    events.add("信息", "成员", "已删除成员账号 " .. target.username)
+    events.add("信息", "成员", "已删除成员账号 " .. target.username, session.username)
+    events.audit("admin", "delete", {
+        actor = session.username,
+        ip = ip,
+        target = target.username,
+        result = "success",
+        detail = "删除成员账号",
+    })
     return { id = target.id }
 end
 
-function auth.change_password(session, input)
+function auth.change_password(session, input, ip)
     if type(input) ~= "table" then
         return nil, 400, "缺少参数"
     end
@@ -578,6 +635,13 @@ function auth.change_password(session, input)
         return nil, 400, "请填写当前密码"
     end
     if not constant_equal(hash_password(input.current_password, target.salt), target.password_hash) then
+        events.audit("auth", "change_password", {
+            actor = target.username,
+            ip = ip,
+            target = target.username,
+            result = "failure",
+            detail = "当前密码错误",
+        })
         return nil, 401, "当前密码错误"
     end
     local next_pw, perr = validate_password(input.new_password)
@@ -597,7 +661,14 @@ function auth.change_password(session, input)
         normalize_permissions(target.role, target.permissions),
     })
     revoke_user_sessions(target.id, session.token_hash)
-    events.add("信息", "认证", "成员 " .. target.username .. " 修改了登录密码")
+    events.add("信息", "认证", "成员 " .. target.username .. " 修改了登录密码", target.username)
+    events.audit("auth", "change_password", {
+        actor = target.username,
+        ip = ip,
+        target = target.username,
+        result = "success",
+        detail = "修改登录密码",
+    })
     return { ok = true }
 end
 

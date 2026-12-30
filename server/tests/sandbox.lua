@@ -301,3 +301,25 @@ do
         return string.rep("b", 1024)
     end) == 1024)
 end
+
+-- 沙箱外不保留全局猴补：标准库与字符串元表在受限调用前、正常返回后、异常中止后均保持原生实现。
+do
+    local native_rep = string.rep
+    local native_concat = table.concat
+    local native_mt_index = getmetatable("").__index
+    assert(native_mt_index == string, "受限调用外字符串元表应为原生 string")
+    sandbox.limited(function()
+        assert(string.rep ~= native_rep, "受限调用内应启用受控 rep")
+        assert(table.concat ~= native_concat, "受限调用内应启用受控 concat")
+        assert(getmetatable("").__index ~= native_mt_index, "受限调用内字符串元表应隔离")
+        return ("x"):rep(4)
+    end)
+    assert(string.rep == native_rep and table.concat == native_concat)
+    assert(getmetatable("").__index == native_mt_index)
+    local ok = pcall(sandbox.limited, function()
+        return string.rep("a", 64 * 1024 * 1024)
+    end)
+    assert(not ok)
+    assert(string.rep == native_rep and table.concat == native_concat)
+    assert(getmetatable("").__index == native_mt_index)
+end

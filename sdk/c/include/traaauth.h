@@ -1,219 +1,162 @@
 #ifndef TRAAAUTH_H
 #define TRAAAUTH_H
 
-#include "traaauth/session.h"
+#ifdef TRAAAUTH_IMPLEMENTATION
+#if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#elif defined(__APPLE__)
+#ifndef _DARWIN_C_SOURCE
+#define _DARWIN_C_SOURCE
+#endif
+#else
+#ifndef _POSIX_C_SOURCE
+#define _POSIX_C_SOURCE 200809L
+#endif
+#if defined(__linux__) && !defined(_DEFAULT_SOURCE)
+#define _DEFAULT_SOURCE
+#endif
+#if (defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||    \
+     defined(__DragonFly__)) &&                                                \
+    !defined(_BSD_SOURCE)
+#define _BSD_SOURCE
+#endif
+#endif
+#endif
 
-static inline char* traa_detail_copy_string(const char* s) {
-    size_t len= strlen(s) + 1;
-    char* copy= (char*)malloc(len);
-    if (copy)
-        memcpy(copy, s, len);
-    return copy;
-}
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
 
-static inline int traa_logout(traa_client* c) {
-    if (!c)
-        return TRAA_INVALID;
-    int rc= TRAA_OK;
-    if (traa_authorized(c)) {
-        json_object* input= json_object_new_object();
-        json_object* out= NULL;
-        rc= input ? traa_detail_exchange(c, "logout", input, &out)
-                  : TRAA_SYSTEM;
-        if (!rc && !traa_detail_true_field(out, "logged_out"))
-            rc= TRAA_VERIFY;
-        json_object_put(out);
-        json_object_put(input);
-    } else if (atomic_load(&c->deadline)) {
-        /* 租约已过期但接收线程尚未停止：按会话结束处理并记录原因。 */
-        rc= TRAA_SESSION;
-    } else if (c->had_session) {
-        /* 会话已由接收线程或前台结束：沿用当时的终止原因，正常结束为 0。 */
-        rc= atomic_load(&c->stop_code);
-    }
-    traa_detail_stop(c, rc);
-    traa_detail_join_worker(c);
-    return traa_detail_finish_front(c, rc);
-}
+#ifdef TRAAAUTH_STATIC
+#define TRAA_API static inline
+#else
+#define TRAA_API extern
+#endif
 
-static inline void traa_detail_delete_client(traa_client* c) {
 #ifdef __cplusplus
-    delete c;
-#else
-    free(c);
+extern "C" {
 #endif
-}
 
-static inline void traa_destroy(traa_client* c) {
-    if (!c)
-        return;
-    traa_logout(c);
-    while (c->handlers) {
-        traa_detail_handler* next= c->handlers->next;
-        free(c->handlers);
-        c->handlers= next;
-    }
-#ifdef _WIN32
-    DeleteCriticalSection(&c->lock);
-    DeleteCriticalSection(&c->wlock);
-#else
-    pthread_mutex_destroy(&c->lock);
-    pthread_mutex_destroy(&c->wlock);
-#endif
-    free((void*)c->cfg.url);
-    free((void*)c->cfg.app_id);
-    traa_detail_delete_client(c);
-}
+typedef struct traa_client traa_client;
 
-/* traa_call 和 traa_on 可并发。登录、解绑、退出和销毁须独占客户端，user
- * 由宿主管理。 */
-static inline int traa_create(const traa_config* cfg, traa_client** out) {
-    if (!out)
-        return TRAA_INVALID;
-    *out= NULL;
-    if (!cfg || !cfg->url || !cfg->app_id || strlen(cfg->app_id) != 36 ||
-        strspn(cfg->app_id, "abcdefABCDEF0123456789-") != 36 ||
-        (strncmp(cfg->url, "https://", 8) && strncmp(cfg->url, "http://", 7)) ||
-        strpbrk(cfg->url, "?#@ \t\r\n"))
-        return TRAA_INVALID;
-    const char* host= strstr(cfg->url, "://") + 3;
-    const char* path= strchr(host, '/');
-    if (!*host || (path && (path == host || path[1])))
-        return TRAA_INVALID;
+enum {
+    TRAA_OK= 0,
+    TRAA_INVALID= -1,
+    TRAA_NETWORK= -2,
+    TRAA_VERIFY= -3,
+    TRAA_SESSION= -4,
+    TRAA_SYSTEM= -5
+};
+
+typedef void (*traa_stop_fn)(void* user, int reason);
+typedef const char* (*traa_handler_fn)(const char* params, void* user);
+typedef int (*traa_attest_fn)(const char* nonce, const char* tag,
+                              char* proof_out, size_t proof_cap, void* user);
+typedef int (*traa_attest_range_fn)(const char* nonce, const char* tag,
+                                    size_t offset, size_t length,
+                                    char* proof_out, size_t proof_cap,
+                                    void* user);
+
+typedef struct {
+    const char* url;
+    const char* app_id;
+    const char* public_key;
+    int timeout_ms;
+    traa_stop_fn on_stop;
+    void* user;
+    traa_attest_fn on_attest;
+    traa_attest_range_fn on_attest_range;
+} traa_config;
+
+typedef struct {
+    char device_id[65];
+    char machine_guid[65];
+    char board[65];
+    char cpu[65];
+    char disk[65];
+    char tpm[65];
+    int vm;
+    int debugger;
+    int hooked;
+} traa_device_profile;
+
+typedef struct {
+    const char* card;
+    const char* username;
+    const char* password;
+    const char* auth_token;
+    const char* license_id;
+    const char* device;
+    const char* host_id;
+    const traa_device_profile* profile;
+} traa_login_opts;
+
+typedef struct {
+    const char* username;
+    const char* password;
+    const char* device;
+} traa_auth_opts;
+
+TRAA_API traa_client* traa_create(const traa_config* cfg, int* err_out);
+TRAA_API void traa_destroy(traa_client* c);
+TRAA_API bool traa_authorized(const traa_client* c);
+TRAA_API const char* traa_last_error(const traa_client* c);
+TRAA_API const char* traa_strerror(int code);
+TRAA_API void traa_free(void* ptr);
+
+TRAA_API int traa_login(traa_client* c, const traa_login_opts* opts);
+TRAA_API int traa_authenticate(traa_client* c, const traa_auth_opts* opts,
+                               char** json_out);
+TRAA_API int traa_logout(traa_client* c);
+TRAA_API int traa_unbind(traa_client* c, unsigned* remaining);
+TRAA_API int traa_call(traa_client* c, const char* action, const char* json,
+                       char** json_out);
+TRAA_API int traa_preauth_call(traa_client* c, const char* action,
+                               const char* json, char** json_out);
+TRAA_API int traa_get_vars(traa_client* c, const char* key, char** json_out);
+TRAA_API int traa_on(traa_client* c, const char* method, traa_handler_fn fn,
+                     void* user);
+
+TRAA_API int traa_collect_device_profile(traa_device_profile* out,
+                                         const char* host_id);
+TRAA_API void traa_cleanse(void* ptr, size_t len);
+TRAA_API int traa_unmask_key(const unsigned char* share_a,
+                             const unsigned char* share_b, size_t len,
+                             char* out, size_t out_cap);
+TRAA_API int traa_hash_region(const void* addr, size_t len, char out[65]);
+TRAA_API int traa_hmac_sha256_hex(const void* key, size_t key_len,
+                                  const void* msg, size_t msg_len,
+                                  char out[65]);
+
+TRAA_API int traa_json_str(const char* json, const char* path, char* out,
+                           size_t out_cap);
+TRAA_API int traa_json_int(const char* json, const char* path, int64_t* out);
+TRAA_API int traa_json_bool(const char* json, const char* path, bool* out);
+
 #ifdef __cplusplus
-    traa_client* c= new (std::nothrow) traa_client{};
-#else
-    traa_client* c= calloc(1, sizeof(*c));
+}
 #endif
-    if (!c)
-        return TRAA_SYSTEM;
-    if (!traa_detail_decode_key(cfg->public_key, c->wire.pin)) {
-        traa_detail_delete_client(c);
-        return TRAA_INVALID;
-    }
-    /* libcurl 7.84+（本项目要求 7.85+）首次使用时自动初始化全局状态，
-     * 全局生命周期与宿主进程共享，SDK 不持有也不清理。 */
-#ifdef _WIN32
-    InitializeCriticalSection(&c->lock);
-    InitializeCriticalSection(&c->wlock);
-#else
-    pthread_mutex_init(&c->lock, NULL);
-    pthread_mutex_init(&c->wlock, NULL);
+
 #endif
-    c->error= traa_detail_thread_error;
-    c->cfg= *cfg;
-    c->cfg.public_key= NULL;
-    c->cfg.app_id= traa_detail_copy_string(cfg->app_id);
-    char* url= traa_detail_copy_string(cfg->url);
-    c->cfg.url= url;
-    atomic_init(&c->deadline, 0LL);
-    atomic_init(&c->stop_code, 0);
-    if (!url || !c->cfg.app_id) {
-        traa_destroy(c);
-        return TRAA_SYSTEM;
-    }
-    size_t n= strlen(url);
-    if (url[n - 1] == '/')
-        url[n - 1]= 0;
-    *out= c;
-    return traa_detail_finish_front(c, TRAA_OK);
-}
 
-static inline int traa_login(traa_client* c, const char* card,
-                             const char* device) {
-    if (!c || !card || !device || traa_authorized(c))
-        return traa_detail_finish_front(c, TRAA_INVALID);
-    traa_detail_join_worker(c);
-    c->had_session= 0;
-    atomic_store(&c->stop_code, 0);
-    json_object *input= json_object_new_object(), *out= NULL;
-    json_object_object_add(input, "key", json_object_new_string(card));
-    json_object_object_add(input, "device", json_object_new_string(device));
-    long long start= traa_detail_now_ms();
-    int rc= strlen(traa_detail_json_text(input)) > 16384
-                ? TRAA_INVALID
-                : traa_detail_handshake(c, input, start + 5000, &out);
-    json_object_put(input);
-    if (rc) {
-        traa_detail_close(&c->wire);
-        return traa_detail_finish_front(c, rc);
-    }
-    long long end= traa_detail_expiry(out, start);
-    if (end <= traa_detail_now_ms() || traa_detail_field(out, "session")) {
-        traa_detail_close(&c->wire);
-        json_object_put(out);
-        return traa_detail_finish_front(c, TRAA_VERIFY);
-    }
-    c->next_id= 0;
-    atomic_store(&c->deadline, end);
-#ifdef _WIN32
-    c->worker=
-        (HANDLE)_beginthreadex(NULL, 0, traa_detail_listen_loop, c, 0, NULL);
-    c->started= c->worker != NULL;
-#else
-    c->started=
-        pthread_create(&c->worker, NULL, traa_detail_listen_loop, c) == 0;
+#ifdef TRAAAUTH_IMPLEMENTATION
+#ifndef TRAAAUTH_IMPLEMENTATION_INCLUDED
+#define TRAAAUTH_IMPLEMENTATION_INCLUDED
+
+/* clang-format off */
+#include "traaauth/platform.h"
+#include "traaauth/vendor/mjson.h"
+#include "traaauth/vendor/monocypher.h"
+#include "traaauth/crypto.h"
+#include "traaauth/net.h"
+#include "traaauth/fingerprint.h"
+#include "traaauth/client.h"
+/* clang-format on */
+
 #endif
-    if (!c->started) {
-        traa_detail_stop(c, TRAA_SYSTEM);
-        traa_detail_close(&c->wire);
-        rc= TRAA_SYSTEM;
-    } else {
-        c->had_session= 1;
-    }
-    json_object_put(out);
-    return traa_detail_finish_front(c, rc);
-}
-
-/* 成功后用 traa_free 释放 result 指向的 JSON 字符串。 */
-static inline int traa_call(traa_client* c, const char* action,
-                            const char* json, char** result) {
-    static const char* reserved[]= {"login", "logout", "unbind", "confirm",
-                                    "reply"};
-    if (!result)
-        return traa_detail_finish_front(c, TRAA_INVALID);
-    *result= NULL;
-    if (!c || !traa_detail_name_ok(action))
-        return traa_detail_finish_front(c, TRAA_INVALID);
-    for (size_t i= 0; i < sizeof(reserved) / sizeof(*reserved); i++)
-        if (!strcmp(action, reserved[i]))
-            return traa_detail_finish_front(c, TRAA_INVALID);
-    if (!json)
-        json= "{}";
-    json_object *in= traa_detail_parse_object(json, strlen(json)), *out= NULL,
-                *v= NULL;
-    if (!in || json_object_object_get_ex(in, "session", &v)) {
-        json_object_put(in);
-        return traa_detail_finish_front(c, TRAA_INVALID);
-    }
-    int rc= traa_detail_exchange(c, action, in, &out);
-    if (!rc) {
-        *result= traa_detail_copy_string(traa_detail_json_text(out));
-        if (!*result)
-            rc= TRAA_SYSTEM;
-    }
-    json_object_put(in);
-    json_object_put(out);
-    return traa_detail_finish_front(c, rc);
-}
-
-static inline void traa_free(void* result) { free(result); }
-
-static inline int traa_unbind(traa_client* c, unsigned* remaining) {
-    if (!c)
-        return TRAA_INVALID;
-    json_object* in= json_object_new_object();
-    json_object* out= NULL;
-    int rc= in ? traa_detail_exchange(c, "unbind", in, &out) : TRAA_SYSTEM;
-    if (!rc && !traa_detail_unbind_ok(out, remaining))
-        rc= TRAA_VERIFY;
-    if (rc <= 0 || rc == 401) {
-        traa_detail_stop(c, rc);
-        traa_detail_join_worker(c);
-    }
-    json_object_put(in);
-    json_object_put(out);
-    return traa_detail_finish_front(c, rc);
-}
-
 #endif

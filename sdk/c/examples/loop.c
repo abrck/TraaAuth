@@ -2,8 +2,8 @@
 
 int main(void) {
     traa_config cfg= example_config();
-    traa_client* client= NULL;
-    int rc= traa_create(&cfg, &client);
+    int rc= TRAA_OK;
+    traa_client* client= traa_create(&cfg, &rc);
     if (!rc)
         rc= example_login(client);
     if (rc)
@@ -14,7 +14,6 @@ int main(void) {
     char task[256];
     while (fgets(task, sizeof(task), stdin) && task[0] != '\n' &&
            task[0] != '\r') {
-        /* 等待输入期间授权可能结束，在执行每项任务前检查。 */
         if (!traa_authorized(client))
             return example_finish(client, TRAA_SESSION);
         puts("Task processed.");

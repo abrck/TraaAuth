@@ -1,7 +1,7 @@
 local digest = require("digest")
 local clock = require("clock")
-local crypto = require("sdk.lua.openssl")
-local wire = require("sdk.lua.transport")
+local wire = require("core.wire")
+local crypto = wire.crypto
 local json = require("json")
 local threads = require("threads")
 local throttle = require("core.throttle")
@@ -112,7 +112,8 @@ function channel.bind(apps)
         end
         slot.seen[enc] = true
         slot.count = slot.count + 1
-        local data, status, reason = apps.public(message.id, "login", message.input, client)
+        local action = message.action or "login"
+        local data, status, reason = apps.public(message.id, action, message.input, client)
         return { id = 0, status = status or 200, data = data, error = reason }
     end)
     threads.export("traaauth.invoke", function(id, session, message, client)
@@ -160,7 +161,7 @@ local function login(receiver, envelope, client)
     if reply.refused then
         return nil, reply.refused
     end
-    return reply, reply.status, codec, message.id
+    return reply, reply.status, codec, message.id, message.action
 end
 
 function channel.login(envelope, client, advertised)
@@ -173,12 +174,12 @@ function channel.login(envelope, client, advertised)
         return nil, 400
     end
     logins:put(true)
-    local ok, reply, status, codec, id = pcall(login, receiver, envelope, client)
+    local ok, reply, status, codec, id, action = pcall(login, receiver, envelope, client)
     logins:get()
     if not ok then
         return nil, 400
     end
-    return reply, status, codec, id
+    return reply, status, codec, id, action
 end
 
 local function read(sock, timeout, limit)
@@ -284,12 +285,12 @@ local function serve(link)
             .. wire.pack(json.encode(advertised))
     )
     local envelope = json.decode(read(sock, 5, 26 * 1024))
-    local reply, status, codec, id = channel.login(envelope, link.client, advertised)
+    local reply, status, codec, id, action = channel.login(envelope, link.client, advertised)
     if not reply then
         return
     end
     link.codec, link.id = codec, id
-    if status == 200 then
+    if status == 200 and action == "login" then
         assert(type(reply.data.session) == "string" and reply.data.session ~= "")
         link.session, reply.data.session = reply.data.session, nil
     end

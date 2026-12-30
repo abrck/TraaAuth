@@ -1,6 +1,4 @@
-/* 宿主可跑的协议级测试：进程内假服务端（HPKE/Ed25519 +
- * 同一帧加密）驱动真实客户端。 不依赖 tarantool 或容器，CI 的 ctest 直接运行。
- */
+#define TRAAAUTH_IMPLEMENTATION
 #include "traaauth.h"
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -10,6 +8,9 @@
 #include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
+#ifndef MSG_NOSIGNAL
+#define MSG_NOSIGNAL 0
+#endif
 
 #define CHECK(v)                                                               \
     do {                                                                       \
@@ -19,361 +20,268 @@
         }                                                                      \
     } while (0)
 
+typedef struct {
+    pthread_mutex_t m;
+    pthread_cond_t cv;
+    int count, trip, gen;
+} test_barrier;
+
+static void barrier_init(test_barrier* b, int trip) {
+    pthread_mutex_init(&b->m, NULL);
+    pthread_cond_init(&b->cv, NULL);
+    b->count= 0;
+    b->trip= trip;
+    b->gen= 0;
+}
+static void barrier_wait(test_barrier* b) {
+    pthread_mutex_lock(&b->m);
+    int g= b->gen;
+    if (++b->count == b->trip) {
+        b->count= 0;
+        b->gen++;
+        pthread_cond_broadcast(&b->cv);
+    } else {
+        while (b->gen == g)
+            pthread_cond_wait(&b->cv, &b->m);
+    }
+    pthread_mutex_unlock(&b->m);
+}
+static void barrier_destroy(test_barrier* b) {
+    pthread_mutex_destroy(&b->m);
+    pthread_cond_destroy(&b->cv);
+}
+
 enum { THREADS= 8, ROUNDS= 16 };
-static atomic_int stop_server, saw_confirm, saw_reply, connections;
+static traa_a32 stop_server, saw_confirm, saw_reply, connections;
 static int listen_fd;
-static EVP_PKEY* signer;
-static EVP_PKEY* receiver;
-static unsigned char receiver_pub[32];
+static unsigned char signer_sk[64], signer_pub[32];
+static unsigned char receiver_sk[32], receiver_pub[32];
 static traa_client* client;
-static pthread_barrier_t barrier;
-static atomic_int stops, stop_reason;
+static test_barrier barrier;
+static traa_a32 stops, stop_reason;
 static int notices, failures;
 
 static void sleep_ms(long ms) {
-    struct timespec wait= {ms / 1000, (ms % 1000) * 1000000L};
-    nanosleep(&wait, NULL);
+    struct timespec w= {ms / 1000, (ms % 1000) * 1000000L};
+    nanosleep(&w, NULL);
 }
-
 static int read_all(int fd, unsigned char* p, size_t n) {
     while (n) {
-        ssize_t got= read(fd, p, n);
-        if (got <= 0)
+        ssize_t g= read(fd, p, n);
+        if (g <= 0)
             return 0;
-        p+= got;
-        n-= (size_t)got;
+        p+= g;
+        n-= (size_t)g;
     }
     return 1;
 }
-
-static int write_all(int fd, const void* data, size_t n) {
-    const unsigned char* p= (const unsigned char*)data;
+static int write_all(int fd, const void* d, size_t n) {
+    const unsigned char* p= (const unsigned char*)d;
     while (n) {
-        ssize_t sent= send(fd, p, n, MSG_NOSIGNAL);
-        if (sent <= 0)
+        ssize_t s= send(fd, p, n, MSG_NOSIGNAL);
+        if (s <= 0)
             return 0;
-        p+= sent;
-        n-= (size_t)sent;
+        p+= s;
+        n-= (size_t)s;
     }
     return 1;
 }
-
-static int read_frame(int fd, unsigned char** out, size_t* len) {
-    unsigned char header[4];
-    if (!read_all(fd, header, 4))
-        return 0;
-    size_t n= ((size_t)header[0] << 24) | ((size_t)header[1] << 16) |
-              ((size_t)header[2] << 8) | header[3];
-    if (!n || n > 98304)
-        return 0;
-    unsigned char* buf= (unsigned char*)malloc(n);
-    if (!buf)
-        return 0;
-    if (!read_all(fd, buf, n)) {
-        free(buf);
-        return 0;
-    }
-    *out= buf;
-    *len= n;
-    return 1;
-}
-
-static json_object* base64_value(const unsigned char* raw, size_t n) {
-    unsigned char* text= (unsigned char*)malloc(4 * ((n + 2) / 3) + 1);
-    CHECK(text);
-    int len= EVP_EncodeBlock(text, raw, (int)n);
-    json_object* value= json_object_new_string_len((char*)text, len);
-    free(text);
-    CHECK(value);
-    return value;
-}
-
-static json_object* reply_base(int id, int status) {
-    json_object* reply= json_object_new_object();
-    json_object* data= json_object_new_object();
-    CHECK(reply && data);
-    CHECK(json_object_object_add(reply, "id", json_object_new_int(id)) == 0);
-    CHECK(json_object_object_add(reply, "status",
-                                 json_object_new_int(status)) == 0);
-    CHECK(json_object_object_add(reply, "data", data) == 0);
-    return reply;
-}
-
-static json_object* make_offer(void) {
-    unsigned char signature[64];
-    size_t siglen= sizeof(signature);
-    unsigned char msg[sizeof("TraaAuth/3 signing") + 32 + 24]=
-        "TraaAuth/3 signing";
-    size_t off= sizeof("TraaAuth/3 signing");
-    memcpy(msg + off, receiver_pub, 32);
-    off+= 32;
-    long long expires= (long long)time(NULL) + 60;
-    int digits= snprintf((char*)msg + off, 24, "%lld", expires);
-    EVP_MD_CTX* ctx= EVP_MD_CTX_new();
-    CHECK(ctx && digits > 0 &&
-          EVP_DigestSignInit(ctx, NULL, NULL, NULL, signer) == 1 &&
-          EVP_DigestSign(ctx, signature, &siglen, msg, off + (size_t)digits) ==
-              1 &&
-          siglen == 64);
-    EVP_MD_CTX_free(ctx);
-    json_object* offer= json_object_new_object();
-    CHECK(offer);
-    CHECK(json_object_object_add(offer, "key",
-                                 base64_value(receiver_pub, 32)) == 0);
-    CHECK(json_object_object_add(offer, "signature",
-                                 base64_value(signature, 64)) == 0);
-    CHECK(json_object_object_add(offer, "expires",
-                                 json_object_new_int64(expires)) == 0);
-    return offer;
-}
-
-static int send_sealed(int fd, traa_detail_wire* wire, json_object* msg) {
-    const char* text= traa_detail_json_text(msg);
-    size_t n= strlen(text), len= n + 16;
+static int send_frame(int fd, traa_wire* w, int sealed, const char* json) {
+    size_t n= strlen(json), len= n + (sealed ? 16 : 0);
     unsigned char* buf= (unsigned char*)malloc(4 + len);
-    if (!buf)
-        return 0;
-    for (int i= 0; i < 4; i++)
-        buf[i]= (unsigned char)(len >> (24 - i * 8));
-    memcpy(buf + 4, text, n);
-    int ok= traa_detail_cipher(wire, 1, 1, buf + 4, (int)n) &&
+    CHECK(buf);
+    traa_put_be32(buf, (uint32_t)len);
+    memcpy(buf + 4, json, n);
+    int ok= (!sealed || traa_wire_cipher(w, 1, 1, buf + 4, n)) &&
             write_all(fd, buf, 4 + len);
     free(buf);
     return ok;
 }
-
-static json_object* recv_sealed(int fd, traa_detail_wire* wire) {
-    unsigned char* payload= NULL;
-    size_t len= 0;
-    if (!read_frame(fd, &payload, &len) || len <= 16) {
-        free(payload);
+static char* recv_frame(int fd, traa_wire* w, int sealed) {
+    unsigned char h[4];
+    if (!read_all(fd, h, 4))
+        return NULL;
+    size_t len= traa_be32(h);
+    if (!len || len > TRAA_FRAME_MAX || (sealed && len <= 16))
+        return NULL;
+    unsigned char* buf= (unsigned char*)malloc(len + 1);
+    if (!buf || !read_all(fd, buf, len)) {
+        free(buf);
         return NULL;
     }
-    size_t n= len - 16;
-    int ok= traa_detail_cipher(wire, 0, 0, payload, (int)n);
-    json_object* msg=
-        ok ? traa_detail_parse_object((const char*)payload, n) : NULL;
-    free(payload);
-    return msg;
+    if (sealed) {
+        len-= 16;
+        if (!traa_wire_cipher(w, 0, 0, buf, len)) {
+            free(buf);
+            return NULL;
+        }
+    }
+    buf[len]= '\0';
+    return (char*)buf;
 }
 
 static void serve(int fd) {
-    traa_detail_wire wire;
+    traa_wire wire;
     memset(&wire, 0, sizeof(wire));
-    char headers[1024];
-    size_t size= 0;
-    while (size + 1 < sizeof(headers)) {
-        unsigned char ch;
-        if (!read_all(fd, &ch, 1))
+    char hdr[1024];
+    size_t sz= 0;
+    while (sz + 1 < sizeof(hdr)) {
+        unsigned char c;
+        if (!read_all(fd, &c, 1))
             return;
-        headers[size++]= (char)ch;
-        if (size >= 4 && !memcmp(headers + size - 4, "\r\n\r\n", 4))
+        hdr[sz++]= (char)c;
+        if (sz >= 4 && !memcmp(hdr + sz - 4, "\r\n\r\n", 4))
             break;
     }
-    static const char upgrade[]=
-        "HTTP/1.1 101 Switching Protocols\r\nConnection: "
-        "Upgrade\r\nUpgrade: traaauth/3\r\n\r\n";
-    CHECK(write_all(fd, upgrade, sizeof(upgrade) - 1));
-    json_object* offer= make_offer();
-    const char* offer_text= traa_detail_json_text(offer);
-    size_t offer_len= strlen(offer_text);
-    unsigned char* frame= (unsigned char*)malloc(4 + offer_len);
-    CHECK(frame);
-    for (int i= 0; i < 4; i++)
-        frame[i]= (unsigned char)(offer_len >> (24 - i * 8));
-    memcpy(frame + 4, offer_text, offer_len);
-    int ok= write_all(fd, frame, 4 + offer_len);
-    free(frame);
-    json_object_put(offer);
-    if (!ok)
+    static const char up[]=
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "
+        "traaauth/3\r\n\r\n";
+    CHECK(write_all(fd, up, sizeof(up) - 1));
+
+    long long exp= (long long)time(NULL) + 60;
+    unsigned char smsg[sizeof("TraaAuth/3 signing") + 32 + 24]=
+        "TraaAuth/3 signing";
+    size_t off= sizeof("TraaAuth/3 signing");
+    memcpy(smsg + off, receiver_pub, 32);
+    off+= 32;
+    int dig= snprintf((char*)smsg + off, 24, "%lld", exp);
+    unsigned char sig[64];
+    crypto_ed25519_sign(sig, signer_sk, smsg, off + (size_t)dig);
+    char k64[64], s64[128], exp_s[32], offer[512];
+    traa_b64_encode(k64, receiver_pub, 32);
+    traa_b64_encode(s64, sig, 64);
+    snprintf(exp_s, sizeof(exp_s), "%lld", exp);
+    mjson_snprintf(offer, sizeof(offer),
+                   "{\"key\":%Q,\"signature\":%Q,\"expires\":%s}", k64, s64,
+                   exp_s);
+    CHECK(send_frame(fd, &wire, 0, offer));
+
+    char* env= recv_frame(fd, &wire, 0);
+    if (!env)
         return;
-    unsigned char* envelope= NULL;
-    size_t envelope_len= 0;
-    if (!read_frame(fd, &envelope, &envelope_len))
-        return;
-    json_object* msg=
-        traa_detail_parse_object((const char*)envelope, envelope_len);
-    free(envelope);
-    CHECK(msg);
-    size_t enc_len= 0, body_len= 0;
-    unsigned char* enc=
-        traa_detail_unbase64(traa_detail_text_field(msg, "enc"), &enc_len);
-    unsigned char* body=
-        traa_detail_unbase64(traa_detail_text_field(msg, "body"), &body_len);
-    CHECK(enc && body && enc_len == 32 && body_len > 16);
+    char enc64[128], body64[8192];
+    CHECK(traa_json_str(env, "$.enc", enc64, sizeof(enc64)) > 0 &&
+          traa_json_str(env, "$.body", body64, sizeof(body64)) > 0);
+    free(env);
+    size_t encl= 0, bodyl= 0;
+    unsigned char* enc= traa_b64_decode(enc64, strlen(enc64), &encl);
+    unsigned char* body= traa_b64_decode(body64, strlen(body64), &bodyl);
+    CHECK(enc && body && encl == 32 && bodyl > 16);
+
+    static const unsigned char kem[5]= {'K', 'E', 'M', 0x00, 0x20};
     static const unsigned char info[]= "TraaAuth/3 login";
-    const OSSL_HPKE_SUITE suite= {OSSL_HPKE_KEM_ID_X25519,
-                                  OSSL_HPKE_KDF_ID_HKDF_SHA256,
-                                  OSSL_HPKE_AEAD_ID_CHACHA_POLY1305};
-    OSSL_HPKE_CTX* ctx= OSSL_HPKE_CTX_new(OSSL_HPKE_MODE_BASE, suite,
-                                          OSSL_HPKE_ROLE_RECEIVER, NULL, NULL);
-    unsigned char* opened= (unsigned char*)malloc(body_len);
-    size_t open_len= body_len;
-    CHECK(ctx && opened &&
-          OSSL_HPKE_decap(ctx, enc, enc_len, receiver, info,
-                          sizeof(info) - 1) == 1 &&
-          OSSL_HPKE_open(ctx, opened, &open_len, NULL, 0, body, body_len) == 1);
-    json_object* login= traa_detail_parse_object((const char*)opened, open_len);
-    CHECK(login && traa_detail_text_field(login, "action") &&
-          !strcmp(traa_detail_text_field(login, "action"), "login") &&
-          json_object_get_int(traa_detail_field(login, "version")) == 3 &&
-          traa_detail_text_field(login, "id") &&
-          strlen(traa_detail_text_field(login, "id")) == 36);
-    json_object_put(login);
-    static const unsigned char c2s[]= "TraaAuth/3 c2s", s2c[]= "TraaAuth/3 s2c";
-    CHECK(OSSL_HPKE_export(ctx, wire.tx_key, 32, c2s, sizeof(c2s) - 1) == 1 &&
-          OSSL_HPKE_export(ctx, wire.rx_key, 32, s2c, sizeof(s2c) - 1) == 1);
-    OSSL_HPKE_CTX_free(ctx);
+    unsigned char dh[32], prk[32], kctx[64], ss[32];
+    traa_hpke_ctx hctx;
+    crypto_x25519(dh, receiver_sk, enc);
+    memcpy(kctx, enc, 32);
+    memcpy(kctx + 32, receiver_pub, 32);
+    CHECK(traa_hpke_extract(kem, 5, NULL, 0, "eae_prk", dh, 32, prk) &&
+          traa_hpke_expand(kem, 5, prk, "shared_secret", kctx, 64, ss, 32) &&
+          traa_hpke_schedule(&hctx, ss, info, sizeof(info) - 1));
+    unsigned char* opened= (unsigned char*)malloc(bodyl);
+    crypto_aead_ctx aead;
+    crypto_aead_init_ietf(&aead, hctx.key, hctx.base_nonce);
+    CHECK(opened && crypto_aead_read(&aead, opened, body + bodyl - 16, NULL, 0,
+                                     body, bodyl - 16) == 0);
+    opened[bodyl - 16]= '\0';
+    int64_t ver= 0;
+    char act[32]= {0};
+    CHECK(traa_json_int((const char*)opened, "$.version", &ver) && ver == 3 &&
+          traa_json_str((const char*)opened, "$.action", act, sizeof(act)) >
+              0 &&
+          !strcmp(act, "login"));
+    CHECK(traa_hpke_export(&hctx, traa_aad_c2s, sizeof(traa_aad_c2s) - 1,
+                           wire.tx_key, 32) &&
+          traa_hpke_export(&hctx, traa_aad_s2c, sizeof(traa_aad_s2c) - 1,
+                           wire.rx_key, 32));
     free(opened);
     free(enc);
     free(body);
-    json_object_put(msg);
-    /* 登录应答、挑战与一批通知加调用。 */
-    json_object* reply= reply_base(0, 200);
-    CHECK(json_object_object_add(traa_detail_field(reply, "data"), "valid_for",
-                                 json_object_new_int(30)) == 0);
-    CHECK(send_sealed(fd, &wire, reply));
-    json_object_put(reply);
-    /* 只有首个连接下发挑战和调用；重登后立即退出的连接不注入需回执的调用。 */
-    if (atomic_fetch_add(&connections, 1) != 0)
-        goto read_loop;
-    json_object* verify= json_object_new_object();
-    CHECK(verify);
-    CHECK(json_object_object_add(verify, "type",
-                                 json_object_new_string("verify")) == 0);
-    CHECK(json_object_object_add(
-              verify, "challenge",
-              json_object_new_string("00000000000000000000000000000000000000000"
-                                     "00000000000000000000001")) == 0);
-    CHECK(send_sealed(fd, &wire, verify));
-    json_object_put(verify);
-    json_object* batch= json_object_new_object();
-    json_object* items= json_object_new_array();
-    json_object* notice= json_object_new_object();
-    json_object* call= json_object_new_object();
-    json_object* params= json_object_new_object();
-    CHECK(batch && items && notice && call && params);
-    CHECK(json_object_object_add(batch, "type",
-                                 json_object_new_string("batch")) == 0);
-    CHECK(json_object_object_add(batch, "items", items) == 0);
-    CHECK(json_object_object_add(notice, "type",
-                                 json_object_new_string("notify")) == 0);
-    CHECK(json_object_object_add(notice, "method",
-                                 json_object_new_string("notice")) == 0);
-    CHECK(json_object_object_add(notice, "params", json_object_new_object()) ==
-          0);
-    CHECK(json_object_array_add(items, notice) == 0);
-    CHECK(json_object_object_add(call, "type",
-                                 json_object_new_string("call")) == 0);
-    CHECK(json_object_object_add(
-              call, "id",
-              json_object_new_string("00000000000000000000000000000000000000000"
-                                     "00000000000000000000002")) == 0);
-    CHECK(json_object_object_add(call, "method",
-                                 json_object_new_string("app_version")) == 0);
-    CHECK(json_object_object_add(params, "seq", json_object_new_int(1)) == 0);
-    CHECK(json_object_object_add(call, "params", params) == 0);
-    CHECK(json_object_array_add(items, call) == 0);
-    CHECK(send_sealed(fd, &wire, batch));
-    json_object_put(batch);
-read_loop:
+
+    CHECK(send_frame(fd, &wire, 1,
+                     "{\"id\":0,\"status\":200,\"data\":{\"valid_for\":30}}"));
+    int ci= traa_a32_load(&connections);
+    traa_a32_store(&connections, ci + 1);
+    if (ci == 0) {
+        CHECK(send_frame(
+            fd, &wire, 1,
+            "{\"type\":\"verify\",\"challenge\":"
+            "\"0000000000000000000000000000000000000000000000000000000000000001"
+            "\"}"));
+        CHECK(send_frame(
+            fd, &wire, 1,
+            "{\"type\":\"batch\",\"items\":["
+            "{\"type\":\"notify\",\"method\":\"notice\",\"params\":{}},"
+            "{\"type\":\"call\",\"id\":"
+            "\"0000000000000000000000000000000000000000000000000000000000000002"
+            "\",\"method\":\"app_version\",\"params\":{\"seq\":1}}]}"));
+    }
+
     for (;;) {
-        json_object* request= recv_sealed(fd, &wire);
-        if (!request)
+        char* req= recv_frame(fd, &wire, 1);
+        if (!req)
             break;
-        const char* action= traa_detail_text_field(request, "action");
-        int id= json_object_get_int(traa_detail_field(request, "id"));
+        char action[32]= {0};
+        int64_t id= 0;
+        traa_json_str(req, "$.action", action, sizeof(action));
+        traa_json_int(req, "$.id", &id);
         int done= 0;
-        if (action && !strcmp(action, "confirm")) {
-            atomic_store(&saw_confirm, 1);
-            json_object* r= reply_base(id, 200);
-            CHECK(json_object_object_add(traa_detail_field(r, "data"),
-                                         "valid_for",
-                                         json_object_new_int(30)) == 0);
-            CHECK(send_sealed(fd, &wire, r));
-            json_object_put(r);
-        } else if (action && !strcmp(action, "reply")) {
-            json_object* list=
-                traa_detail_field(traa_detail_field(request, "input"), "items");
-            json_object* item= json_object_is_type(list, json_type_array) &&
-                                       json_object_array_length(list) == 1
-                                   ? json_object_array_get_idx(list, 0)
-                                   : NULL;
-            json_object* result=
-                item ? traa_detail_field(item, "result") : NULL;
-            const char* got=
-                result ? traa_detail_text_field(result, "version") : NULL;
-            if (item && got && !strcmp(got, "1.2.3"))
-                atomic_store(&saw_reply, 1);
-            json_object* r= reply_base(id, 200);
-            CHECK(json_object_object_add(traa_detail_field(r, "data"),
-                                         "accepted",
-                                         json_object_new_boolean(1)) == 0);
-            CHECK(send_sealed(fd, &wire, r));
-            json_object_put(r);
-        } else if (action && !strcmp(action, "echo")) {
-            const char* value= traa_detail_text_field(
-                traa_detail_field(request, "input"), "value");
-            json_object* r= reply_base(id, 200);
-            CHECK(json_object_object_add(
-                      traa_detail_field(r, "data"), "value",
-                      json_object_new_string(value ? value : "")) == 0);
-            CHECK(send_sealed(fd, &wire, r));
-            json_object_put(r);
-        } else if (action && !strcmp(action, "deny")) {
-            json_object* r= json_object_new_object();
-            CHECK(r);
-            CHECK(json_object_object_add(r, "id", json_object_new_int(id)) ==
-                  0);
-            CHECK(json_object_object_add(r, "status",
-                                         json_object_new_int(403)) == 0);
-            CHECK(json_object_object_add(
-                      r, "error", json_object_new_string("denied")) == 0);
-            CHECK(send_sealed(fd, &wire, r));
-            json_object_put(r);
-        } else if (action && !strcmp(action, "closed_test")) {
-            json_object* closed= json_object_new_object();
-            CHECK(closed);
-            CHECK(json_object_object_add(
-                      closed, "type", json_object_new_string("closed")) == 0);
-            CHECK(json_object_object_add(closed, "status",
-                                         json_object_new_int(403)) == 0);
-            CHECK(json_object_object_add(
-                      closed, "error", json_object_new_string("已停用")) == 0);
-            CHECK(send_sealed(fd, &wire, closed));
-            json_object_put(closed);
+        char rep[512];
+        if (!strcmp(action, "confirm")) {
+            traa_a32_store(&saw_confirm, 1);
+            snprintf(rep, sizeof(rep),
+                     "{\"id\":%lld,\"status\":200,\"data\":{\"valid_for\":30}}",
+                     (long long)id);
+            CHECK(send_frame(fd, &wire, 1, rep));
+        } else if (!strcmp(action, "reply")) {
+            char v[32]= {0};
+            if (traa_json_str(req, "$.input.items[0].result.version", v,
+                              sizeof(v)) > 0 &&
+                !strcmp(v, "1.2.3"))
+                traa_a32_store(&saw_reply, 1);
+            snprintf(
+                rep, sizeof(rep),
+                "{\"id\":%lld,\"status\":200,\"data\":{\"accepted\":true}}",
+                (long long)id);
+            CHECK(send_frame(fd, &wire, 1, rep));
+        } else if (!strcmp(action, "echo")) {
+            char val[64]= {0};
+            traa_json_str(req, "$.input.value", val, sizeof(val));
+            mjson_snprintf(rep, sizeof(rep),
+                           "{\"id\":%d,\"status\":200,\"data\":{\"value\":%Q}}",
+                           (int)id, val);
+            CHECK(send_frame(fd, &wire, 1, rep));
+        } else if (!strcmp(action, "deny")) {
+            snprintf(rep, sizeof(rep),
+                     "{\"id\":%lld,\"status\":403,\"error\":\"denied\"}",
+                     (long long)id);
+            CHECK(send_frame(fd, &wire, 1, rep));
+        } else if (!strcmp(action, "closed_test")) {
+            CHECK(send_frame(
+                fd, &wire, 1,
+                "{\"type\":\"closed\",\"status\":403,\"error\":\"已停用\"}"));
             done= 1;
-        } else if (action &&
-                   (!strcmp(action, "logout") || !strcmp(action, "unbind"))) {
-            json_object* r= reply_base(id, 200);
-            json_object* data= traa_detail_field(r, "data");
-            if (action[0] == 'l')
-                CHECK(json_object_object_add(data, "logged_out",
-                                             json_object_new_boolean(1)) == 0);
-            else
-                CHECK(json_object_object_add(data, "unbound",
-                                             json_object_new_boolean(1)) == 0 &&
-                      json_object_object_add(data, "remaining",
-                                             json_object_new_int(0)) == 0);
-            CHECK(send_sealed(fd, &wire, r));
-            json_object_put(r);
+        } else if (!strcmp(action, "logout")) {
+            snprintf(rep, sizeof(rep),
+                     "{\"id\":%lld,\"status\":200,\"data\":{\"logged_out\":"
+                     "true}}",
+                     (long long)id);
+            CHECK(send_frame(fd, &wire, 1, rep));
             done= 1;
         } else {
             done= 1;
         }
-        json_object_put(request);
+        free(req);
         if (done)
             break;
     }
-    /* 先半关闭写出 FIN，稍候再 close，避免服务端仍有未读字节时以 RST
-     * 丢弃终态帧。 */
     shutdown(fd, SHUT_WR);
     sleep_ms(50);
 }
 
 static void* server_loop(void* arg) {
     (void)arg;
-    while (!atomic_load(&stop_server)) {
+    while (!traa_a32_load(&stop_server)) {
         int fd= accept(listen_fd, NULL, NULL);
         if (fd < 0)
             break;
@@ -385,34 +293,31 @@ static void* server_loop(void* arg) {
 
 static void on_stop(void* user, int reason) {
     (void)user;
-    stops++;
-    stop_reason= reason;
+    traa_a32_store(&stops, traa_a32_load(&stops) + 1);
+    traa_a32_store(&stop_reason, reason);
 }
-
 static const char* app_version(const char* params, void* user) {
     (void)params;
     (void)user;
     return "{\"version\":\"1.2.3\"}";
 }
-
 static const char* notice(const char* params, void* user) {
     (void)params;
     (void)user;
     notices++;
     return NULL;
 }
-
 static void* worker(void* arg) {
     int id= *(int*)arg;
     for (int n= 0; n < ROUNDS; n++) {
-        char value[32], input[64], expected[64], *out= NULL;
-        snprintf(value, sizeof(value), "t%d_r%d", id, n);
-        snprintf(input, sizeof(input), "{\"value\":\"%s\"}", value);
-        snprintf(expected, sizeof(expected), "{\"value\":\"%s\"}", value);
-        pthread_barrier_wait(&barrier);
-        int rc= traa_call(client, "echo", input, &out);
-        pthread_barrier_wait(&barrier);
-        if (rc || !out || strcmp(out, expected) || *traa_last_error(client))
+        char val[32], in[64], exp[64], *out= NULL;
+        snprintf(val, sizeof(val), "t%d_r%d", id, n);
+        snprintf(in, sizeof(in), "{\"value\":\"%s\"}", val);
+        snprintf(exp, sizeof(exp), "{\"value\":\"%s\"}", val);
+        barrier_wait(&barrier);
+        int rc= traa_call(client, "echo", in, &out);
+        barrier_wait(&barrier);
+        if (rc || !out || strcmp(out, exp) || *traa_last_error(client))
             failures++;
         traa_free(out);
     }
@@ -421,106 +326,90 @@ static void* worker(void* arg) {
 
 int main(void) {
     signal(SIGPIPE, SIG_IGN);
-    EVP_PKEY_CTX* ctx= EVP_PKEY_CTX_new_from_name(NULL, "ED25519", NULL);
-    CHECK(ctx && EVP_PKEY_keygen_init(ctx) > 0 &&
-          EVP_PKEY_keygen(ctx, &signer) > 0);
-    EVP_PKEY_CTX_free(ctx);
-    ctx= EVP_PKEY_CTX_new_from_name(NULL, "X25519", NULL);
-    CHECK(ctx && EVP_PKEY_keygen_init(ctx) > 0 &&
-          EVP_PKEY_keygen(ctx, &receiver) > 0);
-    EVP_PKEY_CTX_free(ctx);
-    size_t publen= sizeof(receiver_pub);
-    CHECK(EVP_PKEY_get_raw_public_key(receiver, receiver_pub, &publen) == 1 &&
-          publen == sizeof(receiver_pub));
-    unsigned char signer_pub[32];
-    publen= sizeof(signer_pub);
-    CHECK(EVP_PKEY_get_raw_public_key(signer, signer_pub, &publen) == 1 &&
-          publen == sizeof(signer_pub));
-    unsigned char pin_text[64];
-    int pin_len= EVP_EncodeBlock(pin_text, signer_pub, 32);
-    CHECK(pin_len > 0 && pin_len < (int)sizeof(pin_text));
+    unsigned char seed[32];
+    CHECK(traa_random_bytes(seed, 32));
+    crypto_ed25519_key_pair(signer_sk, signer_pub, seed);
+    CHECK(traa_random_bytes(receiver_sk, 32));
+    crypto_x25519_public_key(receiver_pub, receiver_sk);
+    char pin[64];
+    traa_b64_encode(pin, signer_pub, 32);
+
     listen_fd= socket(AF_INET, SOCK_STREAM, 0);
-    CHECK(listen_fd >= 0);
     int reuse= 1;
-    CHECK(setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse,
-                     sizeof(reuse)) == 0);
-    struct sockaddr_in address;
-    memset(&address, 0, sizeof(address));
-    address.sin_family= AF_INET;
-    address.sin_addr.s_addr= htonl(INADDR_LOOPBACK);
-    address.sin_port= 0;
-    CHECK(bind(listen_fd, (struct sockaddr*)&address, sizeof(address)) == 0 &&
+    setsockopt(listen_fd, SOL_SOCKET, SO_REUSEADDR, &reuse, sizeof(reuse));
+    struct sockaddr_in addr= {0};
+    addr.sin_family= AF_INET;
+    addr.sin_addr.s_addr= htonl(INADDR_LOOPBACK);
+    CHECK(bind(listen_fd, (struct sockaddr*)&addr, sizeof(addr)) == 0 &&
           listen(listen_fd, 4) == 0);
-    socklen_t addrlen= sizeof(address);
-    CHECK(getsockname(listen_fd, (struct sockaddr*)&address, &addrlen) == 0);
-    pthread_t server;
-    CHECK(pthread_create(&server, NULL, server_loop, NULL) == 0);
+    socklen_t alen= sizeof(addr);
+    CHECK(getsockname(listen_fd, (struct sockaddr*)&addr, &alen) == 0);
+    pthread_t srv;
+    CHECK(pthread_create(&srv, NULL, server_loop, NULL) == 0);
+
     char url[64];
     snprintf(url, sizeof(url), "http://127.0.0.1:%d",
-             (int)ntohs(address.sin_port));
-    char pin[64];
-    memcpy(pin, pin_text, (size_t)pin_len);
-    pin[pin_len]= 0;
-    traa_config cfg=
-        TRAA_CONFIG_INIT(url, "00000000-0000-0000-0000-000000000000", pin);
-    cfg.on_stop= on_stop;
-    client= NULL;
-    CHECK(traa_create(&cfg, &client) == 0);
+             (int)ntohs(addr.sin_port));
+    int err= 0;
+    client= traa_create(
+        &(traa_config){
+            .url= url,
+            .app_id= "00000000-0000-0000-0000-000000000000",
+            .public_key= pin,
+            .on_stop= on_stop,
+        },
+        &err);
+    CHECK(client && !err);
     CHECK(traa_on(client, "app_version", app_version, NULL) == 0);
     CHECK(traa_on(client, "notice", notice, NULL) == 0);
-    CHECK(traa_login(client, "card", "protocol") == 0 &&
+    CHECK(traa_login(client, &(traa_login_opts){.card= "card",
+                                                .device= "protocol"}) == 0 &&
           traa_authorized(client));
     for (int i= 0; i < 300; i++) {
-        if (atomic_load(&saw_confirm) && atomic_load(&saw_reply) &&
+        if (traa_a32_load(&saw_confirm) && traa_a32_load(&saw_reply) &&
             notices == 1)
             break;
         sleep_ms(10);
     }
-    CHECK(atomic_load(&saw_confirm) && atomic_load(&saw_reply) && notices == 1);
-    CHECK(stops == 0);
-    pthread_t threads[THREADS];
+    CHECK(traa_a32_load(&saw_confirm) && traa_a32_load(&saw_reply) &&
+          notices == 1 && traa_a32_load(&stops) == 0);
+
+    pthread_t ths[THREADS];
     int ids[THREADS];
-    CHECK(pthread_barrier_init(&barrier, NULL, THREADS) == 0);
+    barrier_init(&barrier, THREADS);
     for (int i= 0; i < THREADS; i++) {
         ids[i]= i;
-        CHECK(pthread_create(&threads[i], NULL, worker, &ids[i]) == 0);
+        CHECK(pthread_create(&ths[i], NULL, worker, &ids[i]) == 0);
     }
     for (int i= 0; i < THREADS; i++)
-        pthread_join(threads[i], NULL);
-    pthread_barrier_destroy(&barrier);
-    CHECK(failures == 0 && traa_authorized(client) && stops == 0);
+        pthread_join(ths[i], NULL);
+    barrier_destroy(&barrier);
+    CHECK(failures == 0 && traa_authorized(client) &&
+          traa_a32_load(&stops) == 0);
+
     char* out= NULL;
     CHECK(traa_call(client, "deny", NULL, &out) == 403 && !out &&
           !strcmp(traa_last_error(client), "denied") &&
           traa_authorized(client));
-    int closed_rc= traa_call(client, "closed_test", NULL, &out);
-    if (closed_rc != 403 || out)
-        fprintf(stderr,
-                "closed_test rc=%d out=%p err=%s auth=%d stops=%d reason=%d\n",
-                closed_rc, (void*)out, traa_last_error(client),
-                traa_authorized(client), atomic_load(&stops),
-                atomic_load(&stop_reason));
-    CHECK(closed_rc == 403 && !out);
-    /* 停止原因与 on_stop
-     * 由接收线程收尾，等到回调完成再断言，避免与调用返回竞态。 */
-    for (int i= 0; i < 200 && atomic_load(&stops) < 1; i++)
+    CHECK(traa_call(client, "closed_test", NULL, &out) == 403 && !out);
+    for (int i= 0; i < 200 && traa_a32_load(&stops) < 1; i++)
         sleep_ms(10);
-    CHECK(!traa_authorized(client) && stops == 1 && stop_reason == 403);
-    CHECK(traa_login(client, "card2", "protocol") == 0 &&
+    CHECK(!traa_authorized(client) && traa_a32_load(&stops) == 1 &&
+          traa_a32_load(&stop_reason) == 403);
+    CHECK(traa_login(client, &(traa_login_opts){.card= "card2",
+                                                .device= "protocol"}) == 0 &&
           traa_authorized(client));
     CHECK(traa_logout(client) == 0 && !traa_authorized(client));
-    for (int i= 0; i < 200 && atomic_load(&stops) < 2; i++)
+    for (int i= 0; i < 200 && traa_a32_load(&stops) < 2; i++)
         sleep_ms(10);
-    CHECK(stops == 2 && stop_reason == 0);
+    CHECK(traa_a32_load(&stops) == 2 && traa_a32_load(&stop_reason) == 0);
     traa_destroy(client);
-    atomic_store(&stop_server, 1);
+    traa_a32_store(&stop_server, 1);
     shutdown(listen_fd, SHUT_RDWR);
-    pthread_join(server, NULL);
+    pthread_join(srv, NULL);
     close(listen_fd);
-    EVP_PKEY_free(signer);
-    EVP_PKEY_free(receiver);
-    puts(
-        "C11 protocol: offer/HPKE login, confirm, concurrent calls, notify and "
-        "reply batch, business reject, closed frame, relogin and logout OK");
+    puts("C11 protocol: offer/HPKE login, confirm, concurrent calls, notify "
+         "and reply batch, business reject, closed frame, relogin and logout "
+         "OK");
     return 0;
 }

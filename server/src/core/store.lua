@@ -1,7 +1,9 @@
 local fio = require("fio")
+local utf8 = require("utf8")
 local data = require("core.data")
 local store = {}
 local apps
+local system_settings
 
 function store.initialize()
     local format = {
@@ -42,8 +44,7 @@ function store.initialize()
         for _, row in apps:pairs() do
             for _, entry in ipairs({
                 "backend/main.lua",
-                "config/policy.lua",
-                "config/settings.lua",
+                "config.lua",
             }) do
                 local file = fio.lstat("resources/" .. row.id .. "/" .. entry)
                 assert(
@@ -57,69 +58,40 @@ function store.initialize()
     end
     apps:create_index("primary", { parts = { "id" }, if_not_exists = true })
     apps:create_index("name", { parts = { "name" }, unique = true, if_not_exists = true })
+
+    system_settings = box.space.system_settings
+    if not system_settings then
+        system_settings = box.schema.space.create("system_settings", {
+            engine = "memtx",
+            format = {
+                { name = "key", type = "string" },
+                { name = "value", type = "any" },
+            },
+        })
+    end
+    system_settings:create_index("primary", { parts = { "key" }, if_not_exists = true })
     data.initialize()
 end
 
-local core_spaces = {
-    applications = true,
-    application_data = true,
-    application_live = true,
-    service_identity = true,
-    admin_users = true,
-    admin_sessions = true,
-}
-
-function store.database_schema()
-    local spaces = setmetatable({}, { __serialize = "seq" })
-    -- box.space 和 space.index 同时按名字、编号登记。只投影定义，绝不取样元组或字段默认值。
-    for id, space in pairs(box.space) do
-        if type(id) == "number" and (id <= box.schema.SYSTEM_ID_MAX or core_spaces[space.name]) then
-            local fields = setmetatable({}, { __serialize = "seq" })
-            for i, field in ipairs(space:format()) do
-                fields[i] = { name = field.name, type = field.type }
-            end
-            local indexes = setmetatable({}, { __serialize = "seq" })
-            for number, index in pairs(space.index) do
-                if type(number) == "number" then
-                    local parts = {}
-                    for i, part in ipairs(index.parts) do
-                        parts[i] = {
-                            field = part.fieldno,
-                            type = part.type,
-                            path = part.path,
-                            order = part.sort_order,
-                        }
-                    end
-                    table.insert(indexes, {
-                        name = index.name,
-                        type = index.type,
-                        primary = number == 0,
-                        unique = index.unique,
-                        parts = parts,
-                    })
-                end
-            end
-            table.sort(indexes, function(a, b)
-                if a.primary ~= b.primary then
-                    return a.primary
-                end
-                return a.name < b.name
-            end)
-            table.insert(spaces, {
-                name = space.name,
-                system = id <= box.schema.SYSTEM_ID_MAX,
-                fields = fields,
-                indexes = indexes,
-            })
-        end
+function store.get_brand()
+    local row = system_settings and system_settings:get("brand")
+    if row and type(row.value) == "string" and row.value:find("%S") then
+        return row.value
     end
-    table.sort(spaces, function(a, b)
-        if a.system ~= b.system then
-            return b.system
-        end
-        return a.name < b.name
-    end)
-    return spaces
+    return "TraaAuth"
+end
+
+function store.set_brand(raw)
+    if type(raw) ~= "string" or raw:find("%c") then
+        return nil, 400, "品牌名称格式无效"
+    end
+    local brand = raw:match("^%s*(.-)%s*$")
+    local length = utf8.len(brand)
+    if not length or length < 1 or length > 96 then
+        return nil, 400, "品牌名称需为 1–96 个字符的 UTF-8 文本"
+    end
+    system_settings:replace({ "brand", brand })
+    return { brand = brand }
 end
 
 local function summary(row)

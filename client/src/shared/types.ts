@@ -58,7 +58,7 @@ export interface AuthSessionResult {
 
 export interface HttpRequestOptions {
   url: string
-  method: 'GET' | 'POST'
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE'
   headers?: Record<string, string>
   body?: string
   timeoutMs?: number
@@ -86,17 +86,25 @@ export interface SaveFileResult {
   error?: string
 }
 
+export type AuthMode = 'key' | 'password' | 'mixed'
+
 export interface SoftwareSettings {
   description?: string
-  verify_device?: boolean
-  free_mode?: boolean
+  auth_mode?: AuthMode
+  register_policy?: 'open' | 'disabled' | 'require_key'
   verify_interval?: number | null
   session_timeout?: number | null
   unbind_policy?: 'clear' | 'reset' | 'add' | 'subtract'
   unbind_hours?: number | null
-  auto_update?: boolean
-  version?: string
-  update_url?: string
+  unbind_cooldown_hours?: number | null
+  fuzzy_device_threshold?: number | null
+  block_vm?: boolean
+  block_debugger?: boolean
+  require_attestation?: boolean
+  attestation_action?: 'disconnect' | 'degrade'
+  attest_secret?: string
+  attest_digests?: string[]
+  attest_probes?: Array<{ offset: number; length: number; digest: string }>
   [key: string]: unknown
 }
 
@@ -117,34 +125,24 @@ export interface LoginDescriptor {
 
 export interface ServerLogItem {
   id?: number
+  serial?: number
   time: number
   level: string
   source: string
   message: string
+  operator?: string
 }
 
-export interface DatabaseSpace {
-  name: string
-  system: boolean
-  fields: Array<{ name: string; type: string }>
-  indexes: Array<{
-    name: string
-    type: string
-    primary?: boolean
-    unique?: boolean
-    parts?: Array<{
-      field: number
-      type: string
-      path?: string
-      order?: string
-    }>
-  }>
-}
-
-export interface DataListRow {
-  key: string
-  type: string
-  preview: string
+export interface SecurityAuditItem {
+  serial: number
+  time: number
+  category: string
+  action: string
+  actor?: string
+  ip?: string
+  target?: string
+  result: string
+  detail: string
 }
 
 export interface DiagnosticRecord {
@@ -174,6 +172,6 @@ export interface SoftwarePageMeta {
   icon: string
   order: number
   perm?: PermissionCapability | 'licenses_or_sessions'
+  requires?: 'password' | 'key'
   description?: string
-  kind: 'tsx' | 'html'
 }

@@ -1,49 +1,22 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { AlertCircle, ArrowLeft, Pencil, Trash2, X } from 'lucide-react'
+import { AlertCircle, ArrowLeft } from 'lucide-react'
 import { toast } from 'sonner'
 import logoUrl from '@assets/traaauth.svg'
 import { Alert, AlertDescription } from '@/components/ui/alert'
-import { Avatar, AvatarFallback } from '@/components/ui/avatar'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import {
-  ContextMenu,
-  ContextMenuContent,
-  ContextMenuGroup,
-  ContextMenuItem,
-  ContextMenuSeparator,
-  ContextMenuTrigger
-} from '@/components/ui/context-menu'
-import { Field, FieldGroup, FieldLabel, FieldSeparator } from '@/components/ui/field'
+import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemGroup,
-  ItemMedia,
-  ItemTitle
-} from '@/components/ui/item'
-import { ScrollArea } from '@/components/ui/scroll-area'
 import { Spinner } from '@/components/ui/spinner'
+import { ApiError, fetchLoginDescriptor, normalizeServerUrl, serverAccountKey } from '@/lib/api'
 import {
-  ApiError,
-  fetchLoginDescriptor,
-  hasSavedCredentialFor,
-  loadSavedCredentials,
-  normalizeServerUrl,
-  serverAccountKey
-} from '@/lib/api'
-import { authenticateAccount, authenticateAndListSoftware } from '@/lib/accountAuth'
+  authenticateAccount,
+  authenticateAndListSoftware,
+  loadAccountCredentials
+} from '@/lib/accountAuth'
 import { useLatestRequest } from '@/lib/useLatestRequest'
 import { useAppStore } from '@/store/useAppStore'
 import type { SavedServer } from '@shared/types'
-
-function accountAvatarChar(srv: SavedServer): string {
-  const source = (srv.username || srv.name || srv.brand || srv.url).trim()
-  return source.charAt(0).toUpperCase() || 'A'
-}
+import { AccountPicker } from './login/AccountPicker'
 
 type LoginView = 'picker' | 'login' | 'edit'
 
@@ -63,11 +36,13 @@ export function LoginPage() {
     clearAutoLoginError
   } = useAppStore()
 
-  const sortedAccounts = useMemo(() => {
-    return [...preferences.servers].sort(
-      (a, b) => (b.lastConnectedAt || 0) - (a.lastConnectedAt || 0)
-    )
-  }, [preferences.servers])
+  const sortedAccounts = useMemo(
+    () =>
+      [...preferences.servers].sort(
+        (a, b) => (b.lastConnectedAt || 0) - (a.lastConnectedAt || 0)
+      ),
+    [preferences.servers]
+  )
 
   const [view, setView] = useState<LoginView>(() => {
     if (isWebMode || startupServerUrl) return 'login'
@@ -88,7 +63,6 @@ export function LoginPage() {
   const [submitting, setSubmitting] = useState(false)
   const [quickEnteringKey, setQuickEnteringKey] = useState<string | null>(null)
   const editSeqRef = useRef(0)
-
   const probeGuard = useLatestRequest()
 
   useEffect(() => {
@@ -166,12 +140,10 @@ export function LoginPage() {
     setPassword('')
     setConfirmPassword('')
     setView('edit')
-    void loadSavedCredentials(srv.url, srv.username).then((cred) => {
-      if (editSeqRef.current !== seq) return
-      if (cred) {
-        setUsername((curr) => curr || cred.username)
-        setPassword(cred.password)
-      }
+    void loadAccountCredentials(srv.url, srv.username).then((cred) => {
+      if (editSeqRef.current !== seq || !cred) return
+      setUsername((curr) => curr || cred.username)
+      setPassword(cred.password)
     })
   }
 
@@ -190,7 +162,7 @@ export function LoginPage() {
     setError(null)
     clearAutoLoginError()
 
-    const cred = await loadSavedCredentials(normalized, srv.username)
+    const cred = await loadAccountCredentials(normalized, srv.username)
     if (!cred) {
       openNewLoginView(srv)
       return
@@ -215,7 +187,6 @@ export function LoginPage() {
       toast.success(`欢迎回来，${session.user.username}`)
     } catch (err) {
       const msg = err instanceof ApiError ? err.message : '登录失败，请检查账号或密码'
-      setError(msg)
       openNewLoginView(srv)
       setError(msg)
     } finally {
@@ -226,21 +197,11 @@ export function LoginPage() {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     const normalized = isWebMode ? '' : normalizeServerUrl(url)
-    if (!isWebMode && !normalized) {
-      setError('请填写地址')
-      return
-    }
-    if (!username.trim()) {
-      setError('请填写账号')
-      return
-    }
-    if (!password) {
-      setError('请填写密码')
-      return
-    }
+    if (!isWebMode && !normalized) return setError('请填写地址')
+    if (!username.trim()) return setError('请填写账号')
+    if (!password) return setError('请填写密码')
     if (view === 'login' && needsSetup && password !== confirmPassword) {
-      setError('两次输入的密码不一致')
-      return
+      return setError('两次输入的密码不一致')
     }
 
     setSubmitting(true)
@@ -250,14 +211,9 @@ export function LoginPage() {
       const brand = detectedBrand || 'TraaAuth'
 
       if (view === 'edit' && editingTarget) {
-        const { desc, session } = await authenticateAccount(
-          normalized,
-          username.trim(),
-          password
-        )
+        const { desc, session } = await authenticateAccount(normalized, username.trim(), password)
         setDetectedBrand(desc.brand || brand)
         setNeedsSetup(Boolean(desc.needs_setup))
-        const prevKey = serverAccountKey(editingTarget.url, editingTarget.username)
         await saveServerRecord(
           {
             url: normalized,
@@ -267,7 +223,7 @@ export function LoginPage() {
             lastConnectedAt: editingTarget.lastConnectedAt ?? Date.now()
           },
           canRememberCreds ? { username: session.user.username, password } : undefined,
-          prevKey
+          serverAccountKey(editingTarget.url, editingTarget.username)
         )
         toast.success('已保存')
         backToPicker()
@@ -309,14 +265,10 @@ export function LoginPage() {
     }
   }
 
-  const heading =
-    view === 'picker'
-      ? '登录 TraaAuth'
-      : view === 'edit'
-        ? '编辑账户'
-        : needsSetup
-          ? '初始化管理员'
-          : `登录 ${detectedBrand || 'TraaAuth'}`
+  let heading = `登录 ${detectedBrand || 'TraaAuth'}`
+  if (view === 'picker') heading = '登录 TraaAuth'
+  else if (view === 'edit') heading = '编辑账户'
+  else if (needsSetup) heading = '初始化管理员'
 
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 pb-8 pt-2">
@@ -335,136 +287,15 @@ export function LoginPage() {
         )}
 
         {view === 'picker' && !isWebMode ? (
-          <div className="flex flex-col gap-4">
-            <ScrollArea className={sortedAccounts.length > 4 ? 'max-h-[260px] pr-1' : undefined}>
-              <ItemGroup className="gap-2">
-                {sortedAccounts.map((srv) => {
-                  const norm = normalizeServerUrl(srv.url)
-                  const acctKey = serverAccountKey(norm, srv.username)
-                  const displayUser = srv.username || srv.name || '管理员'
-                  const serverLabel = srv.name || srv.brand
-                  const isBusy = quickEnteringKey === acctKey
-                  const hasCred = hasSavedCredentialFor(savedCredUrls, norm, srv.username)
-
-                  return (
-                    <ContextMenu key={acctKey}>
-                      <ContextMenuTrigger asChild>
-                        <Item
-                          variant="outline"
-                          size="sm"
-                          className="group flex-nowrap bg-card hover:bg-accent/50"
-                        >
-                          <Button
-                            type="button"
-                            variant="ghost"
-                            disabled={Boolean(quickEnteringKey)}
-                            onClick={() => void handleQuickLogin(srv)}
-                            className="h-auto min-w-0 flex-1 justify-start gap-3 p-0 text-left font-normal hover:bg-transparent"
-                          >
-                            <ItemMedia>
-                              <Avatar>
-                                <AvatarFallback>
-                                  {isBusy ? <Spinner /> : accountAvatarChar(srv)}
-                                </AvatarFallback>
-                              </Avatar>
-                            </ItemMedia>
-                            <ItemContent className="min-w-0">
-                              <ItemTitle className="w-full">
-                                <span className="truncate">{displayUser}</span>
-                                {serverLabel && (
-                                  <span className="truncate text-xs font-normal text-muted-foreground">
-                                    · {serverLabel}
-                                  </span>
-                                )}
-                                {!hasCred && <Badge variant="secondary">需密码</Badge>}
-                              </ItemTitle>
-                              <ItemDescription className="truncate font-mono text-xs">
-                                {norm}
-                              </ItemDescription>
-                            </ItemContent>
-                          </Button>
-
-                          <ItemActions className="shrink-0 gap-0.5">
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={`编辑 ${displayUser}`}
-                              title="编辑"
-                              disabled={Boolean(quickEnteringKey)}
-                              className="text-muted-foreground opacity-0 transition-opacity hover:text-foreground group-hover:opacity-100 focus-visible:opacity-100"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                openEditView(srv)
-                              }}
-                            >
-                              <Pencil />
-                            </Button>
-                            <Button
-                              type="button"
-                              variant="ghost"
-                              size="icon-xs"
-                              aria-label={`移除 ${displayUser}`}
-                              title="移除"
-                              disabled={Boolean(quickEnteringKey)}
-                              className="text-muted-foreground opacity-60 transition-opacity hover:text-foreground group-hover:opacity-100"
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                void removeSavedServer(srv.url, srv.username).then(() =>
-                                  toast.success('已移除')
-                                )
-                              }}
-                            >
-                              <X />
-                            </Button>
-                          </ItemActions>
-                        </Item>
-                      </ContextMenuTrigger>
-
-                      <ContextMenuContent className="w-36">
-                        <ContextMenuGroup>
-                          <ContextMenuItem onSelect={() => void handleQuickLogin(srv)}>
-                            登录
-                          </ContextMenuItem>
-                          <ContextMenuItem onSelect={() => openEditView(srv)}>
-                            <Pencil />
-                            编辑
-                          </ContextMenuItem>
-                        </ContextMenuGroup>
-                        <ContextMenuSeparator />
-                        <ContextMenuGroup>
-                          <ContextMenuItem
-                            variant="destructive"
-                            onSelect={() =>
-                              void removeSavedServer(srv.url, srv.username).then(() =>
-                                toast.success('已移除')
-                              )
-                            }
-                          >
-                            <Trash2 />
-                            移除
-                          </ContextMenuItem>
-                        </ContextMenuGroup>
-                      </ContextMenuContent>
-                    </ContextMenu>
-                  )
-                })}
-              </ItemGroup>
-            </ScrollArea>
-
-            <FieldSeparator>或</FieldSeparator>
-
-            <Button
-              type="button"
-              variant="outline"
-              size="lg"
-              disabled={Boolean(quickEnteringKey)}
-              onClick={() => openNewLoginView()}
-              className="w-full"
-            >
-              使用其他账户
-            </Button>
-          </div>
+          <AccountPicker
+            accounts={sortedAccounts}
+            savedCredUrls={savedCredUrls}
+            quickEnteringKey={quickEnteringKey}
+            onQuickLogin={(srv) => void handleQuickLogin(srv)}
+            onEdit={openEditView}
+            onRemove={(srv) => removeSavedServer(srv.url, srv.username)}
+            onUseOther={() => openNewLoginView()}
+          />
         ) : (
           <form onSubmit={handleSubmit}>
             <FieldGroup className="gap-4">

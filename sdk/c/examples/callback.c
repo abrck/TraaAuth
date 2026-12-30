@@ -15,8 +15,8 @@ int main(void) {
     char info[]= "{\"version\":\"1.2.3\"}";
     traa_config cfg= example_config();
     cfg.on_stop= on_stop;
-    traa_client* client= NULL;
-    int rc= traa_create(&cfg, &client);
+    int rc= TRAA_OK;
+    traa_client* client= traa_create(&cfg, &rc);
     if (!rc)
         rc= traa_on(client, "app_version", version, info);
     if (!rc)

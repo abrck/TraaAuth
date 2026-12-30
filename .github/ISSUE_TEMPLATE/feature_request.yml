@@ -1,0 +1,32 @@
+name: 功能建议（Feature Request）
+description: 提出新功能、架构改进或开发者体验优化建议
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: 要解决的问题或使用场景
+      description: 请描述当前遇到的痛点，或为什么现有可编辑模板无法满足你的需求
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案
+      description: 描述你期望的交互、接口或配置形态
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: 已考虑的替代方案（可选）
+      description: 例如是否已尝试通过软件项目的 ui/pages/、backend/main.lua 或 config.lua 定制实现
+
+  - type: checkboxes
+    id: contribution
+    attributes:
+      label: 参与意向
+      options:
+        - label: 如果方案达成一致，我愿意提交 PR 实现此功能

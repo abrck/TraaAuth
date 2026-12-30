@@ -60,9 +60,9 @@ case "${1:-}" in
             fi
         done
         tar -tzf "$2" server/image.id server/image.tar server/resources server/data \
-            server/src/init.lua server/workbench/ui/Login.json \
-            server/templates/backend/main.lua server/templates/config/policy.lua \
-            sdk/lua/traaauth.lua client/package.json client/package-lock.json \
+            server/src/init.lua \
+            server/templates/backend/main.lua server/templates/config.lua \
+            sdk/c/include/traaauth.h client/package.json client/package-lock.json \
             client/src/main/index.ts LICENSE >/dev/null
         mkdir -m 700 -- "$3"
         trap 'rm -rf -- "$3"' EXIT

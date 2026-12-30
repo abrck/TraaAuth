@@ -1,7 +1,7 @@
 NPM = cd client && npm
 CLANG_FORMAT ?= clang-format
 
-.PHONY: typecheck typos lua-lint c-format lint test build dev
+.PHONY: typecheck typos lua-lint c-format lint test build build-web dev compose-up compose-down
 
 typecheck:
 	$(NPM) run typecheck
@@ -10,8 +10,8 @@ typos:
 	typos
 
 lua-lint:
-	luacheck server sdk/lua
-	stylua --check server sdk/lua
+	luacheck server
+	stylua --check server
 
 c-format:
 	find sdk/c -type f \( -name '*.c' -o -name '*.h' \) -print0 | xargs -0 $(CLANG_FORMAT) --dry-run --Werror
@@ -24,5 +24,14 @@ test:
 build:
 	$(NPM) run build
 
+build-web:
+	$(NPM) run build:web
+
 dev:
 	$(NPM) run dev
+
+compose-up:
+	docker compose up -d --build
+
+compose-down:
+	docker compose down

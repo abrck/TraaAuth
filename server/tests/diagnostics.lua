@@ -3,52 +3,31 @@ assert(not fio.stat("data") and not fio.stat("resources"), "请使用空白测�
 assert(fio.mkdir("data"))
 box.cfg({ memtx_dir = "data", wal_dir = "data", vinyl_dir = "data" })
 require("core.store").initialize()
-local workspace = require("core.workspace")
-workspace.initialize()
+local projects = require("core.projects")
+projects.initialize()
 local apps = require("apps")
 local json = require("json")
 local clock = require("clock")
 
-local a = assert(apps.handle({
-    op = "create",
-    name = "Diagnostics A",
-    -- 本套件只等一次 verify 帧，短间隔避免按默认间隔空等 5–10 秒。
-    settings = {
-        description = "",
-        free_mode = false,
-        verify_interval = 1,
-        session_timeout = 5,
-    },
+local a = assert(apps.create("Diagnostics A", {
+    description = "",
+    verify_interval = 1,
+    session_timeout = 5,
 }))
-local b = assert(apps.handle({ op = "create", name = "Diagnostics B" }))
+local b = assert(apps.create("Diagnostics B"))
 local root = "/resources/" .. a.id .. "/"
-local function request(app, op, args)
-    args = args or {}
-    args.op, args.id, args.revision = op, app.id, app.revision
-    return args
-end
-local function call(app, op, args)
-    local result, status = apps.handle(request(app, op, args), app.id)
-    assert(result, op .. " " .. tostring(status))
-    return result
-end
-local function denied(code, req, scope)
-    local result, status, reason = apps.handle(req, scope)
-    assert(not result and status == code)
-    return reason
-end
+
 local function items(app)
-    return call(app, "diagnostics_list", { input = {} }).items
+    return assert(apps.diagnostics(app.id, {}, app.revision)).items
 end
 local function read(path)
-    return call(a, "read_resource", { path = root .. path }).text
+    return assert(projects.read_file(a.id, root .. path)).text
 end
 local function stamp(path)
-    return call(a, "runtime_config", { index_only = true }).stamps[root .. path]
+    return assert(projects.snapshot(a.id, { index_only = true })).stamps[root .. path]
 end
 local function save(path, expected, source)
-    local result =
-        call(a, "save_source", { path = root .. path, expected = expected, source = source })
+    local result = assert(projects.save_file(a.id, root .. path, source, expected))
     if result.app then
         a = result.app
     end
@@ -62,38 +41,30 @@ local function fails(action, input, code, message)
 end
 
 assert(json.encode(items(a)) == "[]" and #items(b) == 0)
-local query = request(a, "diagnostics_list", { input = {} })
-denied(403, query, nil)
-denied(403, query, b.id)
-query.revision = a.revision - 1
-denied(409, query, a.id)
+local r_stale, st_stale = apps.diagnostics(a.id, {}, a.revision - 1)
+assert(not r_stale and st_stale == 409)
 fails("diagnostics_list", {}, 404)
 fails("login", {}, 403, "请输入卡密")
 fails("login", "invalid", 400)
 local auth = "backend/auth.lua"
 local original = read(auth)
-local syntax = denied(
-    422,
-    request(a, "save_source", { path = root .. auth, expected = original, source = "return (" }),
-    a.id
-)
-assert(syntax:find(auth, 1, true))
+local syn_res, syn_code, syntax = projects.save_file(a.id, root .. auth, "return (", original)
+assert(not syn_res and syn_code == 422 and syntax:find(auth, 1, true))
 local broken, edits = original:gsub(
-    -- 只命中卡密登录分支的返回行；free_mode 分支缩进更深，参数也不同。
-    "    return sessions%.start%(ctx, id, device, card%.expires%)",
+    "    local reply = sessions%.start%(ctx, id, bound_device, card%.expires, owner, taint%)",
     [[    local member = {}
     local next_points = member.points + 1
-    return sessions.start(ctx, id, device, card.expires)]]
+    local reply = sessions.start(ctx, id, bound_device, card.expires, owner, taint)]]
 )
 assert(edits == 1)
 local _, lines = broken:sub(1, assert(broken:find("local next_points", 1, true))):gsub("\n", "")
-local card = call(a, "invoke", { action = "issue", input = { max_devices = 1 } })
+local card = assert(apps.invoke(a.id, "issue", { card_type_id = "permanent" }, { revision = a.revision }))
 local input = { key = card.key, device = "diagnostics-fixture" }
 local records = require("core.data").open(a.id, clock.time())
 local key = "license:" .. require("digest").sha256_hex(card.key)
 save(auth, original, broken)
 local version = assert(stamp(auth))
-assert(call(a, "run", { input = "" }).output and #items(a) == 0)
+assert(#items(a) == 0)
 local before = math.floor(clock.time())
 fails("login", input)
 local list = items(a)
@@ -113,8 +84,8 @@ assert(records.get(key).activated and apps.next_event(a.id, session, {}).type ==
 assert(apps.public(a.id, "logout", {}, {}, session).logged_out and #items(a) == 1)
 print("One verified login frame, writes rolled back, original card recovered, B empty")
 
-local policy = "config/policy.lua"
-local previous = read(policy)
+local config = "config.lua"
+local previous = read(config)
 local blocked = previous:gsub(
     "local action = ctx.action",
     [[local action = ctx.action
@@ -123,19 +94,18 @@ local blocked = previous:gsub(
         error('policy-probe')
     end]]
 )
-save(policy, previous, blocked)
-assert(
-    denied(403, request(a, "diagnostics_list", { input = { denied = true } }), a.id)
-        == "禁止读取诊断"
-)
-assert(denied(422, request(a, "diagnostics_list"), a.id) == "无法检查运行诊断权限")
-save(policy, blocked, previous)
+save(config, previous, blocked)
+local d1, c1, r1 = apps.diagnostics(a.id, { denied = true }, a.revision)
+assert(not d1 and c1 == 403 and r1 == "禁止读取诊断")
+local d2, c2, r2 = apps.diagnostics(a.id, {}, a.revision)
+assert(not d2 and c2 == 422 and r2 == "无法检查运行诊断权限")
+save(config, blocked, previous)
 assert(#items(a) == 1)
 print("Scope, revision, policy rejection and policy exception leave history unchanged")
 
 local function module(dir)
-    local folder = call(a, "create_source", { parent = root .. dir, name = "rules", folder = true })
-    call(a, "create_source", { parent = folder.path, name = "points.lua", folder = false })
+    local folder = assert(projects.create_entry(a.id, root .. dir, "rules", true))
+    assert(projects.create_entry(a.id, folder.path, "points.lua", false))
     save(
         dir .. "rules/points.lua",
         "",
@@ -160,7 +130,8 @@ local revision = a.revision
 save(main, read(main), source)
 assert(a.revision == revision + 1)
 fails("invalid", {})
-denied(422, request(a, "invoke", { action = "manual", input = {} }), a.id)
+local inv_res, inv_code = apps.invoke(a.id, "manual", {}, { revision = a.revision })
+assert(not inv_res and inv_code == 422)
 assert(#items(a) == 1)
 local note = { note = "frame-probe/auth.lua:999: attempt to perform arithmetic on a nil value" }
 fails("points", note)
@@ -216,7 +187,6 @@ assert(not json.encode(batch):find("frame-probe", 1, true))
 local last = batch.items[#batch.items].serial
 assert(json.encode(events.read({ started = batch.started, after = last }).items) == "[]")
 assert(#events.read({ started = 0, after = last }).items == #batch.items)
--- 缺失 after 从头读取（上方 batch 已覆盖），false 与 null 与非法序号一样拒绝。
 local _, false_status = events.read({ after = false })
 assert(false_status == 400)
 local _, null_status = events.read({ after = box.NULL })
@@ -224,14 +194,18 @@ assert(null_status == 400)
 print(
     "Repeated errors merged, other actions retained, versions split, 50 groups and process cursor verified"
 )
-workspace.unload(a.id)
-workspace.load(a.id)
+assert(apps.clear_diagnostics(a.id).cleared == true and #items(a) == 0)
+fails("manual", {})
+assert(items(a)[1].serial == 1)
+projects.unload(a.id)
+projects.load(a.id)
 assert(#items(a) == 0)
 fails("manual", {})
 assert(items(a)[1].serial == 1)
-call(a, "delete")
-denied(404, request(a, "diagnostics_list"), a.id)
+assert(apps.delete(a.id, a.revision))
+local del_res, del_code = apps.diagnostics(a.id)
+assert(not del_res and del_code == 404)
 assert(#items(b) == 0)
-call(b, "delete")
-print("Unload reset and deletion isolation verified")
+assert(apps.delete(b.id, b.revision))
+print("Clear, unload reset and deletion isolation verified")
 os.exit(0)

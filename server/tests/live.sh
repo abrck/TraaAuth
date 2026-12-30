@@ -22,18 +22,17 @@ fi
 mounts=(
     --rm --entrypoint sh -w /work -e TRAAUTH_ADMIN_USER -e TRAAUTH_ADMIN_PASS
     -e 'LUA_PATH=/work/.rocks/share/tarantool/?.lua;;' -e 'LUA_CPATH=/work/.rocks/lib/tarantool/?.so;;'
-    -v "$PWD/server/src/core:/work/core:ro" -v "$PWD/server/src/init.lua:/work/init.lua:ro"
+    -v "$PWD/server/src/core:/work/core:ro" -v "$PWD/server/src/routes:/work/routes:ro"
+    -v "$PWD/server/src/init.lua:/work/init.lua:ro"
     -v "$PWD/server/src/apps.lua:/work/apps.lua:ro" -v "$PWD/server/templates:/seed/templates:ro"
-    -v "$PWD/server/workbench:/seed/workbench:ro"
-    -v "$PWD/sdk:/work/sdk:ro"
 )
 # 服务端测试在独立容器内通过回环访问自己，不发布任何端口。
 if (( $# )); then
     for suite in "$@"; do
         extra=()
         case "$suite" in
-            data|activity|diagnostics|hpke|sdk-call|sandbox|limits) ;;
-            projects|workbench|manage|management|online|duplex|encrypted|sdk-timing)
+            data|activity|diagnostics|hpke|sandbox|limits) ;;
+            projects|workbench|manage|management|online|encrypted|shield)
                 extra+=(-e WITH_SERVER=1)
                 ;;
             # 用小额度验证登录握手令牌桶：来源与全局均不补充，便于精确计数。
@@ -55,7 +54,7 @@ if (( $# )); then
         docker run "${mounts[@]}" --network none -v "$PWD/server/tests:/work/tests:ro" \
             "${extra[@]}" "$image" -ec '
                 test ! -e data && test ! -e resources
-                cp -R /seed/templates /seed/workbench .
+                cp -R /seed/templates .
                 unset TT_INSTANCE_NAME TT_CONFIG
                 if [ "$WITH_SERVER" = 1 ]; then
                     export SUITE="$1"

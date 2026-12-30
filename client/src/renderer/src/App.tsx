@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { Toaster } from 'sonner'
 import {
   AlertDialog,
@@ -13,17 +13,27 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { TitleBar } from '@/components/layout/TitleBar'
-import { WorkspaceShell } from '@/components/layout/WorkspaceShell'
-import { CommandPalette } from '@/components/layout/CommandPalette'
-import { ReauthModal } from '@/components/layout/ReauthModal'
+import { getHost } from '@/host'
 import { LoginPage } from '@/pages/LoginPage'
 import { selectEffectiveDark, useAppStore } from '@/store/useAppStore'
+
+const WorkspaceShell = lazy(() =>
+  import('@/components/layout/WorkspaceShell').then((m) => ({
+    default: m.WorkspaceShell
+  }))
+)
+const ReauthModal = lazy(() =>
+  import('@/components/layout/ReauthModal').then((m) => ({
+    default: m.ReauthModal
+  }))
+)
 
 export function App() {
   const {
     initialized,
     isWebMode,
     connected,
+    reauthOpen,
     dirtyCount,
     pendingGuardedAction,
     bootstrap,
@@ -35,27 +45,23 @@ export function App() {
   } = useAppStore()
   const dark = useAppStore(selectEffectiveDark)
   const [confirmCloseWindow, setConfirmCloseWindow] = useState(false)
+  const [reauthMounted, setReauthMounted] = useState(reauthOpen)
   const prevConnectedRef = useRef<boolean | null>(null)
+
+  useEffect(() => {
+    if (reauthOpen) setReauthMounted(true)
+  }, [reauthOpen])
 
   useEffect(() => {
     void bootstrap()
   }, [bootstrap])
 
   useEffect(() => {
-    if (window.traaHost) {
-      return window.traaHost.onSystemTheme((s) => setSystemDark(s.dark))
-    }
-    if (typeof window !== 'undefined' && window.matchMedia) {
-      const mql = window.matchMedia('(prefers-color-scheme: dark)')
-      const onChange = (e: MediaQueryListEvent) => setSystemDark(e.matches)
-      mql.addEventListener('change', onChange)
-      return () => mql.removeEventListener('change', onChange)
-    }
-    return undefined
+    return getHost().window.onSystemTheme((s) => setSystemDark(s.dark))
   }, [setSystemDark])
 
   useEffect(() => {
-    return window.traaHost?.onConfirmClose(() => {
+    return getHost().window.onConfirmClose(() => {
       setConfirmCloseWindow(true)
     })
   }, [])
@@ -66,14 +72,14 @@ export function App() {
   }, [dark])
 
   useEffect(() => {
-    void window.traaHost?.setUnsaved(dirtyCount > 0)
+    void getHost().window.setUnsaved(dirtyCount > 0)
   }, [dirtyCount])
 
   useEffect(() => {
     if (!initialized || isWebMode) return
     if (prevConnectedRef.current === connected) return
     prevConnectedRef.current = connected
-    void window.traaHost?.setWindowMode(connected ? 'workspace' : 'login')
+    void getHost().window.setMode(connected ? 'workspace' : 'login')
   }, [initialized, isWebMode, connected])
 
   const requestDisconnect = () => {
@@ -91,7 +97,18 @@ export function App() {
             </div>
           </>
         ) : connected ? (
-          <WorkspaceShell onRequestDisconnect={requestDisconnect} />
+          <Suspense
+            fallback={
+              <>
+                <TitleBar />
+                <div className="flex flex-1 items-center justify-center">
+                  <Spinner className="size-6 text-muted-foreground" />
+                </div>
+              </>
+            }
+          >
+            <WorkspaceShell onRequestDisconnect={requestDisconnect} />
+          </Suspense>
         ) : (
           <>
             <TitleBar />
@@ -99,8 +116,11 @@ export function App() {
           </>
         )}
 
-        <CommandPalette onRequestDisconnect={requestDisconnect} />
-        <ReauthModal />
+        {(reauthMounted || reauthOpen) && (
+          <Suspense fallback={null}>
+            <ReauthModal />
+          </Suspense>
+        )}
 
         <AlertDialog
           open={Boolean(pendingGuardedAction)}
@@ -138,7 +158,7 @@ export function App() {
                 variant="destructive"
                 onClick={() => {
                   setConfirmCloseWindow(false)
-                  void window.traaHost?.windowControl('force-close')
+                  void getHost().window.control('force-close')
                 }}
               >
                 仍然关闭

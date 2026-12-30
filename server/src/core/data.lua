@@ -4,7 +4,14 @@ local clock = require("clock")
 local fiber = require("fiber")
 local utf8 = require("utf8")
 local data = {}
-local records, live
+local records, live, indexes
+
+local index_format = {
+    { name = "app_id", type = "string" },
+    { name = "index_name", type = "string" },
+    { name = "index_key", type = "string" },
+    { name = "doc_key", type = "string" },
+}
 
 local function space_format(temporary)
     local format = {
@@ -55,6 +62,48 @@ local function check_space(name, temporary)
     end
 end
 
+local function check_index_space()
+    local space = box.space.application_index
+    if not space then
+        return
+    end
+    local unsupported = "不支持此 application_index 格式，请使用原版本打开备份"
+    assert(space.engine == "memtx" and space.temporary == false, unsupported)
+    local saved = space:format()
+    assert(#saved == #index_format, unsupported)
+    for i, field in ipairs(index_format) do
+        assert(saved[i].name == field.name and saved[i].type == field.type, unsupported)
+    end
+    local primary = space.index.primary
+    assert(
+        primary
+            and #primary.parts == 4
+            and primary.parts[1].fieldno == 1
+            and primary.parts[1].type == "string"
+            and primary.parts[2].fieldno == 2
+            and primary.parts[2].type == "string"
+            and primary.parts[3].fieldno == 3
+            and primary.parts[3].type == "string"
+            and primary.parts[4].fieldno == 4
+            and primary.parts[4].type == "string",
+        unsupported
+    )
+    local by_doc = space.index.by_doc
+    assert(
+        by_doc
+            and #by_doc.parts == 4
+            and by_doc.parts[1].fieldno == 1
+            and by_doc.parts[1].type == "string"
+            and by_doc.parts[2].fieldno == 4
+            and by_doc.parts[2].type == "string"
+            and by_doc.parts[3].fieldno == 2
+            and by_doc.parts[3].type == "string"
+            and by_doc.parts[4].fieldno == 3
+            and by_doc.parts[4].type == "string",
+        unsupported
+    )
+end
+
 local function create_space(name, temporary)
     local space = box.schema.space.create(name, {
         engine = "memtx",
@@ -63,6 +112,24 @@ local function create_space(name, temporary)
         if_not_exists = true,
     })
     space:create_index("primary", { parts = { "app_id", "key" }, if_not_exists = true })
+    return space
+end
+
+local function create_index_space()
+    local space = box.schema.space.create("application_index", {
+        engine = "memtx",
+        temporary = false,
+        format = index_format,
+        if_not_exists = true,
+    })
+    space:create_index(
+        "primary",
+        { parts = { "app_id", "index_name", "index_key", "doc_key" }, if_not_exists = true }
+    )
+    space:create_index(
+        "by_doc",
+        { parts = { "app_id", "doc_key", "index_name", "index_key" }, if_not_exists = true }
+    )
     return space
 end
 
@@ -86,9 +153,11 @@ end
 function data.initialize()
     check_space("application_data", false)
     check_space("application_live", true)
+    check_index_space()
     records = create_space("application_data", false)
     live = create_space("application_live", true)
     live:create_index("deadline", { parts = { "deadline" }, unique = false, if_not_exists = true })
+    indexes = create_index_space()
     fiber.new(expire):name("app.expire")
 end
 
@@ -96,6 +165,23 @@ local function check_key(key)
     assert(
         type(key) == "string" and #key > 0 and #key <= 256 and utf8.len(key),
         "数据键需要 1–256 字节的 UTF-8 文本"
+    )
+end
+
+local function check_index_name(name)
+    assert(
+        type(name) == "string"
+            and #name > 0
+            and #name <= 64
+            and name:match("^[A-Za-z0-9._%-]+$") ~= nil,
+        "索引名需要 1–64 字节的字母、数字、点、下划线或连字符"
+    )
+end
+
+local function check_index_key(key)
+    assert(
+        type(key) == "string" and #key > 0 and #key <= 256 and utf8.len(key),
+        "索引键需要 1–256 字节的 UTF-8 文本"
     )
 end
 
@@ -180,6 +266,8 @@ local grouped_live = query(
         .. ' AND "deadline" > ? GROUP BY 1'
 )
 local delete_live = query('DELETE FROM "application_live"' .. range)
+local delete_doc_indexes =
+    query('DELETE FROM "application_index" WHERE "app_id" = ? AND "doc_key" = ?')
 
 -- 主键按字节排序。用最大字节补齐到键长上限，包含前缀本身和所有后缀。
 local function last_key(prefix)
@@ -244,6 +332,88 @@ local function scoped(space, id, now)
         space:delete({ id, key })
     end
 
+    if space == records then
+        function api.index_put(index_name, index_key, doc_key)
+            check_index_name(index_name)
+            check_index_key(index_key)
+            check_key(doc_key)
+            indexes:replace({ id, index_name, index_key, doc_key })
+        end
+
+        function api.index_delete(index_name, index_key, doc_key)
+            check_index_name(index_name)
+            check_index_key(index_key)
+            check_key(doc_key)
+            indexes:delete({ id, index_name, index_key, doc_key })
+        end
+
+        function api.index_clear_doc(doc_key)
+            check_key(doc_key)
+            delete_doc_indexes({ id, doc_key })
+        end
+
+        function api.index_query(index_name, prefix, after, exact)
+            check_index_name(index_name)
+            local is_exact = exact == true
+            if prefix == nil then
+                prefix = ""
+            end
+            if prefix ~= "" then
+                check_index_key(prefix)
+            elseif is_exact then
+                error("精确索引查询需要非空索引键", 0)
+            end
+            local search_key, iterator
+            if after == nil then
+                search_key = prefix ~= "" and { id, index_name, prefix } or { id, index_name }
+                iterator = "GE"
+            elseif type(after) == "table" then
+                check_index_key(after.index_key)
+                check_key(after.doc_key)
+                if is_exact then
+                    assert(after.index_key == prefix, "分页位置无效")
+                elseif prefix ~= "" then
+                    assert(after.index_key:sub(1, #prefix) == prefix, "分页位置无效")
+                end
+                search_key = { id, index_name, after.index_key, after.doc_key }
+                iterator = "GT"
+            elseif type(after) == "string" then
+                check_index_key(after)
+                assert(not is_exact, "精确查询分页需要完整游标")
+                if prefix ~= "" then
+                    assert(after:sub(1, #prefix) == prefix, "分页位置无效")
+                end
+                search_key = { id, index_name, after, last_key("") }
+                iterator = "GT"
+            else
+                error("分页位置无效", 0)
+            end
+            local tuples =
+                indexes.index.primary:select(search_key, { iterator = iterator, limit = 21 })
+            local rows = #tuples > 0 and msgpack.decode(msgpack.encode(tuples)) or {}
+            local items = setmetatable({}, { __serialize = "seq" })
+            local prefix_len = #prefix
+            for _, row in ipairs(rows) do
+                if row[1] ~= id or row[2] ~= index_name then
+                    break
+                end
+                local key = row[3]
+                if is_exact then
+                    if key ~= prefix then
+                        break
+                    end
+                elseif prefix_len > 0 and key:sub(1, prefix_len) ~= prefix then
+                    break
+                end
+                if #items == 20 then
+                    return items, { index_key = items[20].index_key, doc_key = items[20].doc_key }
+                end
+                items[#items + 1] = { index_key = key, doc_key = row[4] }
+            end
+            return items
+        end
+    end
+
     if space == live then
         function api.count(prefix)
             check_key(prefix)
@@ -301,185 +471,6 @@ function data.open(id, now)
     return scoped(records, id, now), scoped(live, id, now)
 end
 
--- 冒号后的下一个字节是分号。分页直接跳到保留前缀之后，避免逐条读取卡密和审查记录。
-local function reserved(key)
-    if key:sub(1, 8) == "license:" then
-        return "license;"
-    end
-    if key:sub(1, 6) == "audit:" then
-        return "audit;"
-    end
-    if key == "audit_serial" then
-        return key, "GT"
-    end
-end
-
-local function valid_key(key)
-    return type(key) == "string" and #key > 0 and #key <= 256 and utf8.len(key)
-end
-
-local kinds = {
-    ["{"] = "object",
-    ["["] = "array",
-    ['"'] = "string",
-    t = "boolean",
-    f = "boolean",
-    n = "null",
-}
-
-local function summary(row)
-    local raw = row.value
-    local preview = raw:sub(1, 120)
-    if #raw > #preview then
-        while #preview > 117 and not utf8.len(preview) do
-            preview = preview:sub(1, -2)
-        end
-        preview = preview .. "…"
-    end
-    if not utf8.len(preview) then
-        preview = "无法预览非 UTF-8 数据"
-    end
-    return { key = row.key, type = kinds[raw:match("%S")] or "number", preview = preview }
-end
-
-local function list_records(id, input, reject)
-    local prefix, after = input.prefix, input.after
-    if type(prefix) == "nil" then
-        prefix = ""
-    end
-    if prefix ~= "" and not valid_key(prefix) then
-        reject(400, "前缀需要 256 字节以内的 UTF-8 文本")
-    end
-    if type(after) ~= "nil" and (not valid_key(after) or after:sub(1, #prefix) ~= prefix) then
-        reject(400, "分页位置无效")
-    end
-    local rows = setmetatable({}, { __serialize = "seq" })
-    local start, iterator = after or prefix, after and "GT" or "GE"
-    while start do
-        local next_start, next_iterator
-        for _, row in records:pairs({ id, start }, { iterator = iterator }) do
-            if row.app_id ~= id or row.key:sub(1, #prefix) ~= prefix then
-                break
-            end
-            next_start, next_iterator = reserved(row.key)
-            if next_start then
-                break
-            end
-            if utf8.len(row.key) then
-                if #rows == 20 then
-                    return { rows = rows, after = rows[20].key }
-                end
-                rows[#rows + 1] = summary(row)
-            end
-        end
-        start, iterator = next_start, next_iterator or "GE"
-    end
-    return { rows = rows }
-end
-
-local function field_count(value)
-    if type(value) ~= "table" then
-        return 0
-    end
-    local count = 0
-    for key, child in pairs(value) do
-        if type(key) == "string" then
-            count = count + 1
-        end
-        if type(child) == "table" then
-            count = count + field_count(child)
-        end
-    end
-    return count
-end
-
-local function validate_source(source, reject)
-    if type(source) ~= "string" or not utf8.len(source) then
-        reject(400, "请提供 UTF-8 JSON 文本")
-    end
-    if #source > 65536 then
-        reject(400, "单条 JSON 文本不能超过 64 KiB")
-    end
-    local ok, value = pcall(json.decode, source)
-    if not ok or source:find("[%z\1-\8\11\12\14-\31]") then
-        reject(400, "JSON 格式无效")
-    end
-    if value == nil then
-        reject(400, "记录的值不能是 null")
-    end
-
-    -- 解码器会合并同名字段，也可能接受非标准数字。先排除字符串中的标点和数字。
-    local tokens = source:gsub("\\.", "_"):gsub('"[^"\r\n\t]*"', " ")
-    if tokens:find('"') then
-        reject(400, "JSON 字符串中的控制字符需要转义")
-    end
-    local _, fields = tokens:gsub(":", "")
-    if fields ~= field_count(value) then
-        reject(400, "JSON 对象不能包含同名字段")
-    end
-    for token in tokens:gmatch("[^%s%[%]{},:]+") do
-        if token ~= "true" and token ~= "false" and token ~= "null" then
-            local number = tonumber(token)
-            local mantissa = token:gsub("[eE][+-]?%d+$", "")
-            if
-                not number
-                or mantissa:find("^%-?0%d")
-                or not (mantissa:match("^%-?%d+$") or mantissa:match("^%-?%d+%.%d+$"))
-            then
-                reject(400, "JSON 数字格式无效")
-            end
-            if math.abs(number) > 9007199254740991 or (number == 0 and mantissa:find("[1-9]")) then
-                reject(400, "数字超出可安全编辑的范围，请用字符串表示")
-            end
-        end
-    end
-end
-
--- 仅管理当前软件的持久记录。保存和删除时比较完整原文，避免解码再编码改变值或字段顺序。
-function data.manage(id, op, input, reject)
-    if op == "data_list" then
-        return list_records(id, input, reject)
-    end
-    local key = input.key
-    if not valid_key(key) then
-        reject(400, "数据键需要 1–256 字节的 UTF-8 文本")
-    end
-    if reserved(key) then
-        reject(403, "请通过对应业务入口管理此记录")
-    end
-    local row = records:get({ id, key })
-    if op == "data_create" then
-        validate_source(input.source, reject)
-        if row then
-            reject(409, "记录键已存在，请使用其他键")
-        end
-        row = records:insert({ id, key, input.source })
-    elseif op == "data_save" or op == "data_delete" then
-        if type(input.expected) ~= "string" then
-            reject(400, "缺少记录原文")
-        end
-        if not row then
-            reject(409, "记录不存在或已删除")
-        end
-        if row.value ~= input.expected then
-            reject(409, "数据已更新，请核对服务器值")
-        end
-        if op == "data_delete" then
-            records:delete({ id, key })
-            return { key = key, deleted = true }
-        end
-        validate_source(input.source, reject)
-        row = records:replace({ id, key, input.source })
-    end
-    if not row then
-        reject(404, "记录不存在或已删除")
-    end
-    if not utf8.len(row.value) then
-        reject(422, "该记录不是有效的 UTF-8 文本，无法编辑")
-    end
-    return { key = key, source = row.value }
-end
-
 -- 临时记录（会话、队列等）在内存空间里，没有 WAL 写入，一次事务清完即可。
 function data.clear(id)
     for _, row in live:pairs({ id }) do
@@ -491,6 +482,30 @@ end
 -- 因 WAL 写入长时间阻塞事务线程。调用前软件行已删除，清理期间该软件不可访问；
 -- 中途崩溃只会留下按已删除软件 ID 存放、无法到达的孤儿记录。
 local clear_batch = 1000
+function data.clear_indexes(id)
+    if not indexes then
+        return
+    end
+    while true do
+        local keys = {}
+        for _, row in indexes:pairs({ id }) do
+            keys[#keys + 1] = { id, row.index_name, row.index_key, row.doc_key }
+            if #keys >= clear_batch then
+                break
+            end
+        end
+        if #keys == 0 then
+            return
+        end
+        box.atomic(function()
+            for _, key in ipairs(keys) do
+                indexes:delete(key)
+            end
+        end)
+        fiber.sleep(0)
+    end
+end
+
 function data.clear_records(id)
     while true do
         local keys = {}
@@ -501,7 +516,7 @@ function data.clear_records(id)
             end
         end
         if #keys == 0 then
-            return
+            break
         end
         box.atomic(function()
             for _, key in ipairs(keys) do
@@ -510,6 +525,12 @@ function data.clear_records(id)
         end)
         fiber.sleep(0)
     end
+    data.clear_indexes(id)
+end
+
+function data.delete_app(id)
+    data.clear(id)
+    data.clear_records(id)
 end
 
 data.finite_json = finite_json

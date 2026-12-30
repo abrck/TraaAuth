@@ -1,4 +1,3 @@
--- SDK 接入示例只使用公开字段，由服务端按当前软件和授权地址生成。
 local function uuid(value)
     return type(value) == "string"
         and #value == 36
@@ -6,6 +5,20 @@ local function uuid(value)
                 "^%x%x%x%x%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%-%x%x%x%x%x%x%x%x%x%x%x%x$"
             )
             ~= nil
+end
+
+local function ipv4(host)
+    local a, b, c, d = host:match("^(%d+)%.(%d+)%.(%d+)%.(%d+)$")
+    if not a then
+        return false
+    end
+    for _, part in ipairs({ a, b, c, d }) do
+        local n = tonumber(part)
+        if not n or n > 255 or (#part > 1 and part:sub(1, 1) == "0") then
+            return false
+        end
+    end
+    return true
 end
 
 local function domain(host)
@@ -34,7 +47,8 @@ return function(ctx)
         ctx.reject(503, "签名公钥不可用，请检查服务端部署")
     end
     local address = ctx.input.address
-    local invalid = "请填写 HTTPS 授权域名或 http://127.0.0.1:本机授权端口"
+    local invalid =
+        "请填写 http://授权主机:端口（例如 http://127.0.0.1:8081 或 http://auth.example.com:8081）"
     if type(address) ~= "string" then
         ctx.reject(400, invalid)
     end
@@ -44,47 +58,41 @@ return function(ctx)
         ctx.reject(400, invalid)
     end
     local host, digits = origin:match("^([^:]+):(.+)$")
-    local port
     if host then
         if not digits:match("^%d+$") then
             ctx.reject(400, "授权端口应为 1 到 65535 之间的数字")
         end
-        port = tonumber(digits)
+        local port = tonumber(digits)
         if not port or port < 1 or port > 65535 then
             ctx.reject(400, "授权端口应为 1 到 65535 之间的数字")
         end
-    elseif scheme == "https" then
-        host, port = origin, 443
-    else
+    elseif scheme == "http" then
+        host = origin
+    elseif scheme ~= "https" then
         ctx.reject(400, invalid)
     end
-    local tls = ""
-    if scheme == "http" and host == "127.0.0.1" then
-        if ctx.input.management_port == port then
+    if scheme == "http" and (host == "localhost" or ipv4(host) or domain(host)) then
+        if (host == "127.0.0.1" or host == "localhost") and ctx.input.management_port == tonumber(digits or 80) then
             ctx.reject(400, "请填写授权端口，不能使用当前管理端口")
         end
-    elseif scheme == "https" and domain(host) then
-        tls = "\n    connect = assert(connect_tls),"
-    else
+    elseif scheme ~= "https" or not domain(host) then
         ctx.reject(400, invalid)
     end
+    local c11_url = scheme == "http" and url or string.format("http://%s:8081", host)
     return {
         url = url,
         c11 = string.format(
-            "export TRAAUTH_URL='%s'\nexport TRAAUTH_APP_ID='%s'\nexport TRAAUTH_PUBLIC_KEY='%s'",
-            url,
+            "#define TRAAAUTH_IMPLEMENTATION\n"
+                .. '#include "traaauth.h"\n\n'
+                .. "traa_client* client = traa_create(&(traa_config){\n"
+                .. '    .url        = "%s",\n'
+                .. '    .app_id     = "%s",\n'
+                .. '    .public_key = "%s",\n'
+                .. "}, NULL);\n"
+                .. 'traa_login(client, &(traa_login_opts){ .card = "YOUR-LICENSE-KEY" });',
+            c11_url,
             id,
             key
-        ),
-        lua = string.format(
-            "local sdk = require('sdk.lua.traaauth')\nlocal client = sdk.new('%s', {\n"
-                .. "    host = '%s', port = %d,\n    public_key = '%s',%s\n"
-                .. "    on_stop = assert(on_stop),\n})",
-            id,
-            host,
-            port,
-            key,
-            tls
         ),
     }
 end

@@ -16,11 +16,10 @@ import { Spinner } from '@/components/ui/spinner'
 import {
   ApiError,
   fetchLoginDescriptor,
-  loadSavedCredentials,
   normalizeServerUrl,
   serverAccountKey
 } from '@/lib/api'
-import { authenticateAccount } from '@/lib/accountAuth'
+import { authenticateAccount, loadAccountCredentials } from '@/lib/accountAuth'
 import { useLatestRequest } from '@/lib/useLatestRequest'
 import { useAppStore } from '@/store/useAppStore'
 import type { SavedServer } from '@shared/types'
@@ -82,7 +81,7 @@ export function ServerFormDialog({
       setPassword('')
       setHasExistingPassword(false)
       void probe(editing.url)
-      void loadSavedCredentials(editing.url, editing.username).then((cred) => {
+      void loadAccountCredentials(editing.url, editing.username).then((cred) => {
         if (cancelled) return
         if (cred) {
           setUsername((curr) => curr || cred.username)

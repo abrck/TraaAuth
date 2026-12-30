@@ -1,17 +1,15 @@
 local entitlement = require("backend.entitlement")
+local shield = require("backend.shield")
 -- 卡密记录（含设备与使用信息）整体受单条 64 KiB 上限约束，留足最坏字段开销后的安全上限。
 local MAX_DEVICES = 200
--- 单次请求最多顺序扫描的卡密数；无设备的软件也能用 after 游标分页，避免每次刷新全表扫描。
-local SCAN_CARDS = 2000
 
 local function device_limit(ctx, card)
-    if ctx.settings.free_mode then
+    local _ = ctx
+    if card.max_devices == 0 then
         return nil
     end
-    if ctx.settings.verify_device ~= false then
-        local limit = card.max_devices or 1
-        return limit > MAX_DEVICES and MAX_DEVICES or limit
-    end
+    local limit = card.max_devices or 1
+    return limit > MAX_DEVICES and MAX_DEVICES or limit
 end
 
 local function device_id(ctx)
@@ -21,30 +19,48 @@ local function device_id(ctx)
     end
 end
 
-local function bind(ctx, card, device, limit)
+local function resolve_existing(ctx, card, device, factors)
+    if not device then
+        return nil
+    end
+    for _, saved in ipairs(card.devices or {}) do
+        if saved == device then
+            return device
+        end
+    end
+    if factors then
+        return shield.match_bound(ctx, card, factors)
+    end
+    return nil
+end
+
+local function bind(ctx, card, device, limit, factors, id, matched_device)
     if not limit then
-        return
+        return device
     end
     if not device then
         ctx.reject(400, "请提供设备标识")
     end
     card.devices, card.usage = card.devices or {}, card.usage or {}
-    local found = false
-    for _, saved in ipairs(card.devices) do
-        if saved == device then
-            found = true
-            break
-        end
-    end
+    local target = matched_device or resolve_existing(ctx, card, device, factors)
+    local found = target ~= nil
     if not found then
+        target = device
         if #card.devices >= limit then
             ctx.reject(403, "绑定设备数已达上限")
         end
-        table.insert(card.devices, device)
+        table.insert(card.devices, target)
     end
-    local info = card.usage[device] or { uses = 0 }
+    if id and #card.devices > 0 then
+        ctx.data.index_put("bound_license", id, id)
+    end
+    local info = card.usage[target] or { uses = 0 }
     info.uses, info.touched, info.ip = info.uses + 1, ctx.now, ctx.client.ip
-    card.usage[device] = info
+    card.usage[target] = info
+    if factors then
+        shield.merge_profile(card, target, factors)
+    end
+    return target
 end
 
 -- 游标表示“某张卡已返回 offset 个设备之后继续”，单卡和跨卡页面使用同一格式，
@@ -104,6 +120,7 @@ local function devices(ctx)
             local device = bound[i]
             local item = card.usage and card.usage[device] or {}
             item.device, item.key, item.license = device, card.key, id
+            item.owner = card.owner
             item.unbind_effect = effect
             item.online = online[device] == true
             local size = ctx.json_size(item) + 1
@@ -132,42 +149,51 @@ local function devices(ctx)
         return result()
     end
 
-    local after = nil
-    local scanned = 0
+    local index_cursor = nil
     if start_id then
-        local key = "license:" .. start_id
-        local card = ctx.data.get(key)
+        local card = ctx.data.get("license:" .. start_id)
         if card then
             local stop = add_card(start_id, card, offset + 1)
             if stop then
                 return result(start_id, stop)
             end
-            scanned = scanned + 1
         end
-        after = key
+        index_cursor = { index_key = start_id, doc_key = start_id }
     end
+    -- 通过 Tarantool 原生二级索引 bound_license 直接遍历已绑定设备的卡密，跳过全部未绑定卡密。
     while true do
-        local rows, page_cursor = ctx.data.page("license:", after)
-        for index, row in ipairs(rows) do
-            local id = row.key:sub(9)
-            local stop = add_card(id, row.value, 1)
-            if stop then
-                return result(id, stop)
-            end
-            scanned = scanned + 1
-            if scanned >= SCAN_CARDS then
-                if index < #rows or page_cursor then
-                    return result(id, #(row.value.devices or {}))
-                end
-                return result()
-            end
-        end
-        if not page_cursor then
+        local index_rows, next_cursor = ctx.data.index_query("bound_license", "", index_cursor, false)
+        if #index_rows == 0 then
             break
         end
-        after = page_cursor
+        local keys = {}
+        for i, row in ipairs(index_rows) do
+            keys[i] = "license:" .. row.doc_key
+        end
+        local loaded = ctx.data.get_many(keys)
+        for _, row in ipairs(index_rows) do
+            local id = row.doc_key
+            local card = loaded["license:" .. id]
+            if card then
+                local stop = add_card(id, card, 1)
+                if stop then
+                    return result(id, stop)
+                end
+            end
+        end
+        if not next_cursor then
+            break
+        end
+        index_cursor = next_cursor
     end
     return result()
 end
 
-return { limit = device_limit, id = device_id, bind = bind, list = devices, max = MAX_DEVICES }
+return {
+    limit = device_limit,
+    id = device_id,
+    resolve_existing = resolve_existing,
+    bind = bind,
+    list = devices,
+    max = MAX_DEVICES,
+}

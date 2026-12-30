@@ -1,109 +1,117 @@
 # 使用 C11 接入 TraaAuth
 
-[登录示例](examples/login.c) · [接入应用](#在应用中登录) · [保护导出功能](#保护导出功能) · [接收回调](examples/callback.c) · [查错误码](#登录失败)
+[登录示例](examples/login.c) · [账号登录示例](examples/account.c) · [接入应用](#在应用中登录) · [保护导出功能](#保护导出功能) · [纯在线防破解](#纯在线防破解与完整性校验) · [接收回调](examples/callback.c) · [防破解示例](examples/shield.c) · [查错误码](#登录失败)
 
-C11 SDK 随你的程序编译，负责登录和自动续验。服务端按软件的授权规则决定是否允许登录。
+C11 SDK 采用行业标准的 **`stb` / `sokol` 风格纯头文件多模块组合**设计，零第三方依赖：
+- 默认 `#include "traaauth.h"` 只展开约 150 行纯公开声明与不透明句柄（仅依赖 `<stdbool.h>/<stddef.h>/<stdint.h>`，零系统头污染、任意 include 顺序均可编译）。
+- 在工程中**唯一一个 `.c` 文件**里定义 `#define TRAAAUTH_IMPLEMENTATION` 后再 `#include "traaauth.h"`，即可在单翻译单元内以 `static` 链接展开完整实现，无需分发共享库（DLL / SO）。
 
-需要 C11 编译器、libcurl 7.85+、OpenSSL 3.2+（含 HPKE）、json-c 和系统线程。构建示例还需 CMake 3.18+ 及 json-c 的 CMake 配置。
+底层直接复用经社区广泛审计的单头文件开源库（内联于 [`include/traaauth/vendor/`](include/traaauth/vendor/)）：
+- **[Monocypher 4.0.2](https://monocypher.org/)**（`BSD-2-Clause OR CC0-1.0`，已裁剪掉未使用的 Argon2i/BLAKE2b/Elligator）：提供 X25519、Ed25519、RFC 8439 ChaCha20-Poly1305 AEAD、SHA-512 与内存擦除。
+- **[Cesanta mjson 1.2.7](https://github.com/cesanta/mjson)**（`MIT`）：零堆分配 JSONPath 解析与 `%Q` 格式化输出。
 
-## 跑通登录
+内部按内聚职责拆分为 5 个实现模块：[`platform.h`](include/traaauth/platform.h)、[`crypto.h`](include/traaauth/crypto.h)、[`net.h`](include/traaauth/net.h)、[`fingerprint.h`](include/traaauth/fingerprint.h) 与 [`client.h`](include/traaauth/client.h)。
 
-### 1. 构建示例
+## 协议与跨平台支持
 
-在源码或 SDK 包的根目录执行。当前目录应包含 `sdk/`。
+SDK 通过纯 **HTTP/1.1 Upgrade（`http://host:port` → `traaauth/3`）**直连授权端口，不依赖 TLS 证书库；端到端安全性由协议层本身保障（**Ed25519 固定公钥验签 + RFC 9180 HPKE 密封登录 + 双向 ChaCha20-Poly1305 AEAD 帧加密**）。
 
-```sh
-cmake -S sdk/c -B build/traaauth
-cmake --build build/traaauth --target first-login
-```
+| 平台 | 第三方依赖 | 所需系统库 | 设备指纹策略 |
+| --- | --- | --- | --- |
+| **Windows**（MSVC / MinGW，x86/x64/ARM64） | **无** | `ws2_32`、`advapi32`、`bcrypt`（MSVC 自动链接） | SMBIOS UUID/主板序列号 + MachineGuid + 系统卷 + TPM AIK |
+| **Linux**（GCC / Clang，glibc / musl，x64/ARM64） | **无** | `-lpthread`（glibc 2.34+ 仅 `libc`） | `machine-id` + DMI 主板/UUID + 磁盘序列号 |
+| **macOS**（Intel / Apple Silicon） | **无** | **无**（仅系统 libc） | `gethostuuid`（IOPlatformUUID）+ CPU + 反调试 |
+| **Android**（NDK API 21+，`arm64-v8a`/`armeabi-v7a`/`x86_64`） | **无** | **无**（Bionic 自带线程与 Socket） | 自动采集模拟器/调试器信号；通过 `.host_id` 传入 `ANDROID_ID` / Widevine ID |
+| **iOS / BSD** | **无** | **无** | BSD 读 `kern.hostuuid`；iOS 通过 `.host_id` 传入 IDFV |
 
-下面的程序路径适用于 Linux 单配置构建。把可执行文件移到另一台机器时，先确认目标机具备匹配的动态库。
+## 快速接入
 
-### 2. 设置授权地址
-
-私有试用填写 `http://127.0.0.1:8081`。若服务在云端且尚未转发授权端口，在运行示例的电脑另开终端，换成实际 SSH 地址并保持连接。
-
-```bash
-ssh -N -o ExitOnForwardFailure=yes -L 127.0.0.1:8081:127.0.0.1:8081 user@server.example.com
-```
-
-在测试软件的「软件设置」页可看到「签名公钥」与「SDK 接入凭据」。填写授权地址，复制 C11 接入代码。核对并在运行示例的 Bash 中执行。
-
-| 环境变量 | 值 |
-| --- | --- |
-| `TRAAUTH_URL` | 私有试用地址或 `https://api.example.com` 形式的授权站点，不附加路径 |
-| `TRAAUTH_APP_ID` | 当前软件 ID |
-| `TRAAUTH_PUBLIC_KEY` | 可信管理端提供的签名公钥 |
-
-### 3. 用测试卡登录
-
-```bash
-read -r -p '本机测试设备标识 ' TRAAUTH_DEVICE_ID
-export TRAAUTH_DEVICE_ID
-./build/traaauth/first-login
-```
-
-示例会回显卡密，请在私密终端输入一张测试卡。首次登录会激活限时卡。设备标识为 1–128 字节，由宿主按设备保存并在重启后复用。管理员账号密码不得写进应用。
-
-1. 看到 `Online` 后，等一次验证间隔（默认 10 秒），在软件工作区的「在线会话」页确认「最近活动」晚于「登录时间」。
-2. 直接按回车退出。看到 `Logged out.` 后用原卡和原设备再次登录。退出会释放会话名额，保留设备绑定。
-3. 上线前改用实际 HTTPS 授权地址，从外部网络再走一遍。保留证书、主机名和签名公钥校验。
-
-输入业务名会调用当前软件在 `public` 中注册的无参操作。普通登录无需输入业务名。`whoami` 和 `echo` 只在联调测试中提供。
-
-## 在应用中登录
-
-复制整个 [include/](include/) 目录，保留 [traaauth/](include/traaauth/) 子目录。如果工程包含完整 SDK，可在定义 `my_app` 目标后链接 CMake 接口目标。
+复制整个 [`include/`](include/) 目录（含 `traaauth.h` 与 `traaauth/` 子目录），或在 CMake 工程中直接链接：
 
 ```cmake
 add_subdirectory(sdk/c)
 target_link_libraries(my_app PRIVATE traaauth)
 ```
 
-在 Linux 上直接编译时，假设 `main.c` 与 `include/` 同级。严格 C11 模式下显式启用 POSIX 2008 声明，供线程计时接口使用。
+直接命令行编译（零外部依赖）：
 
 ```sh
-cc -std=c11 -D_POSIX_C_SOURCE=200809L -pthread -I include main.c \
-  -lcurl -lcrypto -ljson-c -o my_app
+# Linux (GCC / Clang)
+cc -std=c11 -I include main.c -lpthread -o my_app
+
+# macOS (AppleClang)
+clang -std=c11 -I include main.c -o my_app
+
+# Windows (MSVC，所需系统库由头文件自动链接)
+cl /std:c11 /I include main.c
+
+# Windows (MinGW-w64)
+gcc -std=c11 -I include main.c -lws2_32 -ladvapi32 -lbcrypt -o my_app.exe
+
+# Android NDK (API 21+, arm64-v8a)
+$NDK/toolchains/llvm/prebuilt/*/bin/aarch64-linux-android21-clang \
+  -std=c11 -I include -shared -fPIC main.c -o libmy_app.so
 ```
 
-用户提交卡密时调用 `sign_in`。失败返回 `NULL`，成功后保留客户端直到退出。`url`、`app_id` 和 `public_key` 是软件的接入参数，`card` 和 `device` 来自本次登录。
+## 在应用中登录
+
+在唯一一个入口 `.c` 定义 `TRAAAUTH_IMPLEMENTATION`，其他 `.c` 文件直接 `#include "traaauth.h"`：
 
 ```c
+#define TRAAAUTH_IMPLEMENTATION
+#include "traaauth.h"
 #include <stdio.h>
-#include <traaauth.h>
 
-traa_client *sign_in(const char *url, const char *app_id, const char *public_key,
-                     const char *card, const char *device) {
-    traa_config cfg = TRAA_CONFIG_INIT(url, app_id, public_key);
-    traa_client *client = NULL;
-    int rc = traa_create(&cfg, &client);
-    if (rc) {
-        fprintf(stderr, "%s\n", traa_strerror(rc));
-        return NULL;
+int main(void) {
+    int err = 0;
+    traa_client* client = traa_create(&(traa_config){
+        .url        = "http://127.0.0.1:8081",
+        .app_id     = "00000000-0000-0000-0000-000000000000",
+        .public_key = "BASE64_ED25519_PUBLIC_KEY",
+        .timeout_ms = 5000, /* 可选，默认 5000ms */
+    }, &err);
+    if (!client) {
+        fprintf(stderr, "create failed: %s\n", traa_strerror(err));
+        return 1;
     }
 
-    rc = traa_login(client, card, device);
-    if (rc) {
-        fprintf(stderr, "%d %s\n", rc, traa_last_error(client));
+    /* 卡密登录：自动采集当前平台硬件指纹与环境风控信号 */
+    int rc = traa_login(client, &(traa_login_opts){
+        .card = "YOUR-LICENSE-KEY",
+    });
+    if (rc != TRAA_OK) {
+        fprintf(stderr, "login failed (%d): %s\n", rc, traa_last_error(client));
         traa_destroy(client);
-        return NULL;
+        return 1;
     }
-    return client;
+
+    /* 账号密码登录：同一个函数 */
+    /* traa_login(client, &(traa_login_opts){ .username = "alice", .password = "pass" }); */
+
+    /* Android 注入宿主唯一 ID（ANDROID_ID / Widevine ID）：同一个函数 */
+    /* traa_login(client, &(traa_login_opts){ .card = "KEY", .host_id = android_id }); */
+
+    /* 读取云变量并直接用内置 JSON 助手取值（免装第三方 JSON 库） */
+    char* res = NULL;
+    if (traa_get_vars(client, "download_url", &res) == TRAA_OK) {
+        char val[256] = {0};
+        if (traa_json_str(res, "$.value", val, sizeof(val)) > 0)
+            printf("download_url=%s\n", val);
+        traa_free(res);
+    }
+
+    traa_logout(client);
+    traa_destroy(client);
+    return 0;
 }
 ```
 
 ### 保护导出功能
 
-把检查放在执行导出的入口。`show_login` 和 `export_report` 由你的程序实现。
-
 ```c
-#include <traaauth.h>
+#include "traaauth.h"
 
-void show_login(void);
-void export_report(void);
-
-void on_export(traa_client *client) {
+void on_export(traa_client* client) {
     if (!traa_authorized(client)) {
         show_login();
         return;
@@ -112,75 +120,51 @@ void on_export(traa_client *client) {
 }
 ```
 
-`traa_authorized` 只读取本地会话状态。两次导出之间会话可能失效，每次导出都要检查。连续处理任务的完整示例见 [loop.c](examples/loop.c)。
+`traa_authorized(client)` 只读取本地原子租约状态（O(1) 无锁），不会发起网络请求。如需在会话被服务端踢下线或过期时更新界面，在 `traa_config` 中设置 `.on_stop` 与 `.user`；回调内不得调用 `traa_destroy`。
 
-如需在会话结束时更新界面，在 `traa_create` 前设置 `cfg.on_stop` 和 `cfg.user`。回调签名为 `void on_stop(void *user, int reason)`，可能在前台或接收线程触发。请把界面更新交给主线程，回调内不要销毁客户端。正常退出也可能触发回调。
+## API 速查
 
-用户退出后若还要登录，调用 `traa_logout(client)`。不再使用客户端时调用 `traa_destroy(client)`，它会退出并释放资源。
-
-### 会话和内存
-
-SDK 通过 `GET /api/realtime` 将 HTTP/1.1 升级为 `traaauth/3`。自动续验、业务请求和服务端推送共用这条连接。
-
-| 对象或操作 | 约定 |
+| 接口 | 说明 |
 | --- | --- |
-| `traa_call(client, action, json, &result)` | 可多线程并发。输入为最多 16 KiB 的 JSON 对象，无参数传 `NULL`。会话绑定在连接上，不传 `session` |
-| `result` | 成功时归调用方。使用后调用 `traa_free(result)` |
-| `traa_last_error(client)` | 在失败的同一线程、下次前台操作前读取。创建失败用 `traa_strerror(rc)` |
-| 登录、解绑、退出、销毁 | 先等其他前台操作结束。`traa_unbind` 成功后重新登录 |
+| `traa_create(&cfg, &err)` / `traa_destroy(c)` | 创建/销毁不透明客户端句柄；可选 `TRAA_MALLOC`/`TRAA_REALLOC`/`TRAA_FREE` 覆盖内存分配器 |
+| `traa_login(c, &opts)` | 统一登录入口（卡密 / 账号密码 / AuthN 令牌）；设备标识优先级：`profile` > `device` > 自动指纹（可选融合 `host_id`） |
+| `traa_authenticate(c, &opts, &out)` | 账号认证换取 `auth_token` 与名下卡密列表（AuthN 与 AuthZ 解耦）；详见 [examples/account.c](examples/account.c) |
+| `traa_call(c, action, json, &out)` | 多线程并发调用已登录业务接口；返回 JSON 堆字符串由 `traa_free(out)` 释放 |
+| `traa_preauth_call(c, action, json, &out)` | 登录前一次性加密调用（`register`/`claim_license`/`renew_license`/`unbind`/`vars` 等） |
+| `traa_get_vars(c, key, &out)` | 读取软件环境变量（`key=NULL` 返回全部可读变量；未登录仅 `public`，已登录 `public+auth`） |
+| `traa_on(c, method, fn, user)` | 注册可选的服务端下行调用或通知处理器 |
+| `traa_logout(c)` / `traa_unbind(c, &left)` | 主动退出（释放会话名额）或解绑当前设备 |
+| `traa_json_str` / `traa_json_int` / `traa_json_bool` | 基于内置 `mjson` 的轻量只读 JSONPath 取值助手（如 `"$.auth_token"`、`"$.value"`） |
 
-## 接收调用和通知
+## 纯在线防破解与完整性校验
 
-```c
-#include <traaauth.h>
-
-static const char *version(const char *params, void *user) {
-    (void)params;
-    return (const char *)user;
-}
-
-static char info[] = "{\"version\":\"1.2.3\"}";
-
-int register_callbacks(traa_client *client) {
-    return traa_on(client, "app_version", version, info);
-}
-```
-
-创建客户端后调用 `register_callbacks(client)` 并检查返回值。函数名长 1–64 字节，以英文字母或下划线开头，其后可带数字。登录前后都能注册，同名注册替换旧处理器。
-
-- `params` 只在回调期间有效。`user` 由宿主管理。已开始的回调仍使用旧值，最简单的做法是保留到客户端销毁。
-- 需要回执的调用须返回以零结尾、最多 15 KiB 的 JSON 对象字符串。SDK 立即解析，不释放字符串。可返回常量或宿主持有的缓冲区。禁止返回局部数组地址。
-- 单向通知忽略返回值，可返回 `NULL`。要接收版本通知，在登录前注册 `update`。参数含 `version` 和 `url`，应用自行决定如何提示。
-- 接收线程按序执行回调。请把耗时工作交给宿主调度。回调内避免等待同一连接的请求、登录、解绑、退出或销毁。
-
-`traa_detail_` 前缀仅供 SDK 内部使用。
+详见完整示例 [examples/shield.c](examples/shield.c)：
+- **硬件指纹与环境风控**：`traa_login` 默认自动调用 `traa_collect_device_profile(&profile, host_id)` 采集高区分度硬件锚点与 `vm`/`debugger`/`hooked` 信号（全部本地 SHA-256 哈希，不上传原始硬件号）。
+- **编译期密钥拆片与内存擦除**：`traa_unmask_key` 还原拆片密钥，用后立即 `traa_cleanse` 擦除。
+- **心跳远程完整性证明**：配置 `cfg.on_attest` / `cfg.on_attest_range`，结合 `traa_hash_region` 与 `traa_hmac_sha256_hex` 响应服务端心跳挑战与随机区间抽检。
 
 ## 登录失败
 
-返回 `0` 表示成功，负数是本地错误，正数是服务端状态码。断线后先核对上次写入结果，避免重复提交。
+返回 `0`（`TRAA_OK`）表示成功，负数是本地/协议错误，400–599 是服务端已验签业务状态码。断线后不自动重放未完成写操作。
 
-| 返回值 | 下一步 |
+| 返回值 | 含义与排查方向 |
 | --- | --- |
-| `-1` | 检查授权地址、软件 ID、公钥和设备标识在当前进程中是否可见 |
-| `-2` | 核对授权转发、域名、TLS 证书链和防火墙 |
-| `-3` | 核对公钥、时钟、协议版本和代理的 HTTP/1.1 Upgrade 转发 |
-| `403` | 按错误详情核对卡密状态、软件是否启用、设备名额和实际到期时间 |
-| `409` | 登录时并发名额已满，退出旧会话后再试 |
-| `401`、`-4` | 停止受保护操作，重新登录成功后再恢复 |
-| `-5` | 内存、加解密或线程创建等系统资源失败，稍后重试 |
+| `-1` (`TRAA_INVALID`) | 检查 `url`（必须 `http://host:port`）、`app_id`、公钥或入参 |
+| `-2` (`TRAA_NETWORK`) | 核对网络连通性、端口转发、防火墙与 `timeout_ms` |
+| `-3` (`TRAA_VERIFY`) | 核对 Ed25519 公钥、时钟与 HTTP/1.1 Upgrade 转发 |
+| `-4` (`TRAA_SESSION`) / `401` | 会话已失效，停止受保护功能并重新登录 |
+| `-5` (`TRAA_SYSTEM`) | 内存、CSPRNG 或线程创建等系统资源失败 |
+| `403` / `409` | 读取 `traa_last_error(client)` 查看服务端返回的具体原因 |
 
-## 开发验证
-
-在 Linux 上从含 `sdk/` 的根目录构建。独立 SDK 包也能运行本地生命周期测试。
+## 构建与验证
 
 ```sh
-cmake -S sdk/c -B build/traaauth -DCMAKE_C_STANDARD=11 -DCMAKE_C_EXTENSIONS=OFF \
-  -DCMAKE_C_FLAGS=-D_POSIX_C_SOURCE=200809L
+cmake -S sdk/c -B build/traaauth -DCMAKE_C_STANDARD=11 -DCMAKE_C_EXTENSIONS=OFF
 cmake --build build/traaauth
-(cd build/traaauth && ctest --output-on-failure)
+ctest --test-dir build/traaauth --output-on-failure
 ```
 
-完整源码另可通过[临时服务](../../server/README.md#独立测试)检查网络、线程并发、错误分离和回调。测试镜像需要能运行 `first-login` 和 `sdk-parallel`。下列目录以只读方式挂载到容器的 `/client`。
+真实服务端联调（临时空库，不触碰生产数据）：
 
 ```bash
 TRAAUTH_TEST_C_DIR="$PWD/build/traaauth" bash server/tests/live.sh sdk-c

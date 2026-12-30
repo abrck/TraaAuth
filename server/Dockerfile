@@ -16,4 +16,3 @@ FROM tarantool/tarantool:3.9.0@sha256:e65502842723a7bad0c7a4c233ba2fed24cd94f904
 WORKDIR /work
 COPY --from=deps /build/.rocks/ .rocks/
 COPY server/src/ ./
-COPY sdk/ sdk/

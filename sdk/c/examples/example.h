@@ -1,6 +1,7 @@
 #ifndef TRAA_EXAMPLE_H
 #define TRAA_EXAMPLE_H
 
+#define TRAAAUTH_IMPLEMENTATION
 #include "traaauth.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,14 +12,16 @@
 #include <unistd.h>
 #endif
 
-static traa_config example_config(void) {
-    traa_config cfg=
-        TRAA_CONFIG_INIT(getenv("TRAAUTH_URL"), getenv("TRAAUTH_APP_ID"),
-                         getenv("TRAAUTH_PUBLIC_KEY"));
+static inline traa_config example_config(void) {
+    traa_config cfg= {
+        .url= getenv("TRAAUTH_URL"),
+        .app_id= getenv("TRAAUTH_APP_ID"),
+        .public_key= getenv("TRAAUTH_PUBLIC_KEY"),
+    };
     return cfg;
 }
 
-static int example_login(traa_client* client) {
+static inline int example_login(traa_client* client) {
     const char* device= getenv("TRAAUTH_DEVICE_ID");
     if (!device || strlen(device) > 128 || !device[strspn(device, " \t\r\n")]) {
         fputs("Set TRAAUTH_DEVICE_ID to a stable ID for this device (1-128 "
@@ -38,12 +41,15 @@ static int example_login(traa_client* client) {
     card[strcspn(card, "\r\n")]= 0;
     if (strlen(card) > 128)
         return TRAA_INVALID;
-    return traa_login(client, card, device);
+    return traa_login(client, &(traa_login_opts){
+                                  .card= card,
+                                  .device= device,
+                              });
 }
 
-static int example_finish(traa_client* client, int rc) {
+static inline int example_finish(traa_client* client, int rc) {
     if (rc == TRAA_INVALID && !client) {
-        fputs("Check TRAAUTH_URL (origin only), TRAAUTH_APP_ID and "
+        fputs("Check TRAAUTH_URL (http://host:port), TRAAUTH_APP_ID and "
               "TRAAUTH_PUBLIC_KEY.\n",
               stderr);
     } else if (rc) {
@@ -54,4 +60,5 @@ static int example_finish(traa_client* client, int rc) {
     traa_destroy(client);
     return rc ? 1 : 0;
 }
+
 #endif

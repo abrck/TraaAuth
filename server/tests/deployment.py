@@ -55,20 +55,20 @@ def session_token(endpoint):
     return _session_tokens[endpoint]
 
 
-def manage(endpoint, op, *, workspace=None, **args):
+def api(endpoint, method, path, payload=None):
     connection = http.client.HTTPConnection("127.0.0.1", endpoint, timeout=10)
-    headers = {"Content-Type": "application/json", "Authorization": "Bearer " + session_token(endpoint)}
-    if workspace:
-        headers["X-Traaauth-Software"] = workspace
-    elif "id" in args:
-        headers["X-Traaauth-Software"] = args["id"]
+    headers = {"Authorization": "Bearer " + session_token(endpoint)}
+    body = None
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(payload)
     try:
-        connection.request("POST", "/api/manage", json.dumps(dict(op=op, **args)), headers)
+        connection.request(method, path, body, headers)
         response = connection.getresponse()
-        assert response.status == 200, (op, response.status)
-        body = json.load(response)
-        assert body["protocol"] == "traaauth/2"
-        return body["data"]
+        assert response.status == 200, (method, path, response.status)
+        parsed = json.load(response)
+        assert parsed["protocol"] == "traaauth/2"
+        return parsed["data"]
     finally:
         connection.close()
 
@@ -96,10 +96,10 @@ def check_https(server):
     management = subprocess.check_output([*command, "--manage-ip", "192.0.2.10"], cwd=server, env=env, text=True)
     assert "listen 18080 ssl default_server;" in management
     assert "server 127.0.0.1:19080;" in management and "server_name 192.0.2.10;" in management
-    assert "/api/login" in management and "/api/manage" in management and "/api/realtime" not in management
+    assert "/api/login" in management and "location ^~ /api/ {" in management and "/api/realtime" not in management
     public = subprocess.check_output([*command, "api.example.test"], cwd=server, env=env, text=True)
     assert "server 127.0.0.1:19081;" in public and "/api/realtime" in public
-    assert "/api/login" not in public and "/api/manage" not in public
+    assert "/api/login" not in public and "location ^~ /api/ {" not in public
     invalid = subprocess.run([*command, "--manage-ip", "192.0.2.256"], cwd=server, capture_output=True)
     assert invalid.returncode and not invalid.stdout
 
@@ -117,22 +117,18 @@ def main():
         assert (server / "image.tar").stat().st_size > 0
         check_https(server)
         assert not list(server.rglob("*.py"))
-        assert (root / "sdk/lua/login.lua").is_file()
         for name in ("package.json", "package-lock.json", "components.json", "vite.sandbox.config.ts",
                      "vite.web.config.ts", "src/main/index.ts", "assets/traaauth.ico",
                      "licenses/Lucide.txt", "licenses/Apache-2.0.txt"):
             assert (host / name).read_bytes() == (Path("client") / name).read_bytes()
         for name in ("node_modules", "out", "dist", "release", "target"):
             assert not (host / name).exists()
-        assert (server / "src/core/management.lua").is_file()
+        assert (server / "src/routes/apps.lua").is_file()
+        assert (server / "templates/config.lua").is_file()
         if not os.getuid():
             for directory in (server / "src", host, server / "templates"):
                 for item in [directory, *directory.rglob("*")]:
                     os.chown(item, uid, gid)
-        for name in ("workbench", "workbench/ui"):
-            folder = server / name
-            if not os.getuid():
-                os.chown(folder, uid, gid)
         for name in ("data", "resources"):
             folder = server / name
             folder.mkdir()
@@ -153,18 +149,15 @@ def main():
         with running(server, env) as (endpoint, public):
             mounts = {m["Destination"]: m["RW"] for m in json.loads(docker("inspect", "--format", "{{json .Mounts}}", name))}
             assert not any(d.startswith("/project") for d in mounts)
-            assert not any(mounts["/work/templates/" + part] for part in ("ui", "backend", "config"))
-            assert mounts["/work/workbench"] and mounts["/work/resources"]
-            assert not manage(endpoint, "list")["apps"]
-            schema = manage(endpoint, "database_schema")
-            fields = next(item["fields"] for item in schema if item["name"] == "applications")
-            assert [field["name"] for field in fields] == ["id", "name", "enabled", "revision", "settings"]
+            assert not any(mounts["/work/templates/" + part] for part in ("ui", "backend", "config.lua"))
+            assert mounts["/work/resources"]
+            assert not api(endpoint, "GET", "/api/apps")["apps"]
             login = login_page(endpoint)
             assert login == {"brand": "TraaAuth", "needs_setup": False}
-            software = manage(endpoint, "create", name="安装验证")
+            software = api(endpoint, "POST", "/api/apps", {"name": "安装验证"})
             scope = {"id": software["id"], "revision": software["revision"]}
-            pin = manage(endpoint, "signing_key")["public_key"]
-            card = manage(endpoint, "invoke", **scope, action="issue", input={"hours": 24})
+            pin = api(endpoint, "GET", "/api/system/signing-key")["public_key"]
+            card = api(endpoint, "POST", f"/api/apps/{scope['id']}/invoke/issue", {"card_type_id": "day"})
             assert card["key"] and str(uuid.UUID(scope["id"])) == scope["id"]
             assert len(base64.b64decode(pin, validate=True)) == 32
             print("临时空库已就绪，两个端口仅绑定回环，非特权进程完成首次发卡。", flush=True)
@@ -183,7 +176,7 @@ def main():
         assert refused.returncode and "已存在" in refused.stderr.decode()
         for item in (".dockerignore", "LICENSE", "client/package.json", "client/package-lock.json",
                      "client/components.json", "client/vite.sandbox.config.ts", "client/vite.web.config.ts",
-                     "client/src/main/index.ts", "client/licenses/Lucide.txt", "sdk/lua/traaauth.lua",
+                     "client/src/main/index.ts", "client/licenses/Lucide.txt",
                      "sdk/c/include/traaauth.h"):
             assert (restored / item).read_bytes() == (root / item).read_bytes()
         assert not (restored / "service.env").exists()
@@ -193,9 +186,9 @@ def main():
         for folder in (server, restored / "server"):
             with running(folder, env) as (endpoint, public):
                 assert login_page(endpoint) == login
-                assert manage(endpoint, "list")["apps"][0]["id"] == scope["id"]
-                assert manage(endpoint, "signing_key")["public_key"] == pin
-                items = manage(endpoint, "invoke", **scope, action="licenses", input={})["items"]
+                assert api(endpoint, "GET", "/api/apps")["apps"][0]["id"] == scope["id"]
+                assert api(endpoint, "GET", "/api/system/signing-key")["public_key"] == pin
+                items = api(endpoint, "POST", f"/api/apps/{scope['id']}/invoke/licenses", {})["items"]
                 assert len(items) == 1 and items[0]["key"] == card["key"]
                 print("原目录重启" if folder == server else "独立目录恢复",
                       "软件 ID、签名公钥和唯一一张卡密一致，复用了本地镜像。", flush=True)

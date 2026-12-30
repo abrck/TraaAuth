@@ -4,92 +4,45 @@
 // @perm licenses
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { KeyRound, Plus } from 'lucide-react'
 import {
-  AlertCircle,
-  Ban,
-  Check,
-  Copy,
-  Download,
-  Edit3,
-  Eye,
-  EyeOff,
-  FileUp,
-  KeyRound,
-  MoreHorizontal,
-  Plus,
-  RotateCcw,
-  Search,
-  Snowflake,
-  Sun,
-  Trash2,
-  Unlink
-} from 'lucide-react'
-import {
-  Alert,
-  AlertDescription,
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-  Badge,
   Button,
-  Checkbox,
-  cn,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
   Empty,
   EmptyContent,
   EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-  InputGroup,
-  InputGroupAddon,
-  InputGroupInput,
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-  Skeleton,
-  Spinner,
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
   useTraa
 } from '@traa/ui'
 import {
-  buildCsv,
-  formatUnixDate,
-  formatUnixTime,
-  LICENSE_STATUS_META,
-  maskSecret,
+  isPasswordAuthEnabled,
+  type CardTypeRecord,
   type LicenseRecord
 } from '../lib/format'
-import { LicenseDetailDrawer } from '../components/LicenseDetailDrawer'
+import { ConfirmActionDialog, ErrorAlert, TableSkeleton } from '../components/FormFields'
+import { CardTypesTab } from '../components/CardTypesTab'
 import {
-  EditLicenseModal,
-  ImportLicenseModal,
-  IssueLicenseModal,
-  IssuedResultModal
-} from '../components/LicenseDialogs'
+  formatLicensesExport,
+  LicenseBatchBar,
+  LicenseToolbar,
+  type BatchConfirmSpec,
+  type LicenseExportFormat
+} from '../components/LicenseBatchBar'
+import { LicenseDetailDrawer } from '../components/LicenseDetailDrawer'
+import { CardTypeDialog } from '../components/CardTypeDialog'
+import { EditLicenseModal } from '../components/EditLicenseDialog'
+import { IssueLicenseModal, IssuedResultModal } from '../components/IssueLicenseDialog'
+import { LicenseTable } from '../components/LicenseTable'
 
 export default function LicensesPage() {
   const traa = useTraa()
+  const showOwner = isPasswordAuthEnabled(traa.software?.settings)
+  const tab = traa.filters.tab === 'types' ? 'types' : 'list'
   const search = traa.filters.search || ''
+  const ownerFilter = showOwner ? traa.filters.owner || '' : ''
   const statusFilter = traa.filters.status || ''
+  const cardTypeFilter = traa.filters.card_type_id || ''
 
   const [items, setItems] = useState<LicenseRecord[]>([])
   const [cursor, setCursor] = useState<string | null>(null)
@@ -97,23 +50,51 @@ export default function LicensesPage() {
   const [loadingMore, setLoadingMore] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
+  const [cardTypes, setCardTypes] = useState<CardTypeRecord[]>([])
+  const [typesLoading, setTypesLoading] = useState(false)
+  const [typesError, setTypesError] = useState<string | null>(null)
+  const [typeSearch, setTypeSearch] = useState('')
+  const [typeDialogOpen, setTypeDialogOpen] = useState(false)
+  const [editingType, setEditingType] = useState<CardTypeRecord | null>(null)
+  const [deleteTypeTarget, setDeleteTypeTarget] = useState<CardTypeRecord | null>(null)
+
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
   const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set())
   const [detailCard, setDetailCard] = useState<LicenseRecord | null>(null)
   const [issueOpen, setIssueOpen] = useState(false)
+  const [issueCardTypeId, setIssueCardTypeId] = useState<string | undefined>(undefined)
   const [issuedResult, setIssuedResult] = useState<LicenseRecord[] | null>(null)
-  const [importOpen, setImportOpen] = useState(false)
-  const [editCard, setEditCard] = useState<LicenseRecord | null>(null)
-
-  const [confirmBatch, setConfirmBatch] = useState<{
-    action: string
-    label: string
-    ids: string[]
-    danger?: boolean
-    description: string
-  } | null>(null)
+  const [editCards, setEditCards] = useState<LicenseRecord[] | null>(null)
+  const [exporting, setExporting] = useState(false)
+  const [confirmBatch, setConfirmBatch] = useState<BatchConfirmSpec | null>(null)
   const [batchBusy, setBatchBusy] = useState(false)
   const seqRef = useRef(0)
+
+  const loadCardTypes = useCallback(async () => {
+    setTypesLoading(true)
+    setTypesError(null)
+    try {
+      const res = await traa.invoke<{ items?: CardTypeRecord[] }>('card_types', {})
+      setCardTypes(Array.isArray(res.items) ? res.items : [])
+    } catch (err) {
+      setTypesError(err instanceof Error ? err.message : '加载卡种失败')
+    } finally {
+      setTypesLoading(false)
+    }
+  }, [])
+
+  useEffect(() => {
+    void loadCardTypes()
+  }, [loadCardTypes])
+
+  const filterParams = useCallback(() => {
+    const req: Record<string, unknown> = {}
+    if (search.trim()) req.search = search.trim()
+    if (ownerFilter.trim()) req.owner = ownerFilter.trim()
+    if (statusFilter) req.status = statusFilter
+    if (cardTypeFilter) req.card_type_id = cardTypeFilter
+    return req
+  }, [search, ownerFilter, statusFilter, cardTypeFilter])
 
   const load = useCallback(
     async (nextCursor?: string | null, append = false) => {
@@ -122,15 +103,12 @@ export default function LicensesPage() {
       else setLoading(true)
       setError(null)
       try {
-        const baseInput: Record<string, unknown> = {}
-        if (search.trim()) baseInput.search = search.trim()
-        if (statusFilter) baseInput.status = statusFilter
+        const baseInput = filterParams()
         let rows: LicenseRecord[] = []
         let cursorAfter: string | null = nextCursor || null
         let hops = 0
         while (true) {
-          const req: Record<string, unknown> = { ...baseInput }
-          if (cursorAfter) req.after = cursorAfter
+          const req = cursorAfter ? { ...baseInput, after: cursorAfter } : baseInput
           const res = await traa.invoke<{ items?: LicenseRecord[]; after?: string }>('licenses', req)
           if (seq !== seqRef.current) return
           rows = Array.isArray(res.items) ? res.items : []
@@ -151,17 +129,26 @@ export default function LicensesPage() {
         }
       }
     },
-    [search, statusFilter]
+    [filterParams]
   )
 
   useEffect(() => {
+    if (tab !== 'list') return
     const timer = window.setTimeout(() => void load(null, false), 160)
     return () => window.clearTimeout(timer)
-  }, [load])
+  }, [tab, load])
 
-  const allSelected = items.length > 0 && items.every((c) => selectedIds.has(c.id))
   const selectedArray = useMemo(() => Array.from(selectedIds), [selectedIds])
-  const hasFilters = Boolean(search.trim() || statusFilter)
+  const hasFilters = Boolean(search.trim() || ownerFilter.trim() || statusFilter || cardTypeFilter)
+
+  const toggleIdInSet = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, id: string) => {
+    setter((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }
 
   const runChunkedBatch = async (action: string, ids: string[], successMsg: string) => {
     setBatchBusy(true)
@@ -196,461 +183,184 @@ export default function LicensesPage() {
     }
   }
 
-  const exportCsv = async () => {
-    if (items.length === 0) return
-    const csv = buildCsv(
-      ['卡密', '状态', '激活时间', '到期时间', '已用设备', '在线会话', '备注', 'ID'],
-      items.map((c) => [
-        c.key,
-        LICENSE_STATUS_META[c.status]?.label || c.status,
-        formatUnixTime(c.activated),
-        formatUnixTime(c.expires),
-        c.bound ?? 0,
-        c.sessions ?? 0,
-        c.note || '',
-        c.id
-      ])
-    )
-    const saved = await traa.saveFile(`${traa.software?.name || 'software'}-licenses.csv`, csv)
-    if (!saved.canceled && !saved.error) void traa.toast('已导出 CSV', 'success')
+  const exportLicenses = async (scope: 'selected' | 'all', format: LicenseExportFormat) => {
+    setExporting(true)
+    try {
+      let target: LicenseRecord[]
+      if (scope === 'selected') {
+        target = items.filter((c) => selectedIds.has(c.id))
+      } else {
+        target = []
+        let after: string | null = null
+        const base = filterParams()
+        for (let page = 0; page < 500; page++) {
+          const res = await traa.invoke<{ items?: LicenseRecord[]; after?: string }>('licenses', {
+            ...base,
+            limit: 20,
+            ...(after ? { after } : {})
+          })
+          if (Array.isArray(res.items)) target.push(...res.items)
+          after = res.after || null
+          if (!after) break
+        }
+      }
+      if (target.length === 0) {
+        void traa.toast('没有可导出的卡密', 'info')
+        return
+      }
+      const saved = await traa.saveFile(
+        `${traa.software?.name || 'software'}-licenses.${format}`,
+        formatLicensesExport(target, format, showOwner)
+      )
+      if (!saved.canceled && !saved.error) {
+        void traa.toast(`已导出 ${target.length} 张卡密（${format.toUpperCase()}）`, 'success')
+      } else if (saved.error) {
+        void traa.toast(saved.error, 'error')
+      }
+    } catch (err) {
+      void traa.toast(err instanceof Error ? err.message : '导出失败', 'error')
+    } finally {
+      setExporting(false)
+    }
   }
 
   return (
     <div className="mx-auto flex max-w-6xl flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-2">
-          <InputGroup className="w-56">
-            <InputGroupAddon align="inline-start">
-              <Search />
-            </InputGroupAddon>
-            <InputGroupInput
-              value={search}
-              onChange={(e) => traa.setFilter('search', e.target.value)}
-              placeholder="搜索卡密、ID 或备注"
-            />
-          </InputGroup>
-          <Select
-            value={statusFilter || 'all'}
-            onValueChange={(v) => traa.setFilter('status', v === 'all' ? '' : v)}
-          >
-            <SelectTrigger className="w-36" aria-label="卡密状态">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent position="popper">
-              <SelectGroup>
-                <SelectItem value="all">全部状态</SelectItem>
-                <SelectItem value="unused">未使用</SelectItem>
-                <SelectItem value="active">使用中</SelectItem>
-                <SelectItem value="expired">已过期</SelectItem>
-                <SelectItem value="frozen">已冻结</SelectItem>
-                <SelectItem value="banned">已封禁</SelectItem>
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        </div>
+      <LicenseToolbar
+        tab={tab}
+        showOwner={showOwner}
+        search={search}
+        ownerFilter={ownerFilter}
+        statusFilter={statusFilter}
+        cardTypeFilter={cardTypeFilter}
+        typeSearch={typeSearch}
+        cardTypes={cardTypes}
+        selectedCount={selectedArray.length}
+        itemCount={items.length}
+        exporting={exporting}
+        onTabChange={(v) => traa.setFilter('tab', v)}
+        onSearchChange={(v) => traa.setFilter('search', v)}
+        onOwnerChange={(v) => traa.setFilter('owner', v)}
+        onStatusChange={(v) => traa.setFilter('status', v)}
+        onCardTypeChange={(v) => traa.setFilter('card_type_id', v)}
+        onTypeSearchChange={setTypeSearch}
+        onExport={(scope, format) => void exportLicenses(scope, format)}
+        onOpenIssue={() => {
+          setIssueCardTypeId(cardTypeFilter || undefined)
+          setIssueOpen(true)
+        }}
+        onOpenCreateType={() => {
+          setEditingType(null)
+          setTypeDialogOpen(true)
+        }}
+      />
 
-        <div className="flex items-center gap-1.5">
-          <Button
-            variant="ghost"
-            size="sm"
-            onClick={() => void exportCsv()}
-            disabled={items.length === 0}
-          >
-            <Download data-icon="inline-start" />
-            导出
-          </Button>
-          <Button variant="ghost" size="sm" onClick={() => setImportOpen(true)}>
-            <FileUp data-icon="inline-start" />
-            导入
-          </Button>
-          <Button size="sm" onClick={() => setIssueOpen(true)}>
-            <Plus data-icon="inline-start" />
-            生成卡密
-          </Button>
-        </div>
-      </div>
-
-      {selectedArray.length > 0 && (
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-1.5">
-          <span className="text-xs font-medium tabular-nums">已选 {selectedArray.length} 张</span>
-          <div className="flex flex-wrap items-center gap-1">
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() =>
-                setConfirmBatch({
-                  action: 'freeze',
-                  label: '冻结',
-                  ids: selectedArray,
-                  description: `冻结选中的 ${selectedArray.length} 张卡密？`
-                })
-              }
-            >
-              <Snowflake data-icon="inline-start" />
-              冻结
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => void runChunkedBatch('thaw', selectedArray, '已解冻')}
-            >
-              <Sun data-icon="inline-start" />
-              解冻
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() =>
-                setConfirmBatch({
-                  action: 'ban',
-                  label: '封禁',
-                  ids: selectedArray,
-                  danger: true,
-                  description: `封禁选中的 ${selectedArray.length} 张卡密并断开会话？`
-                })
-              }
-            >
-              <Ban data-icon="inline-start" />
-              封禁
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() => void runChunkedBatch('unban', selectedArray, '已解封')}
-            >
-              <Check data-icon="inline-start" />
-              解封
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() =>
-                setConfirmBatch({
-                  action: 'unbind',
-                  label: '解绑',
-                  ids: selectedArray,
-                  description: `解除选中 ${selectedArray.length} 张卡密的全部设备并断开会话？`
-                })
-              }
-            >
-              <Unlink data-icon="inline-start" />
-              解绑
-            </Button>
-            <Button
-              size="xs"
-              variant="ghost"
-              onClick={() =>
-                setConfirmBatch({
-                  action: 'reset_first',
-                  label: '重置首次绑定',
-                  ids: selectedArray,
-                  description: `重置选中 ${selectedArray.length} 张卡密的首次绑定记录？`
-                })
-              }
-            >
-              <RotateCcw data-icon="inline-start" />
-              重置首次绑定
-            </Button>
-            <Button
-              size="xs"
-              variant="destructive"
-              onClick={() =>
-                setConfirmBatch({
-                  action: 'revoke',
-                  label: '删除',
-                  ids: selectedArray,
-                  danger: true,
-                  description: `删除选中的 ${selectedArray.length} 张卡密？此操作无法撤销。`
-                })
-              }
-            >
-              <Trash2 data-icon="inline-start" />
-              删除
-            </Button>
-          </div>
-        </div>
-      )}
-
-      {error ? (
-        <Alert variant="destructive">
-          <AlertCircle />
-          <AlertDescription className="flex items-center justify-between gap-3">
-            <span>{error}</span>
-            <Button variant="outline" size="xs" onClick={() => void load(null, false)}>
-              重试
-            </Button>
-          </AlertDescription>
-        </Alert>
-      ) : loading && items.length === 0 ? (
-        <div className="flex flex-col gap-2 rounded-lg border p-3">
-          {Array.from({ length: 6 }).map((_, i) => (
-            <Skeleton key={i} className="h-9 w-full" />
-          ))}
-        </div>
-      ) : items.length === 0 ? (
-        <Empty className="py-16">
-          <EmptyHeader>
-            <EmptyMedia variant="icon">
-              <KeyRound />
-            </EmptyMedia>
-            <EmptyTitle>{hasFilters ? '无匹配卡密' : '还没有卡密'}</EmptyTitle>
-            <EmptyDescription>
-              {hasFilters ? '尝试调整搜索关键词或状态筛选' : '生成第一批授权卡密后即可分发使用'}
-            </EmptyDescription>
-          </EmptyHeader>
-          <EmptyContent>
-            {hasFilters ? (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => {
-                  traa.setFilter('search', '')
-                  traa.setFilter('status', '')
-                }}
-              >
-                清空筛选
-              </Button>
-            ) : (
-              <Button size="sm" onClick={() => setIssueOpen(true)}>
-                <Plus data-icon="inline-start" />
-                生成卡密
-              </Button>
-            )}
-          </EmptyContent>
-        </Empty>
+      {tab === 'types' ? (
+        <CardTypesTab
+          cardTypes={cardTypes}
+          loading={typesLoading}
+          error={typesError}
+          search={typeSearch}
+          onClearSearch={() => setTypeSearch('')}
+          onRetry={() => void loadCardTypes()}
+          onCreate={() => {
+            setEditingType(null)
+            setTypeDialogOpen(true)
+          }}
+          onEdit={(ct) => {
+            setEditingType(ct)
+            setTypeDialogOpen(true)
+          }}
+          onDelete={setDeleteTypeTarget}
+          onIssue={(ct) => {
+            setIssueCardTypeId(ct.id)
+            setIssueOpen(true)
+          }}
+          onChanged={() => void loadCardTypes()}
+        />
       ) : (
-        <div className="flex flex-col gap-3">
-          <div className="overflow-hidden rounded-lg border">
-            <Table>
-              <TableHeader className="bg-muted/30">
-                <TableRow className="hover:bg-transparent">
-                  <TableHead className="w-10">
-                    <Checkbox
-                      aria-label="全选"
-                      checked={allSelected}
-                      onCheckedChange={() =>
-                        setSelectedIds(allSelected ? new Set() : new Set(items.map((c) => c.id)))
-                      }
-                    />
-                  </TableHead>
-                  <TableHead>卡密</TableHead>
-                  <TableHead>状态</TableHead>
-                  <TableHead>激活 / 到期</TableHead>
-                  <TableHead>设备 / 会话</TableHead>
-                  <TableHead>备注</TableHead>
-                  <TableHead className="w-12 text-right" />
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {items.map((card) => {
-                  const st = LICENSE_STATUS_META[card.status] || {
-                    label: card.status,
-                    variant: 'outline' as const
-                  }
-                  const revealed = revealedIds.has(card.id)
-                  return (
-                    <TableRow
-                      key={card.id}
-                      onClick={() => setDetailCard(card)}
-                      className="cursor-pointer"
-                    >
-                      <TableCell onClick={(e) => e.stopPropagation()}>
-                        <Checkbox
-                          aria-label={`选择 ${card.id}`}
-                          checked={selectedIds.has(card.id)}
-                          onCheckedChange={() =>
-                            setSelectedIds((prev) => {
-                              const next = new Set(prev)
-                              if (next.has(card.id)) next.delete(card.id)
-                              else next.add(card.id)
-                              return next
-                            })
-                          }
-                        />
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-1">
-                          <span className="font-mono text-xs font-medium text-foreground">
-                            {revealed ? card.key : maskSecret(card.key)}
-                          </span>
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label={revealed ? '隐藏卡密' : '显示卡密'}
-                            onClick={(e) => {
-                              e.stopPropagation()
-                              setRevealedIds((prev) => {
-                                const next = new Set(prev)
-                                if (next.has(card.id)) next.delete(card.id)
-                                else next.add(card.id)
-                                return next
-                              })
-                            }}
-                          >
-                            {revealed ? <EyeOff /> : <Eye />}
-                          </Button>
-                          <Button
-                            variant="ghost"
-                            size="icon-xs"
-                            aria-label="复制卡密"
-                            onClick={async (e) => {
-                              e.stopPropagation()
-                              if (await traa.copy(card.key)) void traa.toast('已复制', 'success')
-                            }}
-                          >
-                            <Copy />
-                          </Button>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={st.variant}>{st.label}</Badge>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
-                        <div>{card.activated ? formatUnixDate(card.activated) : '未激活'}</div>
-                        <div className="text-muted-foreground">
-                          {card.expires
-                            ? formatUnixTime(card.expires)
-                            : card.hours
-                              ? `${card.hours}h`
-                              : '永久'}
-                        </div>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">
-                        <span>
-                          {card.bound ?? 0}/{card.max_devices ?? 1} 设备 ·{' '}
-                        </span>
-                        <span className={cn(Boolean(card.sessions) && 'font-medium text-foreground')}>
-                          {card.sessions ?? 0}/{card.session_limit ?? 1}
-                        </span>
-                      </TableCell>
-                      <TableCell className="max-w-[160px] truncate text-xs text-muted-foreground">
-                        {card.note || '—'}
-                      </TableCell>
-                      <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon-xs" aria-label="更多操作">
-                              <MoreHorizontal />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-36">
-                            <DropdownMenuGroup>
-                              <DropdownMenuItem onSelect={() => setDetailCard(card)}>
-                                查看详情
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onSelect={() => setEditCard(card)}>
-                                <Edit3 />
-                                编辑
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onSelect={async () => {
-                                  if (await traa.copy(card.key)) {
-                                    void traa.toast('已复制', 'success')
-                                  }
-                                }}
-                              >
-                                <Copy />
-                                复制卡密
-                              </DropdownMenuItem>
-                            </DropdownMenuGroup>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuGroup>
-                              {card.status === 'frozen' ? (
-                                <DropdownMenuItem
-                                  onSelect={() =>
-                                    void runChunkedBatch('thaw', [card.id], '已解冻')
-                                  }
-                                >
-                                  <Sun />
-                                  解冻
-                                </DropdownMenuItem>
-                              ) : (
-                                <DropdownMenuItem
-                                  onSelect={() =>
-                                    setConfirmBatch({
-                                      action: 'freeze',
-                                      label: '冻结',
-                                      ids: [card.id],
-                                      description: '冻结这张卡密？'
-                                    })
-                                  }
-                                >
-                                  <Snowflake />
-                                  冻结
-                                </DropdownMenuItem>
-                              )}
-                              {card.status === 'banned' ? (
-                                <DropdownMenuItem
-                                  onSelect={() =>
-                                    void runChunkedBatch('unban', [card.id], '已解封')
-                                  }
-                                >
-                                  <Check />
-                                  解封
-                                </DropdownMenuItem>
-                              ) : (
-                                <DropdownMenuItem
-                                  variant="destructive"
-                                  onSelect={() =>
-                                    setConfirmBatch({
-                                      action: 'ban',
-                                      label: '封禁',
-                                      ids: [card.id],
-                                      danger: true,
-                                      description: '封禁这张卡密并断开会话？'
-                                    })
-                                  }
-                                >
-                                  <Ban />
-                                  封禁
-                                </DropdownMenuItem>
-                              )}
-                              <DropdownMenuItem
-                                variant="destructive"
-                                onSelect={() =>
-                                  setConfirmBatch({
-                                    action: 'revoke',
-                                    label: '删除',
-                                    ids: [card.id],
-                                    danger: true,
-                                    description: '删除这张卡密？此操作无法撤销。'
-                                  })
-                                }
-                              >
-                                <Trash2 />
-                                删除
-                              </DropdownMenuItem>
-                            </DropdownMenuGroup>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
-                      </TableCell>
-                    </TableRow>
-                  )
-                })}
-              </TableBody>
-            </Table>
-          </div>
+        <>
+          <LicenseBatchBar
+            selectedIds={selectedArray}
+            onBatchEdit={() => setEditCards(items.filter((c) => selectedIds.has(c.id)))}
+            onRunImmediate={(action, ids, msg) => void runChunkedBatch(action, ids, msg)}
+            onRequestConfirm={setConfirmBatch}
+          />
 
-          {cursor && (
-            <div className="flex justify-center">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={loadingMore}
-                onClick={() => void load(cursor, true)}
-              >
-                {loadingMore && <Spinner data-icon="inline-start" />}
-                加载更多
-              </Button>
-            </div>
+          {error && <ErrorAlert message={error} onRetry={() => void load(null, false)} />}
+          {!error && loading && items.length === 0 && <TableSkeleton rows={6} />}
+          {!error && !loading && items.length === 0 && (
+            <Empty className="py-16">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <KeyRound />
+                </EmptyMedia>
+                <EmptyTitle>{hasFilters ? '无匹配卡密' : '还没有卡密'}</EmptyTitle>
+                <EmptyDescription>
+                  {hasFilters ? '尝试调整搜索关键词或状态筛选' : '按卡种生成第一批授权卡密后即可分发使用'}
+                </EmptyDescription>
+              </EmptyHeader>
+              <EmptyContent>
+                {hasFilters ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => {
+                      traa.setFilter('search', '')
+                      traa.setFilter('owner', '')
+                      traa.setFilter('status', '')
+                      traa.setFilter('card_type_id', '')
+                    }}
+                  >
+                    清空筛选
+                  </Button>
+                ) : (
+                  <Button size="sm" onClick={() => setIssueOpen(true)}>
+                    <Plus data-icon="inline-start" />
+                    生成卡密
+                  </Button>
+                )}
+              </EmptyContent>
+            </Empty>
           )}
-        </div>
+          {!error && items.length > 0 && (
+            <LicenseTable
+              items={items}
+              showOwner={showOwner}
+              selectedIds={selectedIds}
+              revealedIds={revealedIds}
+              cursor={cursor}
+              loadingMore={loadingMore}
+              onToggleAll={() => {
+                const all = items.length > 0 && items.every((c) => selectedIds.has(c.id))
+                setSelectedIds(all ? new Set() : new Set(items.map((c) => c.id)))
+              }}
+              onToggleSelect={(id) => toggleIdInSet(setSelectedIds, id)}
+              onToggleReveal={(id) => toggleIdInSet(setRevealedIds, id)}
+              onSelectDetail={setDetailCard}
+              onEdit={(card) => setEditCards([card])}
+              onRunImmediate={(action, ids, msg) => void runChunkedBatch(action, ids, msg)}
+              onRequestConfirm={setConfirmBatch}
+              onLoadMore={() => void load(cursor, true)}
+            />
+          )}
+        </>
       )}
+
+      <CardTypeDialog
+        open={typeDialogOpen}
+        editing={editingType}
+        onClose={() => setTypeDialogOpen(false)}
+        onSaved={() => {
+          void loadCardTypes()
+          if (tab === 'list') void load(null, false)
+        }}
+      />
 
       <LicenseDetailDrawer
         card={detailCard}
         onClose={() => setDetailCard(null)}
-        onEdit={(card) => setEditCard(card)}
+        onEdit={(card) => setEditCards([card])}
         onQuickAction={(action, card) => {
           if (action === 'thaw' || action === 'unban') {
             void runChunkedBatch(action, [card.id], action === 'thaw' ? '已解冻' : '已解封')
@@ -668,56 +378,63 @@ export default function LicensesPage() {
 
       <IssueLicenseModal
         open={issueOpen}
+        cardTypes={cardTypes}
+        initialCardTypeId={issueCardTypeId}
         onClose={() => setIssueOpen(false)}
         onIssued={(cards) => {
           setIssuedResult(cards)
-          void load(null, false)
+          if (tab === 'list') void load(null, false)
         }}
       />
 
       <IssuedResultModal cards={issuedResult} onClose={() => setIssuedResult(null)} />
 
-      <ImportLicenseModal
-        open={importOpen}
-        onClose={() => setImportOpen(false)}
-        onImported={() => void load(null, false)}
-      />
-
       <EditLicenseModal
-        card={editCard}
-        onClose={() => setEditCard(null)}
+        cards={editCards}
+        cardTypes={cardTypes}
+        onClose={() => setEditCards(null)}
         onSaved={() => void load(null, false)}
       />
 
-      <AlertDialog
+      <ConfirmActionDialog
+        open={Boolean(deleteTypeTarget)}
+        title={`删除卡种「${deleteTypeTarget?.name || ''}」`}
+        description="删除卡种不会删除已发出的卡密；已有卡密将保留原有有效期与权限。"
+        confirmLabel="删除"
+        danger
+        onClose={() => setDeleteTypeTarget(null)}
+        onConfirm={async () => {
+          if (!deleteTypeTarget) return
+          try {
+            await traa.invoke('delete_card_type', { id: deleteTypeTarget.id })
+            void traa.toast('已删除卡种', 'success')
+            setDeleteTypeTarget(null)
+            await loadCardTypes()
+            if (tab === 'list') await load(null, false)
+          } catch (err) {
+            void traa.toast(err instanceof Error ? err.message : '删除失败', 'error')
+          }
+        }}
+      />
+
+      <ConfirmActionDialog
         open={Boolean(confirmBatch)}
-        onOpenChange={(open) => !open && setConfirmBatch(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>{confirmBatch?.label || '确认操作'}</AlertDialogTitle>
-            <AlertDialogDescription>{confirmBatch?.description || ''}</AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction
-              variant={confirmBatch?.danger ? 'destructive' : 'default'}
-              disabled={batchBusy}
-              onClick={() =>
-                confirmBatch &&
-                void runChunkedBatch(
-                  confirmBatch.action,
-                  confirmBatch.ids,
-                  `${confirmBatch.label}已完成`
-                )
-              }
-            >
-              {batchBusy && <Spinner data-icon="inline-start" />}
-              {confirmBatch?.label || '确认'}
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+        title={confirmBatch?.label || '确认操作'}
+        description={confirmBatch?.description || ''}
+        confirmLabel={confirmBatch?.label || '确认'}
+        danger={confirmBatch?.danger}
+        busy={batchBusy}
+        onClose={() => setConfirmBatch(null)}
+        onConfirm={() => {
+          if (confirmBatch) {
+            void runChunkedBatch(
+              confirmBatch.action,
+              confirmBatch.ids,
+              `${confirmBatch.label}已完成`
+            )
+          }
+        }}
+      />
     </div>
   )
 }

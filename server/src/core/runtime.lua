@@ -1,6 +1,8 @@
 local utf8 = require("utf8")
 local fiber = require("fiber")
-local crypto = require("sdk.lua.openssl")
+local wire = require("core.wire")
+local crypto = wire.crypto
+local tarantool_crypto = require("crypto")
 local json = require("json")
 local clock = require("clock")
 local data = require("core.data")
@@ -11,7 +13,7 @@ local signals = require("core.signals")
 local channel = require("core.channel")
 local limited, limited_with, compile, reject =
     sandbox.limited, sandbox.limited_with, sandbox.compile, sandbox.reject
-local templates, resources = {}, {}
+local templates, resources, permissions_cache = {}, {}, {}
 -- 终端业务输入 16 KiB；管理 invoke 最多 256 KiB JSON 信封。管理侧批量动作（导入、概览、批量会话失效）
 -- 在同类 16 MiB 堆限制下允许最多 600 万条指令，并把 Tarantool 默认 1 秒的 fiber slice 错误时限
 -- 设为单次请求固定 4 秒（set_slice 重置而非 extend 累积）；两者都是有界预算，结果仍在 64 KiB 以内。
@@ -46,19 +48,20 @@ end
 function runtime.index(id, files)
     local previous = resources[id]
     resources[id] = files
-    if previous and previous["config/settings.lua"] ~= files["config/settings.lua"] then
+    permissions_cache[id] = nil
+    if previous and previous["config.lua"] ~= files["config.lua"] then
         signals.wake(id)
     end
 end
 
 local function policy(env)
-    local rules = env.require("config.policy")
+    local rules = env.require("config")
     assert(
         type(rules) == "table"
             and type(rules.defaults) == "table"
             and type(rules.settings) == "function"
             and type(rules.before_manage) == "function",
-        "config/policy.lua 需要提供 defaults、settings 和 before_manage"
+        "config.lua 需要提供 defaults、settings 和 before_manage"
     )
     return rules
 end
@@ -108,6 +111,11 @@ end
 local function sha256(value)
     return (crypto.sha256(value):gsub(".", hex))
 end
+local function hmac_sha256(key, message)
+    assert(type(key) == "string" and #key <= 1024, "HMAC 密钥格式无效")
+    assert(type(message) == "string" and #message <= 65536, "HMAC 消息格式无效")
+    return tarantool_crypto.hmac.sha256_hex(key, message)
+end
 local function random()
     return (crypto.random(32):gsub(".", hex))
 end
@@ -122,32 +130,37 @@ local function random_bytes()
     return crypto.random(80)
 end
 
-local function preview(chunk, name, input, id, files, settings)
-    local env = environment(id, files)
-    policy(env)
-    local run = sandbox.handlers(chunk, env).run
-    -- 试运行提供与请求相同的纯计算能力，数据、会话和写入能力只在请求内提供。
-    local output = run({
-        name = name,
-        settings = settings,
-        input = input,
-        now = clock.time(),
-        json_size = json_size,
-        json_object = json_object,
-        sha256 = sha256,
-        random = random,
-        random_bytes = random_bytes,
-        read_resource = sandbox.reader(id and (files or resources[id])),
-    })
-    assert(
-        type(output) == "string" and #output <= 65536 and utf8.len(output),
-        "运行结果必须是 64 KiB 以内的 UTF-8 文本"
-    )
-    return output
+local PBKDF2_ITERATIONS = 100000
+local function hash_password(password, salt)
+    assert(type(password) == "string" and #password <= 256, "密码格式无效")
+    assert(type(salt) == "string" and #salt >= 16 and #salt <= 128, "盐值格式无效")
+    return (crypto.pbkdf2(password, salt, PBKDF2_ITERATIONS):gsub(".", hex))
 end
 
-local function evaluate(chunk, name, input, id, files, settings)
-    local ok, result = pcall(limited, preview, chunk, name, input, id, files, settings)
+local function verify_password(password, salt, expected)
+    if type(password) ~= "string" or type(salt) ~= "string" or type(expected) ~= "string" then
+        return false
+    end
+    local computed = hash_password(password, salt)
+    local diff = 0
+    local length = math.max(#computed, #expected)
+    for i = 1, length do
+        if (computed:byte(i) or 0) ~= (expected:byte(i) or 0) then
+            diff = diff + 1
+        end
+    end
+    return diff == 0 and #computed == #expected
+end
+
+local function validate_project(chunk, id, files)
+    local env = environment(id, files)
+    policy(env)
+    sandbox.handlers(chunk, env)
+    return true
+end
+
+local function evaluate_project(chunk, id, files)
+    local ok, result = pcall(limited, validate_project, chunk, id, files)
     if not ok then
         return nil, public_reason(result)
     end
@@ -176,7 +189,7 @@ function runtime.check_change(app, changes, current)
     if not files then
         return nil, issue
     end
-    local config = changes["config/settings.lua"] ~= nil or changes["config/policy.lua"] ~= nil
+    local config = changes["config.lua"] ~= nil
     return runtime.check_project(app, files, config)
 end
 
@@ -194,8 +207,8 @@ function runtime.check_project(app, files, config)
     if not chunk then
         return nil, reason
     end
-    local output, error_message = evaluate(chunk, app.name, "", app.id, files, app.settings)
-    if not output then
+    local valid, error_message = evaluate_project(chunk, app.id, files)
+    if not valid then
         return nil, error_message
     end
     -- 配置保存按部署路径试加载默认选项，与模板编辑使用同一套校验，避免错误配置直接上线。
@@ -209,7 +222,7 @@ function runtime.check_project(app, files, config)
             return nil, options_issue
         end
     end
-    return output
+    return true
 end
 
 -- 以新软件实际使用的目录解析依赖。磁盘操作成功后才发布整组模板。
@@ -226,7 +239,7 @@ function runtime.prepare(changes, initial)
     if not main then
         return nil, "找不到 templates/backend/main.lua"
     end
-    local valid, issue = evaluate(main.chunk, "TraaAuth", "", nil, files)
+    local valid, issue = evaluate_project(main.chunk, nil, files)
     if not valid then
         return nil, issue
     end
@@ -241,14 +254,6 @@ function runtime.prepare(changes, initial)
     return function()
         templates = files
     end
-end
-
-function runtime.run(app, input)
-    local ok, chunk = pcall(cached, app)
-    if not ok then
-        return nil, tostring(chunk)
-    end
-    return evaluate(chunk, app.name, input, app.id, nil, app.settings)
 end
 
 function runtime.actions(app)
@@ -282,6 +287,37 @@ local function before_manage(env, app, action, input)
     })
 end
 
+function runtime.action_permission(app, action)
+    if type(action) ~= "string" or not resources[app.id] then
+        return nil
+    end
+    local cached_perms = permissions_cache[app.id]
+    if cached_perms == nil then
+        local ok, chunk = pcall(cached, app)
+        if not ok then
+            return nil
+        end
+        local valid, declared =
+            pcall(limited, sandbox.handlers, chunk, environment(app.id, nil, "manage"), "permissions")
+        cached_perms = {}
+        if valid and type(declared) == "table" then
+            for name, rule in pairs(declared) do
+                if type(rule) == "table" then
+                    local copy = {}
+                    for i, cap in ipairs(rule) do
+                        copy[i] = cap
+                    end
+                    cached_perms[name] = copy
+                else
+                    cached_perms[name] = rule
+                end
+            end
+        end
+        permissions_cache[app.id] = cached_perms
+    end
+    return cached_perms[action]
+end
+
 function runtime.diagnostics(app, input)
     local ok, issue =
         pcall(limited, before_manage, environment(app.id), app, "diagnostics_list", input)
@@ -292,6 +328,11 @@ function runtime.diagnostics(app, input)
         return nil, 422, "无法检查运行诊断权限"
     end
     return report.list(app.id)
+end
+
+function runtime.clear_diagnostics(app)
+    report.clear(app.id)
+    return { cleared = true }
 end
 
 local function dispatch(app, scope, action, ctx, issue, env)
@@ -346,7 +387,7 @@ local function is_object(input)
     return true
 end
 
-function runtime.invoke(app, scope, action, input, client, session)
+function runtime.invoke(app, scope, action, input, client, session, operator)
     if type(action) ~= "string" or not is_object(input) then
         return nil, 400, "请提供操作名和 JSON 对象参数"
     end
@@ -364,16 +405,32 @@ function runtime.invoke(app, scope, action, input, client, session)
     end
     local issue = scope ~= "manage" and {}
     local notifications = {}
+    local reject_live = {}
     local env = environment(app.id, nil, scope)
     -- 这里只绑定本次请求的宿主能力。所有业务代码和数据访问仍在受限事务内执行。
     local now = clock.time()
     local records, live = data.open(app.id, now)
+    local raw_live_set = live.set
+    local raw_live_delete = live.delete
+    live.set = function(key, value, ttl, on_reject)
+        raw_live_set(key, value, ttl)
+        if on_reject == true and #reject_live < 4 then
+            reject_live[#reject_live + 1] = { op = "set", key = key, value = value, ttl = ttl }
+        end
+    end
+    live.delete = function(key, on_reject)
+        raw_live_delete(key)
+        if on_reject == true and #reject_live < 4 then
+            reject_live[#reject_live + 1] = { op = "delete", key = key }
+        end
+    end
     local ctx = {
         id = app.id,
         name = app.name,
         settings = app.settings,
         input = input,
         session = session,
+        operator = scope == "manage" and operator or nil,
         now = now,
         public_key = channel.pin,
         json_size = json_size,
@@ -386,12 +443,49 @@ function runtime.invoke(app, scope, action, input, client, session)
         end,
         data = records,
         live = live,
+        -- 软件脚本直接读取已启用的环境变量（含 internal/auth/public 全部作用域，停用后返回 nil）。
+        var = function(key)
+            if type(key) ~= "string" or #key < 1 or #key > 64 or not key:match("^[%w_%-%.]+$") then
+                return nil
+            end
+            local entry = records.get("var:" .. key)
+            if type(entry) == "table" and entry.enabled ~= false and type(entry.value) == "string" then
+                return entry.value
+            end
+            return nil
+        end,
+        vars = function()
+            local result = json_object()
+            local after, count = nil, 0
+            for _ = 1, 10 do
+                local rows, cursor = records.page("var:", after)
+                for _, row in ipairs(rows) do
+                    local entry = row.value
+                    if type(entry) == "table" and entry.enabled ~= false and type(entry.value) == "string" then
+                        local name = type(entry.key) == "string" and entry.key or row.key:sub(5)
+                        result[name] = entry.value
+                        count = count + 1
+                        if count >= 100 then
+                            return result
+                        end
+                    end
+                end
+                if not cursor then
+                    break
+                end
+                after = cursor
+            end
+            return result
+        end,
         client = client or {},
         read_resource = sandbox.reader(resources[app.id]),
         reject = reject,
         sha256 = sha256,
+        hmac_sha256 = hmac_sha256,
         random_bytes = random_bytes,
         random = random,
+        hash_password = hash_password,
+        verify_password = verify_password,
     }
     local result, status, reason
     if scope == "manage" then
@@ -418,6 +512,14 @@ function runtime.invoke(app, scope, action, input, client, session)
         for id, wait in pairs(notifications) do
             signals.wake(app.id, id, type(wait) == "number" and wait or nil)
         end
+    elseif status and status >= 400 and status < 500 and #reject_live > 0 then
+        for _, item in ipairs(reject_live) do
+            if item.op == "delete" then
+                pcall(raw_live_delete, item.key)
+            else
+                pcall(raw_live_set, item.key, item.value, item.ttl)
+            end
+        end
     end
     if status == 500 and issue and issue.message then
         -- 已命中具名处理函数且事务已回滚。诊断写入失败不能影响公开响应。
@@ -428,18 +530,9 @@ function runtime.invoke(app, scope, action, input, client, session)
     return result, status, reason
 end
 
--- 数据管理与业务共用软件策略。业务脚本的参数和结果限额不适用于完整记录原文。
-local function dispatch_data(app, op, input)
-    limited(before_manage, environment(app.id), app, op, input)
-    return data.manage(app.id, op, input, reject)
-end
-
-function runtime.manage_data(app, op, input)
-    return transaction("manage", dispatch_data, app, op, input)
-end
-
 function runtime.remove(id)
     resources[id] = nil
+    permissions_cache[id] = nil
     report.clear(id)
 end
 

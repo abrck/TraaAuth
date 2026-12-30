@@ -68,7 +68,7 @@ prepare_server() {
     local source=$stage/source root image
     local files=(.dockerignore LICENSE
         client/{src,assets,licenses,package.json,package-lock.json,components.json,electron.vite.config.ts,vite.sandbox.config.ts,vite.web.config.ts,tsconfig.json,tsconfig.node.json,tsconfig.web.json,vitest.config.ts}
-        server/Dockerfile server/src sdk/lua sdk/c server/workbench server/templates server/start.sh server/run-container.sh
+        server/Dockerfile server/src sdk/c server/templates server/start.sh server/run-container.sh
         server/deploy/{traaauth,traaauth.service,nginx.conf,https.sh,backup.sh})
     if [[ -n $revision ]]; then
         echo '正在获取服务端源码…'
@@ -98,7 +98,7 @@ install_service() {
     uid=$(id -u traaauth)
     gid=$(id -g traaauth)
     install -d -m 0700 -o "$uid" -g "$gid" "$server/data" "$server/resources"
-    chown -R "$uid:$gid" "$server/workbench" "$source/client" "$server/src" "$server/templates"
+    chown -R "$uid:$gid" "$source/client" "$server/src" "$server/templates"
     (
         umask 077
         printf 'TRAAUTH_USER=%s:%s\nTRAAUTH_PORT=%s\nTRAAUTH_PUBLIC_PORT=%s\n' \

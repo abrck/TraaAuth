@@ -1,5 +1,17 @@
-import { authLogin, authSetup, fetchLoginDescriptor, listSoftware } from './api'
-import type { AuthSessionResult, LoginDescriptor, SoftwareSummary } from '@shared/types'
+import { getHost } from '@/host'
+import {
+  authLogin,
+  authSetup,
+  fetchLoginDescriptor,
+  listSoftware,
+  serverAccountKey
+} from './api'
+import type {
+  AuthSessionResult,
+  LoginDescriptor,
+  SavedCredentials,
+  SoftwareSummary
+} from '@shared/types'
 
 interface AuthenticatedAccount {
   desc: LoginDescriptor
@@ -30,4 +42,28 @@ export async function authenticateAndListSoftware(
   const { desc, session } = await authenticateAccount(serverUrl, username, password)
   const apps = await listSoftware({ serverUrl, token: session.token })
   return { desc, session, apps }
+}
+
+export async function loadAccountCredentials(
+  url: string,
+  username?: string
+): Promise<SavedCredentials | null> {
+  const key = serverAccountKey(url, username)
+  if (!key) return null
+  return getHost().credentials.get(key)
+}
+
+export async function saveAccountCredentials(
+  url: string,
+  cred: SavedCredentials
+): Promise<boolean> {
+  const key = serverAccountKey(url, cred.username)
+  if (!key || !cred.username || !cred.password) return false
+  return getHost().credentials.save(key, cred)
+}
+
+export async function removeAccountCredentials(url: string, username?: string): Promise<void> {
+  const key = serverAccountKey(url, username)
+  if (!key) return
+  await getHost().credentials.remove(key)
 }

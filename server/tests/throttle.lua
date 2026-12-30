@@ -3,7 +3,8 @@ local apps = require("apps")
 local json = require("json")
 local socket = require("socket")
 local uuid = require("uuid")
-local wire = require("sdk.lua.transport")
+local wire = require("core.wire")
+local proto = require("tests.protocol")
 local throttle = require("core.throttle")
 local test = require("tests.realtime")
 
@@ -24,8 +25,8 @@ do
     assert(not throttle.parse("5/", nil) and not throttle.parse("x/y", nil))
 end
 
-local app = assert(apps.handle({ op = "create", name = "Throttle" }))
-local pin = apps.handle({ op = "signing_key" }, app.id).public_key
+local app = assert(apps.create("Throttle"))
+local pin = require("core.channel").pin
 local port = test.port
 
 -- 原始握手以便附带 X-Real-IP 模拟不同来源（本套件配置 TRAAUTH_TRUSTED_PROXY=127.0.0.1）。
@@ -47,7 +48,7 @@ local function attempt(ip, key)
     end
     assert(head:match("^HTTP/1.1 101"), head)
     local offer = json.decode(assert(sock:read(wire.length(assert(sock:read(4, 5))), 5)))
-    local envelope, codec = wire.login(pin, offer, app.id, { key = key, device = "throttle" })
+    local envelope, codec = proto.login(pin, offer, app.id, { key = key, device = "throttle" })
     local payload = wire.pack(json.encode(envelope))
     assert(sock:write(payload, 5) == #payload)
     local header = sock:read(4, 5)

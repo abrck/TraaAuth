@@ -1,0 +1,60 @@
+name: 缺陷报告（Bug Report）
+description: 反馈 TraaAuth 的功能异常、崩溃或文档错误
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈！提交前请先脱敏日志与截图中的服务器地址、管理员凭据、卡密、会话令牌与真实用户数据。
+        如涉及安全漏洞，请勿提交公开 Issue，请通过 [SECURITY.md](https://github.com/abrck/TraaAuth/blob/main/SECURITY.md) 私密上报。
+
+  - type: dropdown
+    id: component
+    attributes:
+      label: 受影响模块
+      options:
+        - 服务端核心（Tarantool / Lua）
+        - 默认软件模板与页面沙箱
+        - 桌面管理端（Electron）
+        - 托管 WebUI
+        - C11 SDK
+        - 安装、Docker 部署与运维脚本
+        - 文档
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: 版本与运行环境
+      description: 发行版本号或 Git 提交哈希、操作系统与 Docker / Node 版本
+      placeholder: "例如：main (abc1234) / Ubuntu 24.04 / Docker 28.0 / Windows 11"
+    validations:
+      required: true
+
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      description: 能够稳定复现该问题的最短步骤
+      placeholder: |
+        1. 启动服务端并创建软件
+        2. 在「卡密管理」执行……
+        3. 观察到……
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: 预期结果与实际结果
+      description: 清楚说明你期望发生什么，以及实际发生了什么（连接问题请说明最后成功的一步）
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: 相关日志、错误信息或截图（可选）
+      description: 请确认已移除真实密码、令牌、卡密与私钥
+      render: text
