@@ -4,6 +4,14 @@
 
 ## [未发布]
 
+## [0.3.1] - 2026-12-31
+
+### 安全防护精简与桌面端安装包瘦身
+
+- **移除无效伪防破解机制**：彻底移除客户端自报的 `block_vm`、`block_debugger`、`env_signals`（消除 Windows 11 WSL2/Hyper-V/VBS 宿主机误杀）以及共享密钥对称 `require_attestation`/`attest_*` 和空转 `degrade`/`tainted` 机制；同步精简 C11 SDK（移除 `on_attest*`、`traa_unmask_key`、`traa_hmac_sha256_hex` 与 VM/调试检测）并更新 `examples/shield.c` 为服务端受保护参数拉取与内存擦除范式。
+- **落地服务端单 IP 认证防爆破冷却**：在 `backend/shield.lua` 保留抗漂移硬件指纹（不可变 `baseline` + 最多 1 次漂移），新增可配置 `max_auth_failures`（默认 `15`，`0` 为关闭）与 `auth_lock_seconds`（默认 `300` 秒），统一保护卡密登录、跨账号撞库、卡密认领与续期枚举，软件设置精简收拢至「认证与策略」。
+- **桌面端安装包极致瘦身**：将纯前端构建期依赖移至 `devDependencies` 并排除无用 `node_modules`（`app.asar` 缩至 ~4.8 MB），仅保留 `zh-CN`/`en-US` 语言包（裁剪 ~40 MB），启用全局 `maximum` 压缩（macOS `ULFO` DMG、Linux `xz` DEB），Windows 安装包与便携版分别缩小约 10–13 MB。
+
 ## [0.3.0] - 2026-12-31
 
 ### 企业级授权模型、声明式钩子与部署发布升级
