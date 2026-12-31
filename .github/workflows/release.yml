@@ -126,17 +126,21 @@ jobs:
       - name: 安装依赖
         working-directory: client
         run: npm ci
-      - name: 类型检查与单元测试
-        working-directory: client
-        run: npm run typecheck && npm test
-      - name: 构建并打包
+      - name: 构建、校验并打包
         working-directory: client
         shell: bash
         env:
           BUILD_FLAG: ${{ matrix.flag }}
-        run: npm run build && npx electron-builder "$BUILD_FLAG" --publish never
+          CSC_IDENTITY_AUTO_DISCOVERY: "false"
+        run: |
+          npm run build:sandbox
+          npx tsc --noEmit -p tsconfig.node.json
+          npx tsc --noEmit -p tsconfig.web.json
+          npx vitest run
+          npx electron-vite build
+          npx electron-builder "$BUILD_FLAG" --publish never
       - name: 上传产物
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: desktop-${{ matrix.name }}
           path: |
@@ -161,14 +165,15 @@ jobs:
         run: |
           bash scripts/package_server.sh "$(git rev-parse HEAD)" dist "$TAG"
           TRAAUTH_TEST_INSTALLER="$PWD/dist/install.sh" bash server/tests/live.sh deployment
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: server
           path: |
             dist/install.sh
             dist/TraaAuth-SDK.zip
             dist/docker-compose.yml
-            dist/.env.example
+            dist/env.example
+          if-no-files-found: error
 
   release:
     name: 发布 GitHub Release
@@ -180,13 +185,21 @@ jobs:
       id-token: write
       attestations: write
     steps:
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+      - name: 下载桌面端发布产物
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          pattern: desktop-*
           merge-multiple: true
+          path: artifacts
+      - name: 下载服务端发布产物
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: server
           path: artifacts
       - name: 生成并校验合并校验和
         run: |
           cd artifacts
+          ls -la
           sha256sum -- * > SHA256SUMS
           sha256sum --check --strict SHA256SUMS
       - name: 为发布产物生成溯源签名
@@ -209,8 +222,7 @@ jobs:
 
           ~~~bash
           curl -fsSLO https://github.com/$REPO/releases/download/$TAG/docker-compose.yml
-          curl -fsSLO https://github.com/$REPO/releases/download/$TAG/.env.example
-          cp .env.example .env   # 按需自定义管理端口、授权端口与初始管理员
+          curl -fsSL https://github.com/$REPO/releases/download/$TAG/env.example -o .env
           docker compose up -d
           ~~~
 

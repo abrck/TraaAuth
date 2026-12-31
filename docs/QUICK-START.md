@@ -14,8 +14,8 @@
 
 ```bash
 curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/docker-compose.yml
-curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/.env.example
-cp .env.example .env   # 按需修改管理端口 TRAAUTH_PORT 与授权端口 TRAAUTH_PUBLIC_PORT
+curl -fsSL https://github.com/abrck/TraaAuth/releases/latest/download/env.example -o .env
+# 按需修改 .env 中的管理端口 TRAAUTH_PORT 与授权端口 TRAAUTH_PUBLIC_PORT
 docker compose up -d
 ```
 

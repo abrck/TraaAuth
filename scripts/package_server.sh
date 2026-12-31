@@ -27,14 +27,14 @@ cp --parents -- "${sdk[@]}" "$stage/TraaAuth"
 # 只在完整仓库中提供依赖服务端测试目录的操作步骤。
 sed -i '/^真实服务端联调/,$d' "$stage/TraaAuth/sdk/c/README.md"
 cp docker-compose.yml "$stage/docker-compose.yml"
-cp .env.example "$stage/.env.example"
+cp .env.example "$stage/env.example"
 if [[ -n $release_tag ]]; then
     sed -i "s|ghcr.io/abrck/traaauth:latest|ghcr.io/abrck/traaauth:$release_tag|g" \
-        "$stage/docker-compose.yml" "$stage/.env.example"
+        "$stage/docker-compose.yml" "$stage/env.example"
 fi
 (
     cd "$stage"
     zip -q -r TraaAuth-SDK.zip TraaAuth
-    sha256sum install.sh TraaAuth-SDK.zip docker-compose.yml .env.example > SHA256SUMS
+    sha256sum install.sh TraaAuth-SDK.zip docker-compose.yml env.example > SHA256SUMS
 )
-mv -- "$stage"/{install.sh,TraaAuth-SDK.zip,docker-compose.yml,.env.example,SHA256SUMS} "$output/"
+mv -- "$stage"/{install.sh,TraaAuth-SDK.zip,docker-compose.yml,env.example,SHA256SUMS} "$output/"

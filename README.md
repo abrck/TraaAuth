@@ -43,7 +43,7 @@
 | 类别 | 产物 | 说明 |
 | --- | --- | --- |
 | **服务端镜像（推荐）** | `ghcr.io/abrck/traaauth:latest` | 多架构（`linux/amd64` / `linux/arm64`），已内置服务端、默认模板与同源静态 WebUI，拉取即用 |
-| **Linux 安装脚本** | `install.sh` + `docker-compose.yml` + `.env.example` | 交互自定义端口、初始化超级管理员密码、支持反代/域名 HTTPS/IP HTTPS 与 `traaauth` 运维 CLI |
+| **Linux 安装脚本** | `install.sh` + `docker-compose.yml` + `env.example` | 交互自定义端口、初始化超级管理员密码、支持反代/域名 HTTPS/IP HTTPS 与 `traaauth` 运维 CLI |
 | **Windows 桌面端** | `TraaAuth-*.exe`（安装版 & 便携版） | 支持多服务器多账户切换、`safeStorage` 加密凭据 |
 | **macOS 桌面端** | `TraaAuth-*.dmg` | Apple Silicon / Intel |
 | **Linux 桌面端** | `TraaAuth-*.AppImage` / `*.deb` | 免安装运行或 Debian/Ubuntu 安装 |
@@ -60,8 +60,7 @@
 ```bash
 mkdir -p traaauth && cd traaauth
 curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/docker-compose.yml
-curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/.env.example
-cp .env.example .env
+curl -fsSL https://github.com/abrck/TraaAuth/releases/latest/download/env.example -o .env
 # 按需修改 .env 中的 TRAAUTH_PORT（管理端口）与 TRAAUTH_PUBLIC_PORT（授权端口）
 docker compose up -d
 ```
