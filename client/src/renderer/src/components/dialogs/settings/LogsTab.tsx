@@ -313,7 +313,7 @@ export function LogsTab() {
           <div className="flex flex-col divide-y font-mono text-xs">
             {filteredLogs.map((row, idx) => (
               <div
-                key={row.serial ?? row.id ?? idx}
+                key={row.serial ?? idx}
                 className="flex items-start gap-3 px-3.5 py-2.5 hover:bg-muted/30"
               >
                 <span className="shrink-0 tabular-nums text-muted-foreground">

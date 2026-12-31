@@ -74,8 +74,7 @@ function calls.confirm(ctx)
                 ctx,
                 expected_nonce,
                 ctx.input.attest_proof,
-                expected_probe,
-                ctx.input.attest_env
+                expected_probe
             )
         then
             local action = ctx.settings.attestation_action or defaults.attestation_action

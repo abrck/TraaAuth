@@ -108,11 +108,8 @@ return {
         logout = sessions.logout,
         -- 新增自定义公开动作（终端在已建立的 traaauth/3 加密连接中调用）
         ping = function(ctx)
-            local ok, info = sessions.check(ctx)
-            if not ok then
-                ctx.reject(401, "会话无效")
-            end
-            return { pong = true, now = ctx.now, device = info.device }
+            local _, live = sessions.check(ctx)
+            return { pong = true, now = ctx.now, device = live.info.device }
         end,
     },
 }
@@ -131,7 +128,7 @@ return {
 | `ctx.reject(status, message)` | 主动中止并回滚事务，向调用方返回指定 4xx 状态码与中文原因 |
 | `ctx.data` | 持久 KV 存储：`get`、`set`、`delete`、`get_many`（单次最多 20 键）、`page(prefix, after)`（每页最多 20 条）；原生二级索引：`index_put`、`index_delete`、`index_clear_doc`、`index_query` |
 | `ctx.live` | 限时临时存储：`get`、`set(key, val, ttl, on_reject?)`、`delete(key, on_reject?)`、`get_many`、`page`、`count`、`counts`、`delete_prefix`；传 `on_reject = true`（单次请求至多 4 条）可在 `4xx` 拒绝回滚后保留计数或清理会话槽位 |
-| `ctx.notify(session_id, wait?)` | 事务提交后唤醒指定在线会话推送下行事件 |
+| `ctx.notify(session_id, wait?)` | 事务提交后唤醒指定在线会话（可选下一轮等待秒数） |
 | `ctx.read_resource(relative_path)` | 读取当前软件项目内已索引的文本资源（最大 512 KiB） |
 | `ctx.random()`、`ctx.sha256(s)`、`ctx.hmac_sha256(key, s)`、`ctx.hash_password(pw, salt)`、`ctx.verify_password(pw, salt, hash)` | 密码学辅助（32 字节随机十六进制、SHA-256、HMAC-SHA256、PBKDF2-HMAC-SHA256 10 万轮） |
 | `ctx.json_size(v)`、`ctx.json_object()` | 计算 JSON 序列化字节数、构造序列化为 `{}` 的空对象表 |

@@ -25,7 +25,7 @@
    - 资源归属直接由 URL 路径 `:id` 表达，不再依赖 `X-Traaauth-Software` 隐式作用域头；并发乐观锁统一通过 `revision` 参数或 `X-TraaAuth-Revision` 请求头传递。
 2. **管理动作权限下沉为项目声明式 `permissions` 表**
    - 每款软件在 `backend/main.lua` 中导出 `permissions` 表，将动作名映射到 `"public"`、`"owner"`、单能力名（如 `"licenses"`）、`"licenses_or_sessions"` 或能力数组。
-   - 服务端 `apps.can_invoke()` 读取并缓存当前项目的声明式表，**默认拒绝**未声明动作（超级管理员和显式授权该动作的开放 API Key 除外）。
+   - 服务端 `apps.can_invoke()` 读取并缓存当前项目的声明式表，**默认拒绝**未声明动作（仅超级管理员除外；开放 API Key 已随精简移除）。
 3. **精简文件与项目存储层**
    - 移除 `core/management.lua`、`core/workspace.lua`、`core/tree.lua`、`core/files.lua`、`core/uploads.lua`，收拢为职责清晰的 `core/fs.lua`（纯文件系统/安全路径/分片上传原语）与 `core/projects.lua`（软件项目索引、热加载与变更通知）。
 

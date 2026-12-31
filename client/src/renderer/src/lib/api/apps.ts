@@ -17,16 +17,6 @@ export async function listSoftware(opts: ApiCallOptions): Promise<SoftwareSummar
   return Array.isArray(data.apps) ? data.apps : []
 }
 
-export async function getSoftwareDetail(
-  opts: ApiCallOptions,
-  appId: string
-): Promise<SoftwareSummary & { actions?: { public: string[]; manage: string[] } }> {
-  return apiRequest(opts, {
-    method: 'GET',
-    path: appBase(appId)
-  })
-}
-
 export async function createSoftware(
   opts: ApiCallOptions,
   name: string,

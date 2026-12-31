@@ -125,11 +125,11 @@ export function LicenseDetailDrawer({
                   ['当前在线', `${card.sessions ?? 0} 个会话`],
                   ['自助解绑', `${card.unbinds ?? 0} 次`],
                   ...(card.renewed_into ? [['续期至目标卡', card.renewed_into]] : []),
-                  ...(card.redeemed_by
+                  ...(card.renewed_by
                     ? [
                         [
                           '续期操作账号',
-                          `${card.redeemed_by}${card.redeemed_at ? ` (${formatUnixTime(card.redeemed_at)})` : ''}`
+                          `${card.renewed_by}${card.renewed_at ? ` (${formatUnixTime(card.renewed_at)})` : ''}`
                         ]
                       ]
                     : []),

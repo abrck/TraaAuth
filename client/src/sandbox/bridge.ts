@@ -5,8 +5,6 @@ export interface SoftwareState {
   name: string
   enabled: boolean
   revision: number
-  created?: number
-  updated?: number
   settings: Record<string, unknown>
 }
 

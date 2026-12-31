@@ -16,7 +16,7 @@
 
 | 问题 | 做法 | 验证入口 |
 | --- | --- | --- |
-| 两台服务器有同名软件 | 同一窗口一次连接一台服务器，切换服务器替换当前连接；按服务器与软件 ID 隔离工作区。草稿、选择和回调跟随业务标识 | [全局状态](../client/src/renderer/src/store/useAppStore.ts) |
+| 两台服务器有同名软件 | 同一窗口一次连接一台服务器，切换服务器替换当前连接；按服务器与软件 ID 隔离工作区。草稿、选择和页面过滤跟随业务标识 | [全局状态](../client/src/renderer/src/store/useAppStore.ts) |
 | 桌面端与 WebUI 宿主差异 | 统一收拢到 `HostAdapter`，业务层禁止散落探测 `window.traaHost`；详见 [ADR-0003](adr/0003-unified-host-adapter-for-electron-and-web.md) | [宿主适配](../client/src/renderer/src/host/types.ts) |
 | 服务器响应晚于窗口切换 | 通过 `HostAdapter` 与 RESTful 客户端严格校验 `traaauth/2` 响应，软件作用域由路径 `:id` 显式隔离 | [协议客户端](../client/src/renderer/src/lib/api/http.ts) |
 | 表格翻页后行号改变 | 勾选与详情按卡密/记录业务标识关联，不按行索引绑定 | [卡密管理](../server/templates/ui/pages/licenses.tsx) |
@@ -27,7 +27,7 @@
 
 每款软件可以有不同的卡密、账密和解绑策略。若桌面、终端和核心各做一次判定，更改策略就需要同步发布多个程序。
 
-[核心](../server/src/core/runtime.lua)负责事务、沙箱限额、作用域和资源生命周期。[业务入口](../server/templates/backend/main.lua)注册管理与终端操作并声明 `permissions`，SDK 负责连接、确认和回调。详见 [ADR-0002](adr/0002-restful-management-api-and-declarative-permissions.md) 与 [ADR-0004](adr/0004-unified-identity-and-entitlement-model.md)。
+[核心](../server/src/core/runtime.lua)负责事务、沙箱限额、作用域和资源生命周期。[业务入口](../server/templates/backend/main.lua)注册管理与终端操作并声明 `permissions`，SDK 负责连接、确认与心跳续验。详见 [ADR-0002](adr/0002-restful-management-api-and-declarative-permissions.md) 与 [ADR-0004](adr/0004-unified-identity-and-entitlement-model.md)。
 
 接口变更时，同步核对[协议](../server/API.md)与 [C11 SDK](../sdk/c/README.md)。
 

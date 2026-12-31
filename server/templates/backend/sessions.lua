@@ -300,23 +300,6 @@ function sessions.disconnect(ctx)
     return { closed = true }
 end
 
-local function for_license(ctx, id, after)
-    if not validate.hex_id(id, 64) then
-        ctx.reject(400, "请提供卡密 ID")
-    end
-    local prefix = id .. "."
-    if after ~= nil and not validate.hex_id(after, 16) then
-        ctx.reject(400, "分页位置无效")
-    end
-    entitlement.check_license(ctx, id)
-    local rows, cursor = ctx.live.page(prefix, after and prefix .. after)
-    for i, row in ipairs(rows) do
-        local info = row.value.info
-        rows[i] = { id = info.id, device = info.device }
-    end
-    return rows, cursor and cursor:sub(#prefix + 1)
-end
-
 local function logout(ctx)
     local slot, live = valid_session(ctx)
     sessions.finish(ctx, live.info, "logout")
@@ -334,7 +317,6 @@ end
 sessions.start = start_session
 sessions.check = check_session
 sessions.try_check = try_check
-sessions.for_license = for_license
 sessions.interval = interval
 sessions.timeout = timeout
 sessions.logout = logout

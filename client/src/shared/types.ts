@@ -113,8 +113,6 @@ export interface SoftwareSummary {
   name: string
   enabled: boolean
   revision: number
-  created?: number
-  updated?: number
   settings: SoftwareSettings
 }
 
@@ -124,7 +122,6 @@ export interface LoginDescriptor {
 }
 
 export interface ServerLogItem {
-  id?: number
   serial?: number
   time: number
   level: string
@@ -157,10 +154,11 @@ export interface DiagnosticRecord {
   message: string
 }
 
-export interface RuntimeConfigSnapshot {
+export interface WorkspaceFilesSnapshot {
+  software?: string
   version?: string
   entries?: string[]
-  brand?: string
+  stamps?: Record<string, string>
   project_error?: string
 }
 

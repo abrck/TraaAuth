@@ -54,7 +54,6 @@ enum {
 };
 
 typedef void (*traa_stop_fn)(void* user, int reason);
-typedef const char* (*traa_handler_fn)(const char* params, void* user);
 typedef int (*traa_attest_fn)(const char* nonce, const char* tag,
                               char* proof_out, size_t proof_cap, void* user);
 typedef int (*traa_attest_range_fn)(const char* nonce, const char* tag,
@@ -119,8 +118,6 @@ TRAA_API int traa_call(traa_client* c, const char* action, const char* json,
 TRAA_API int traa_preauth_call(traa_client* c, const char* action,
                                const char* json, char** json_out);
 TRAA_API int traa_get_vars(traa_client* c, const char* key, char** json_out);
-TRAA_API int traa_on(traa_client* c, const char* method, traa_handler_fn fn,
-                     void* user);
 
 TRAA_API int traa_collect_device_profile(traa_device_profile* out,
                                          const char* host_id);

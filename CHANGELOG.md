@@ -6,7 +6,7 @@
 
 ### 精简去重（破坏性变更）
 
-- **移除冗余子系统**：删除 Webhook 投递队列（`core/webhooks.lua`、`webhook_deliveries` 空间与管理接口/模板页面）、开放 API Key 管理（`core/apikeys.lua`、`/api/system/api-keys` 与设置页）、底层业务数据管理接口（`/api/apps/:id/data*` 与数据浏览器）、设备/IP 黑名单子系统（仅保留卡密与用户封禁）、批量文本/CSV 卡密导入器、版本强更字段（`min_version`/`update_url`/`update_notes`，改由云变量承载）、在线会话双向 RPC 队列、软件级 `audit`/`activity` 日志页与沙箱 HTML 双桥。
+- **移除冗余子系统**：删除 Webhook 投递队列（`core/webhooks.lua`、`webhook_deliveries` 空间与管理接口/模板页面）、开放 API Key 管理（`core/apikeys.lua`、`/api/system/api-keys` 与设置页）、底层业务数据管理接口（`/api/apps/:id/data*` 与数据浏览器）、设备/IP 黑名单子系统（仅保留卡密与用户封禁）、批量文本/CSV 卡密导入器、版本强更字段（`min_version`/`update_url`/`update_notes`，改由云变量承载）、在线会话双向 RPC 队列（含 C11 SDK `traa_on` 下行回调与批量应答）、软件级 `audit`/`activity` 日志页与沙箱 HTML 双桥。
 - **在线会话与绑定设备合并**：模板删除 `backend/{stats,importer,vault,blacklist,queue,activity}.lua`，`catalog.lua` 提供实时聚合；`backend/sessions.lua` 合并活动记录与最近会话；公开动作收敛为 10 个（`authenticate`、`login`、`register`、`claim_license`、`renew_license`、`change_password`、`unbind`、`confirm`、`logout`、`vars`）。
 - **SDK 与依赖精简**：移除 `sdk/lua/` 独立 Lua SDK 与 `docs/LUA-SDK.md`，终端统一使用单头文件 C11 SDK（`sdk/c/include/traaauth.h`）；服务端将原 OpenSSL/HPKE/帧协议合并至 `server/src/core/wire.lua`；客户端移除 `cmdk`、`recharts`、`react-is` 依赖与全局命令面板。
 
@@ -15,12 +15,12 @@
 - **纯在线防破解体系（详见 [ADR-0005](docs/adr/0005-online-anti-crack-and-reliability-primitives.md)）**：
   - 新增可编辑模板模块 `backend/shield.lua`，提供加权模糊硬件指纹匹配（`fuzzy_device_threshold`）、VM/调试器/Hook 环境风控信号（`block_vm` / `block_debugger`）、心跳远程完整性校验（`require_attestation` + `attest_secret` / `attest_digests`，支持 `disconnect` 踢下线与 `degrade` 静默标脏）。
   - 宿主运行时新增 `ctx.hmac_sha256` 与 `ctx.live.delete(key, on_reject?)`；管理模板「软件设置」与「设备」同步集成安全策略表单与会话标脏（`tainted`）状态展示。
-  - C11 SDK 新增 `traaauth/shield.h`（内存擦除、密钥掩码拆片、内存段 SHA-256、HMAC-SHA256）、`traaauth/fingerprint.h`（跨平台硬件指纹采集与 `traa_login_with_profile`）、`cfg.on_attest` 回调及 `examples/shield.c`。
+  - C11 SDK 在 `traaauth/crypto.h` 提供内存擦除、密钥掩码拆片、内存段 SHA-256、HMAC-SHA256，在 `traaauth/fingerprint.h` 提供跨平台硬件指纹采集（`traa_login` 自动采集或通过 `.profile` 传入），并新增 `cfg.on_attest`/`cfg.on_attest_range` 回调及 `examples/shield.c`。
 - **Tarantool 原生二级索引与安全审计**：新增 `application_index` 空间及 `ctx.data.index_*` 原语，模板全面迁移至 `owner` / `card_type` 索引并彻底移除 `u_lic:` 伪索引；新增独立 `security_audit` 持久化空间（10,000 条）、`GET /api/system/audit` 接口及管理端「设置 → 日志」安全审计视图；前端按路由与重型依赖分包，显著降低 WebUI 与桌面端首屏包体积。
 
 ### 统一身份与授权模型重构（破坏性变更）
 
-- **单一授权真源与正交策略配置（详见 [ADR-0004](docs/adr/0004-unified-identity-and-entitlement-model.md)）**：废弃分裂的 `auth_mode`（`license`/`account`/`hybrid`）、`free_mode`、`verify_device`、`allow_register`、`register_require_key` 与双套授权实体，统一为 `User`（纯身份）`1 ── 0..N` `License`（唯一授权、设备与会话载体）；`config.lua` 改用正交配置 `auth_methods`（`key`/`password`/`anonymous`）、`seat_mode`（`node_locked`/`floating`）与 `register_policy`（`open`/`disabled`/`require_key`）。
+- **单一授权真源与正交策略配置（详见 [ADR-0004](docs/adr/0004-unified-identity-and-entitlement-model.md)）**：废弃分裂的 `auth_mode`（`license`/`account`/`hybrid`）、`free_mode`、`verify_device`、`allow_register`、`register_require_key` 与双套授权实体，统一为 `User`（纯身份）`1 ── 0..N` `License`（唯一授权、设备与会话载体）；`config.lua` 收敛为单选项 `auth_mode`（`key`/`password`/`mixed`）与 `register_policy`（`open`/`disabled`/`require_key`），设备与同时在线席位上传统一由卡种 `max_devices`（`0` 为不限设备）控制。
 - **AuthN / AuthZ 分离与反白嫖同规格续期**：新增 `public.authenticate` 签发 5 分钟短效 `auth_token` 供预登录自助操作，`public.login` 专注实时会话租约签发；废弃 `public.redeem`，拆分为 `claim_license`（独立认领）与严格校验规格一致的 `renew_license`（源卡标记 `renewed`），新增 `unbind` 支持预登录解绑；管理侧新增 `user_detail` 与卡密 `owner` 归属字段并移除 `user_freeze`/`user_thaw`/`user_unbind`。
 - **防爆破与注册限流原语**：宿主运行时 `ctx.live.set(key, val, ttl, on_reject?)` 支持 `4xx` 拒绝回滚后保留临时计数状态，模板默认启用按用户名防爆破锁定（300 秒内 8 次失败锁 300 秒）与按 IP 注册限流（3600 秒限 10 次）。
 
@@ -38,8 +38,8 @@
 - **移除废弃契约与冗余界面**：移除 `backend/main.lua` 强制 `run` 预览契约、`server/workbench/` 目录（品牌名称迁移至 Tarantool `system_settings` 并支持在「设置 → 通用」在线编辑）、`database_schema` 原始表结构视图、`overview`/`dashboard_items`/`catalog`/`import_preview`/`import_cards`/`reset_first` 历史遗留动作以及桌面端失效的「编辑」菜单和独立「查询回执」入口。
 - **性能与可观测性修复**：模板 `licenses` 精确搜索走 O(1) 哈希直查；服务端运行日志持久化至 Tarantool `system_events`（2000 条，含操作人）；桌面端修改密码同步更新 `safeStorage` 加密凭据。
 - **交互与授权策略补齐**：自助解绑新增 `unbind_cooldown_hours` 换绑冷却；「卡密管理」新增批量编辑/续期与选中/全量 TXT/CSV 导出。
-- **账号密码与核销登录**：宿主沙箱新增 PBKDF2-HMAC-SHA256 密码工具，`traaauth/3` 实时通道支持 `register`/`claim_license`/`renew_license`/`vars` 预登录加密握手；新增 `backend/users.lua` 与「用户管理」模板页（`ui/pages/users.tsx`），卡密支持兑换核销状态（`redeemed`）与时间顺延叠加。
-- **卡种管理与分层权益**：新增 `backend/card_types.lua` 与「卡密管理 → 卡种管理」标签页，支持自定义卡种（名称、备注、启停状态与默认发卡规格），停用卡种同步禁止新发卡并联动拦截归属卡密登录与续验，删除卡种不级联删除已有卡密；卡密支持归属卡种筛选及 `tier`、`entitlements`、`metadata` 并在登录响应中自动返回。
+- **账号密码与核销登录**：宿主沙箱新增 PBKDF2-HMAC-SHA256 密码工具，`traaauth/3` 实时通道支持 `register`/`claim_license`/`renew_license`/`vars` 预登录加密握手；新增 `backend/users.lua` 与「用户管理」模板页（`ui/pages/users.tsx`），卡密支持续期核销状态（`renewed`）与时间顺延叠加。
+- **卡种管理与分层权益**：新增 `backend/card_types.lua` 与「卡密管理 → 卡种管理」标签页，支持自定义卡种（名称、备注、启停状态与默认发卡规格），停用卡种同步禁止新发卡并联动拦截归属卡密登录与续验，删除卡种不级联删除已有卡密；卡密支持归属卡种筛选及 `entitlements`、`metadata` 并在登录响应中自动返回。
 - **云变量（公告与配置）**：新增 `backend/vars.lua`、公开接口 `vars` 与模板页面「云变量」（`ui/pages/vars.tsx`），支持启用/停用启动公告及公开/受保护两类远程云变量。
 
 ### 桌面端、WebUI 与页面沙箱

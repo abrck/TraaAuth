@@ -112,18 +112,6 @@ local function change_cards(ctx, action)
     return { changed = changed }
 end
 
-local function preview_license(ctx)
-    local card = require_card(ctx, ctx.input.id)
-    local changed, invalidate = issuance.edit(ctx, card)
-    return {
-        hours = card.hours,
-        expires = card.expires,
-        owner = card.owner,
-        changed = changed,
-        invalidate = invalidate,
-    }
-end
-
 local actions = {
     "ban",
     "unban",
@@ -143,7 +131,6 @@ local manage = {
         }
     end,
     licenses = catalog.licenses,
-    preview_license = preview_license,
     card_types = card_types.list,
     save_card_type = card_types.save,
     toggle_card_type = card_types.toggle,

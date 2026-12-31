@@ -52,17 +52,12 @@ function entitlement.check_license(ctx, id)
 end
 
 function entitlement.resolve_entitlements(ctx, card, type_map)
-    if not card then
+    if not card or not card.card_type_id then
         return nil
     end
-    if card.card_type_id then
-        local ct = type_map and type_map[card.card_type_id]
-            or ctx.data.get("card_type:" .. card.card_type_id)
-        if ct then
-            return ct.entitlements
-        end
-    end
-    return card.entitlements
+    local ct = type_map and type_map[card.card_type_id]
+        or ctx.data.get("card_type:" .. card.card_type_id)
+    return ct and ct.entitlements or nil
 end
 
 function entitlement.license_filter(ctx)

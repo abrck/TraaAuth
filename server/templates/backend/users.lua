@@ -274,8 +274,6 @@ local function project_license(ctx, id, card, type_map, include_key)
         card_type_id = card.card_type_id,
         card_type_name = ct and ct.name or nil,
         card_type_disabled = ct and (ct.enabled == false) or nil,
-        frozen = card.frozen,
-        banned = card.banned == true,
         renewed_into = card.renewed_into,
         note = card.note or "",
     }
@@ -331,34 +329,8 @@ local function claim_card_for_user(ctx, uname, key)
     return id, card
 end
 
-local function same_entitlement_set(a, b)
-    local map_a, count_a = {}, 0
-    for _, v in ipairs(a or {}) do
-        if not map_a[v] then
-            map_a[v] = true
-            count_a = count_a + 1
-        end
-    end
-    local map_b, count_b = {}, 0
-    for _, v in ipairs(b or {}) do
-        if not map_b[v] then
-            if not map_a[v] then
-                return false
-            end
-            map_b[v] = true
-            count_b = count_b + 1
-        end
-    end
-    return count_a == count_b
-end
-
 local function specs_match(target, renew_card)
-    if target.card_type_id ~= nil or renew_card.card_type_id ~= nil then
-        return target.card_type_id == renew_card.card_type_id
-    end
-    return (target.max_devices ~= nil and target.max_devices or 1)
-            == (renew_card.max_devices ~= nil and renew_card.max_devices or 1)
-        and same_entitlement_set(target.entitlements, renew_card.entitlements)
+    return target.card_type_id == renew_card.card_type_id
 end
 
 local function check_and_bump_reg_ip(ctx)
@@ -553,8 +525,8 @@ function users.renew_license(ctx)
     end
 
     renew_card.renewed_into = target_id
-    renew_card.redeemed_by = uname
-    renew_card.redeemed_at = ctx.now
+    renew_card.renewed_by = uname
+    renew_card.renewed_at = ctx.now
 
     ctx.data.set("license:" .. target_id, target)
     ctx.data.set("license:" .. renew_id, renew_card)
@@ -616,7 +588,6 @@ local function project_user(ctx, uname, user, type_map)
         id = uname,
         username = user.username or uname,
         status = user.banned and "banned" or "active",
-        banned = user.banned == true,
         created = user.created,
         last_login = user.last_login,
         last_ip = user.last_ip,
@@ -738,15 +709,6 @@ function users.edit(ctx)
     if input.note ~= nil then
         validate.utf8_text(ctx, input.note, 512, "备注须为 512 字节以内的 UTF-8 文本")
         user.note = input.note
-    end
-    if input.banned ~= nil then
-        if type(input.banned) ~= "boolean" then
-            ctx.reject(400, "封禁状态无效")
-        end
-        if input.banned and not user.banned then
-            invalidate = true
-        end
-        user.banned = input.banned
     end
 
     ctx.data.set(USER_PREFIX .. uname, user)

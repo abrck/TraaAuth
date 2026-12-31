@@ -1,5 +1,7 @@
 # ADR-0004：统一身份与授权模型、正交策略配置及 AuthN/AuthZ 分离
 
+> 注：本记录保留历史决策背景。后续精简已将 `self_unbind` 并入 `unbind`，续期严格按 `card_type_id` 校验，在线通道不再提供服务端下行调用/通知或主动下推指令（仅保留 `verify` 心跳与 `closed` 终态控制帧）；当前实现以 [server/API.md](../../server/API.md) 与源码为准。
+
 - **状态**：已采纳（2026-12-30 简化修订：移除匿名模式、`seat_mode`、`tier`、`max_sessions`，收敛为单选 `auth_mode` 与卡种单一规格来源）
 - **日期**：2026-12
 
@@ -25,17 +27,17 @@
 
 3. **严格分离 AuthN（身份认证）与 AuthZ（授权租约）**
    - 新增 `public.authenticate`：仅验证用户名密码（含未注册用户常量时间 PBKDF2 虚拟校验防枚举），不建立长连接会话租约，也不要求用户当前持有可用授权；通过后签发 5 分钟（`300s`）短效 `auth_token`（以 SHA-256 哈希存于 `ctx.live` 并绑定 `user.token_version`，改密或重置密码立即失效）并返回名下全部授权状态摘要。
-   - 自助动作 `claim_license`、`renew_license`、`self_unbind` / `unbind` 与 `change_password` 均同时支持凭短效 `auth_token`（预登录态）或有效账号会话调用，解决「设备满/授权到期导致无法登录自助处理」的死锁。
+   - 自助动作 `claim_license`、`renew_license`、`self_unbind` / `unbind`（后续精简已并入 `unbind`）与 `change_password` 均同时支持凭短效 `auth_token`（预登录态）或有效账号会话调用，解决「设备满/授权到期导致无法登录自助处理」的死锁。
    - `public.login` 专注 AuthZ 判定与实时租约签发：仅当卡密有效或用户选中（或自动择优）有效归属授权时，才建立 `traaauth/3` 长连接并占用并发名额；已归属账号的卡密禁止再走 `key` 直登，防止绕过账号封禁与审计归属。
 
 4. **防白嫖严格同规格续期与防爆破限流**
    - 废弃语义模糊的 `public.redeem`，拆分为两个显式动作：
      - `claim_license`：将未激活且无主的卡密绑定至当前账号作为一条独立授权。
-     - `renew_license`：消耗一张未激活且无主的卡密为指定归属授权顺延时长（或升级为永久），源卡密标记 `renewed_into`（状态变为 `renewed`）。**严格校验规格一致**：若任一方关联 `card_type_id`，则两者 `card_type_id` 必须完全一致；否则 `max_devices` 与 `entitlements` 集合必须完全一致，不一致返回 `409` 引导改用 `claim_license`。
+     - `renew_license`：消耗一张未激活且无主的卡密为指定归属授权顺延时长（或升级为永久），源卡密标记 `renewed_into`（状态变为 `renewed`）。**严格校验规格一致**：双方 `card_type_id` 必须完全一致（当前实现已收敛为仅校验 `card_type_id`），不一致返回 `409` 引导改用 `claim_license`。
    - 宿主运行时 [`core/runtime.lua`](../../server/src/core/runtime.lua) 为 `ctx.live.set(key, value, ttl, on_reject?)` 增加可选 `on_reject` 参数（单次请求最多 4 条）：当业务以 `4xx` 拒绝并回滚事务时，仍按需提交标记的临时状态。模板据此实现按用户名防爆破（300 秒内连续失败 8 次锁定 300 秒，返回 `429`）以及按来源 IP 注册限流（3600 秒内最多 10 次，返回 `429`）。
 
 5. **明确纯在线网络验证定位**
-   - TraaAuth 定位为**纯在线实时网络验证系统**：所有授权均依托 `traaauth/3` 双向加密长连接与短窗口实时续验租约生效，支持秒级封禁、停用卡种联动拦截、并发席位精确回收与服务端主动下推指令。
+   - TraaAuth 定位为**纯在线实时网络验证系统**：所有授权均依托 `traaauth/3` 双向加密长连接与短窗口实时续验租约生效，支持秒级封禁、停用卡种联动拦截、并发席位精确回收与服务端主动关闭会话。
    - 本项目**刻意不做离线签名租约 / 离线证书验证**，避免引入终端本地时钟篡改、吊销不可控延迟以及离线公钥轮换与客户端重打包等复杂度；需要断网继续运行的场景不属于本系统目标边界。
 
 ## 影响与权衡

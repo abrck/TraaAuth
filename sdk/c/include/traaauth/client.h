@@ -1,15 +1,8 @@
 #ifndef TRAAAUTH_CLIENT_H
 #define TRAAAUTH_CLIENT_H
 
-typedef struct traa_handler {
-    char name[65];
-    traa_handler_fn fn;
-    void* user;
-    struct traa_handler* next;
-} traa_handler;
-
 typedef struct traa_control {
-    int id, confirm;
+    int id;
     long long start;
     struct traa_control* next;
 } traa_control;
@@ -27,7 +20,6 @@ struct traa_client {
     traa_config cfg;
     int timeout_ms;
     traa_wire wire;
-    traa_handler* handlers;
     traa_control* controls;
     traa_pending* pending;
     int next_id, started, had_session;
@@ -400,16 +392,14 @@ static int traa_exchange(traa_client* c, const char* action,
     return rc;
 }
 
-static int traa_submit_ctrl(traa_client* c, int confirm,
-                            const char* input_json) {
+static int traa_submit_ctrl(traa_client* c, const char* input_json) {
     traa_control* job= (traa_control*)TRAA_MALLOC(sizeof(*job));
     if (!job)
         return TRAA_SYSTEM;
-    job->confirm= confirm;
     job->start= traa_now_ms();
     traa_mutex_lock(&c->wlock);
     job->id= traa_next_id(c);
-    int rc= traa_send_req(c, confirm ? "confirm" : "reply", input_json, job->id,
+    int rc= traa_send_req(c, "confirm", input_json, job->id,
                           job->start + c->timeout_ms);
     traa_mutex_unlock(&c->wlock);
     if (rc) {
@@ -421,151 +411,10 @@ static int traa_submit_ctrl(traa_client* c, int confirm,
     return TRAA_OK;
 }
 
-static traa_handler* traa_find_handler(traa_client* c, const char* name) {
-    for (traa_handler* h= c->handlers; h; h= h->next)
-        if (!strcmp(h->name, name))
-            return h;
-    return NULL;
-}
-
-static int traa_dispatch_one(traa_client* c, const char* item, int ilen,
-                             int notify, traa_jbuf* reply_out) {
-    char method[65], call_id[128];
-    if (traa_json_obj_str(item, ilen, "method", method, sizeof(method)) <= 0 ||
-        !traa_name_ok(method))
-        return TRAA_VERIFY;
-    if (!notify &&
-        traa_json_obj_str(item, ilen, "id", call_id, sizeof(call_id)) <= 0)
-        return TRAA_VERIFY;
-    const char* pp= NULL;
-    int plen= 0;
-    if (traa_json_find_last(item, ilen, "params", &pp, &plen) !=
-        MJSON_TOK_OBJECT)
-        return TRAA_VERIFY;
-    if (!traa_authorized(c))
-        return TRAA_SESSION;
-
-    traa_mutex_lock(&c->lock);
-    traa_handler* h= traa_find_handler(c, method);
-    traa_handler_fn fn= h ? h->fn : NULL;
-    void* user= h ? h->user : NULL;
-    traa_mutex_unlock(&c->lock);
-
-    char* pcopy= NULL;
-    if (fn) {
-        pcopy= (char*)TRAA_MALLOC((size_t)plen + 1);
-        if (!pcopy)
-            return TRAA_SYSTEM;
-        memcpy(pcopy, pp, (size_t)plen);
-        pcopy[plen]= '\0';
-    }
-    const char* text= fn ? fn(pcopy, user) : NULL;
-    if (notify) {
-        TRAA_FREE(pcopy);
-        return TRAA_OK;
-    }
-    size_t tlen= text ? strlen(text) : 0;
-    int valid=
-        tlen > 0 && tlen <= 15 * 1024 && traa_json_valid_object(text, tlen);
-    if (valid) {
-        mjson_printf(traa_jbuf_fn, reply_out, "{\"id\":%Q,\"result\":%.*s}",
-                     call_id, (int)tlen, text);
-    } else {
-        const char* reason= !fn                ? "not registered"
-                            : !text            ? "no reply"
-                            : tlen > 15 * 1024 ? "result too large"
-                                               : "invalid reply";
-        mjson_printf(traa_jbuf_fn, reply_out, "{\"id\":%Q,\"error\":%Q}",
-                     call_id, reason);
-    }
-    TRAA_FREE(pcopy);
-    return reply_out->err ? TRAA_SYSTEM : TRAA_OK;
-}
-
-static int traa_handle_batch(traa_client* c, const char* msg, int mlen) {
-    const char* ap= NULL;
-    int alen= 0;
-    if (traa_json_find_last(msg, mlen, "items", &ap, &alen) != MJSON_TOK_ARRAY)
-        return TRAA_VERIFY;
-    int off= 0, voff= 0, vlen= 0, vtype= 0, count= 0;
-    while ((off= mjson_next(ap, alen, off, NULL, NULL, &voff, &vlen, &vtype)) !=
-           0) {
-        if (vtype != MJSON_TOK_OBJECT || ++count > 16)
-            return TRAA_VERIFY;
-    }
-    if (!count)
-        return TRAA_VERIFY;
-
-    traa_jbuf batch= {0};
-    mjson_printf(traa_jbuf_fn, &batch, "{\"items\":[");
-    int in_batch= 0, rc= TRAA_OK;
-    off= 0;
-    while ((off= mjson_next(ap, alen, off, NULL, NULL, &voff, &vlen, &vtype)) !=
-           0) {
-        const char* item= ap + voff;
-        char type[16];
-        if (traa_json_obj_str(item, vlen, "type", type, sizeof(type)) <= 0) {
-            rc= TRAA_VERIFY;
-            break;
-        }
-        int notify= !strcmp(type, "notify");
-        if (!notify && strcmp(type, "call")) {
-            rc= TRAA_VERIFY;
-            break;
-        }
-        traa_jbuf one= {0};
-        rc= traa_dispatch_one(c, item, vlen, notify, &one);
-        if (rc) {
-            TRAA_FREE(one.ptr);
-            break;
-        }
-        if (notify) {
-            TRAA_FREE(one.ptr);
-            continue;
-        }
-        if (one.len + 12 > 16384) {
-            char cid[128]= {0};
-            traa_json_obj_str(item, vlen, "id", cid, sizeof(cid));
-            TRAA_FREE(one.ptr);
-            memset(&one, 0, sizeof(one));
-            mjson_printf(traa_jbuf_fn, &one,
-                         "{\"id\":%Q,\"error\":\"result too large\"}", cid);
-        }
-        if (batch.len + one.len + 4 > 16384 && in_batch) {
-            mjson_printf(traa_jbuf_fn, &batch, "]}");
-            rc= batch.err ? TRAA_SYSTEM : traa_submit_ctrl(c, 0, batch.ptr);
-            TRAA_FREE(batch.ptr);
-            memset(&batch, 0, sizeof(batch));
-            if (rc) {
-                TRAA_FREE(one.ptr);
-                break;
-            }
-            mjson_printf(traa_jbuf_fn, &batch, "{\"items\":[");
-            in_batch= 0;
-        }
-        mjson_printf(traa_jbuf_fn, &batch, "%s%.*s", in_batch ? "," : "",
-                     (int)one.len, one.ptr);
-        in_batch++;
-        TRAA_FREE(one.ptr);
-        if (batch.err) {
-            rc= TRAA_SYSTEM;
-            break;
-        }
-    }
-    if (!rc && in_batch) {
-        mjson_printf(traa_jbuf_fn, &batch, "]}");
-        rc= batch.err ? TRAA_SYSTEM : traa_submit_ctrl(c, 0, batch.ptr);
-    }
-    TRAA_FREE(batch.ptr);
-    return rc;
-}
-
 static int traa_handle_message(traa_client* c, const char* msg, int mlen) {
     char type[16];
     if (traa_json_obj_str(msg, mlen, "type", type, sizeof(type)) <= 0)
         return TRAA_VERIFY;
-    if (!strcmp(type, "batch"))
-        return traa_handle_batch(c, msg, mlen);
     if (!strcmp(type, "closed")) {
         int64_t code= 0;
         return traa_json_obj_i64(msg, mlen, "status", &code) && code >= 400 &&
@@ -612,7 +461,7 @@ static int traa_handle_message(traa_client* c, const char* msg, int mlen) {
     else
         mjson_printf(traa_jbuf_fn, &jb, "{\"challenge\":%Q}", ch);
     crypto_wipe(proof, sizeof(proof));
-    int rc= jb.err || !jb.ptr ? TRAA_SYSTEM : traa_submit_ctrl(c, 1, jb.ptr);
+    int rc= jb.err || !jb.ptr ? TRAA_SYSTEM : traa_submit_ctrl(c, jb.ptr);
     TRAA_FREE(jb.ptr);
     return rc;
 }
@@ -631,22 +480,15 @@ static int traa_complete(traa_client* c, const char* msg, int mlen, int* done) {
         *p= job->next;
         char* data= NULL;
         int rc= traa_parse_response(msg, mlen, &data, NULL);
-        if (job->confirm) {
-            if (!rc) {
-                long long old= traa_a64_load(&c->deadline);
-                long long end= traa_expiry(data, (int)strlen(data), job->start);
-                long long now= traa_now_ms();
-                if (!end)
-                    rc= TRAA_VERIFY;
-                else if (old <= now || end <= now ||
-                         !traa_a64_cas(&c->deadline, &old, end))
-                    rc= TRAA_SESSION;
-            }
-        } else if (rc == 409) {
-            rc= TRAA_OK;
-        } else if (!rc &&
-                   !traa_json_obj_true(data, (int)strlen(data), "accepted")) {
-            rc= TRAA_VERIFY;
+        if (!rc) {
+            long long old= traa_a64_load(&c->deadline);
+            long long end= traa_expiry(data, (int)strlen(data), job->start);
+            long long now= traa_now_ms();
+            if (!end)
+                rc= TRAA_VERIFY;
+            else if (old <= now || end <= now ||
+                     !traa_a64_cas(&c->deadline, &old, end))
+                rc= TRAA_SESSION;
         }
         TRAA_FREE(data);
         TRAA_FREE(job);
@@ -863,11 +705,6 @@ TRAA_API void traa_destroy(traa_client* c) {
     if (!c)
         return;
     traa_logout(c);
-    while (c->handlers) {
-        traa_handler* next= c->handlers->next;
-        TRAA_FREE(c->handlers);
-        c->handlers= next;
-    }
     traa_mutex_destroy(&c->lock);
     traa_mutex_destroy(&c->wlock);
     TRAA_FREE((void*)c->cfg.url);
@@ -1031,8 +868,7 @@ TRAA_API int traa_authenticate(traa_client* c, const traa_auth_opts* opts,
 
 TRAA_API int traa_call(traa_client* c, const char* action, const char* json,
                        char** json_out) {
-    static const char* reserved[]= {"login", "logout", "unbind", "confirm",
-                                    "reply"};
+    static const char* reserved[]= {"login", "logout", "unbind", "confirm"};
     if (!json_out)
         return traa_finish_front(c, TRAA_INVALID);
     *json_out= NULL;
@@ -1071,28 +907,6 @@ TRAA_API int traa_get_vars(traa_client* c, const char* key, char** json_out) {
                                : traa_preauth_call(c, "vars", jb.ptr, json_out);
     TRAA_FREE(jb.ptr);
     return rc;
-}
-
-TRAA_API int traa_on(traa_client* c, const char* method, traa_handler_fn fn,
-                     void* user) {
-    if (!c || !traa_name_ok(method) || !fn)
-        return traa_finish_front(c, TRAA_INVALID);
-    traa_mutex_lock(&c->lock);
-    traa_handler* h= traa_find_handler(c, method);
-    if (!h) {
-        h= (traa_handler*)TRAA_MALLOC(sizeof(*h));
-        if (!h) {
-            traa_mutex_unlock(&c->lock);
-            return traa_finish_front(c, TRAA_SYSTEM);
-        }
-        traa_strcopy(h->name, sizeof(h->name), method);
-        h->next= c->handlers;
-        c->handlers= h;
-    }
-    h->fn= fn;
-    h->user= user;
-    traa_mutex_unlock(&c->lock);
-    return traa_finish_front(c, TRAA_OK);
 }
 
 #endif

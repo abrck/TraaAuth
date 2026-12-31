@@ -55,7 +55,7 @@ Electron 桌面端 / 同源 WebUI
     └── *    /api/apps/:id/files/*      软件项目文件树、读写、移动、删除与分片上传
 
 终端 C11 SDK
-    └── GET  /api/realtime              升级 traaauth/3 加密长连接 → 公开动作与内部推送
+    └── GET  /api/realtime              升级 traaauth/3 加密长连接 → 公开动作与心跳续验/会话关闭
                                                       ↓
                                           当前软件 Lua 沙箱与 Tarantool 事务
                                             ├── ctx.data 持久 KV 记录
@@ -95,7 +95,7 @@ Electron 桌面端 / 同源 WebUI
 | [core/wire.lua](../server/src/core/wire.lua) | 服务端 OpenSSL EVP 加密原语、HPKE 会话派生与 `traaauth/3` 帧编解码 |
 | [core/events.lua](../server/src/core/events.lua) | 持久化服务器运行日志（`system_events`，2000 条）与独立安全审计日志（`security_audit`，10000 条） |
 | [core/fs.lua](../server/src/core/fs.lua) | 安全路径校验、文件名白名单、原子写盘与分片上传原语 |
-| [core/projects.lua](../server/src/core/projects.lua) | 模板复制、软件项目文件索引、热加载与变更等待广播 |
+| [core/projects.lua](../server/src/core/projects.lua) | 模板复制、软件项目文件索引、热加载与文件快照 |
 | [core/runtime.lua](../server/src/core/runtime.lua) | 项目试装校验、沙箱执行（指令/堆预算）、声明式权限缓存与诊断收集 |
 | [templates/config.lua](../server/templates/config.lua) | 新软件默认选项、`settings` 校验与 `before_manage` 前置策略 |
 | [templates/backend/main.lua](../server/templates/backend/main.lua) | 组合新软件的 `manage`、`permissions`、`public` 与 `internal` 操作表 |
@@ -110,6 +110,6 @@ Electron 桌面端 / 同源 WebUI
 - [ADR-0002：从单路由 `/api/manage` 迁移至 RESTful 管理 API 与声明式权限](adr/0002-restful-management-api-and-declarative-permissions.md)
 - [ADR-0003：保留 Electron 与同源 WebUI 双端，并以 `HostAdapter` 统一宿主边界](adr/0003-unified-host-adapter-for-electron-and-web.md)
 - [ADR-0004：统一身份与授权模型、正交策略配置及 AuthN/AuthZ 分离](adr/0004-unified-identity-and-entitlement-model.md)
-- [ADR-0005：纯在线防破解体系、可靠 Webhook 投递、原生二级索引与安全审计](adr/0005-online-anti-crack-and-reliability-primitives.md)
+- [ADR-0005：纯在线防破解体系、原生二级索引与安全审计](adr/0005-online-anti-crack-and-reliability-primitives.md)
 
 [开发指南](DEVELOPING.md) · [软件可编辑手册](EDITING-GUIDE.md) · [接口参考](../server/API.md) · [发布步骤](RELEASE.md)

@@ -11,22 +11,6 @@
         }                                                                      \
     } while (0)
 
-int register_version(traa_client* client, traa_handler_fn fn);
-
-static const char* echo_cb(const char* params, void* user) {
-    (void)user;
-    return params;
-}
-static const char* notice_cb(const char* params, void* user) {
-    if (!strcmp(params, "{}"))
-        (*(int*)user)++;
-    return "{}";
-}
-static const char* version_cb(const char* params, void* user) {
-    (void)params;
-    return (const char*)user;
-}
-
 static int hex_decode(const char* hex, unsigned char* out, size_t out_len) {
     if (strlen(hex) != out_len * 2)
         return 0;
@@ -266,24 +250,6 @@ static int json_and_protocol_cases(traa_client* c) {
     const char* non_hex= "{\"type\":\"verify\",\"challenge\":\"zz\"}";
     CHECK(traa_handle_message(c, non_hex, (int)strlen(non_hex)) == TRAA_VERIFY);
 
-    CHECK(traa_on(c, "9bad", echo_cb, NULL) == TRAA_INVALID);
-    CHECK(traa_on(c, "version", echo_cb, NULL) == TRAA_OK);
-    CHECK(register_version(c, NULL) == TRAA_INVALID);
-    CHECK(!strcmp(traa_last_error(c), traa_strerror(TRAA_INVALID)));
-    CHECK(register_version(c, version_cb) == TRAA_OK && !*traa_last_error(c));
-
-    int notices= 0;
-    CHECK(traa_on(c, "notice", notice_cb, &notices) == TRAA_OK);
-    const char* batch=
-        "{\"type\":\"batch\",\"items\":["
-        "{\"type\":\"notify\",\"method\":\"notice\",\"params\":{}},"
-        "{\"type\":\"notify\",\"method\":\"unknown\",\"params\":{}},"
-        "{\"type\":\"notify\",\"method\":\"notice\",\"params\":{}}]}";
-    traa_a64_store(&c->deadline, traa_now_ms() + 5000);
-    CHECK(traa_handle_message(c, batch, (int)strlen(batch)) == TRAA_OK &&
-          notices == 2);
-    traa_a64_store(&c->deadline, 0);
-
     char* out= NULL;
     CHECK(traa_call(c, "test", "{}", &out) == TRAA_SESSION && !out);
     CHECK(traa_call(c, "test", "{\"session\":null}", &out) == TRAA_INVALID);
@@ -326,7 +292,7 @@ int main(void) {
     if (crypto_cases())
         return 1;
 
-    puts("C11 stb/sokol SDK: mjson, Monocypher RFC vectors, HPKE, multi-TU "
-         "and lifecycle OK");
+    puts("C11 stb/sokol SDK: mjson, Monocypher RFC vectors, HPKE and "
+         "lifecycle OK");
     return 0;
 }

@@ -94,7 +94,7 @@ function route.register(listener, http)
         end, request)
     end)
 
-    -- 获取软件工作区快照（支持 ?version=...&watch=1&index_only=1）
+    -- 获取软件工作区快照（支持 ?version=...&index_only=1）
     listener:route({ path = "/api/apps/:id/files", method = "GET" }, function(request)
         return http.reply(function(req)
             local session, id, reason = require_app_session(http, req, false)
@@ -103,7 +103,6 @@ function route.register(listener, http)
             end
             return projects.snapshot(id, {
                 version = req:query_param("version"),
-                watch = http.query_bool(req, "watch"),
                 index_only = http.query_bool(req, "index_only"),
             })
         end, request)

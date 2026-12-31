@@ -226,9 +226,8 @@ function shield.check_env(ctx)
     return nil
 end
 
--- 校验心跳远程完整性证明：
--- 支持随机区间抽检、摘要白名单与纯挑战，并支持可选 attest_env（如 "v0d0h0"）密码学绑定环境信号。
-function shield.verify_attestation(ctx, nonce, proof, probe, attest_env)
+-- 校验心跳远程完整性证明：支持随机区间抽检、摘要白名单与纯挑战。
+function shield.verify_attestation(ctx, nonce, proof, probe)
     if type(nonce) ~= "string" or nonce == "" or type(proof) ~= "string" or #proof ~= 64 then
         return false
     end
@@ -236,25 +235,8 @@ function shield.verify_attestation(ctx, nonce, proof, probe, attest_env)
     if secret == "" then
         return false
     end
-    local env_prefix = ""
-    if attest_env ~= nil then
-        if type(attest_env) ~= "string" or not attest_env:match("^v[01]d[01]h[01]$") then
-            return false
-        end
-        if ctx.settings.block_vm == true and attest_env:sub(2, 2) == "1" then
-            return false
-        end
-        if
-            ctx.settings.block_debugger == true
-            and (attest_env:sub(4, 4) == "1" or attest_env:sub(6, 6) == "1")
-        then
-            return false
-        end
-        env_prefix = ":" .. attest_env
-    end
     if type(probe) == "table" and type(probe.digest) == "string" and probe.digest ~= "" then
         local payload = nonce
-            .. env_prefix
             .. ":"
             .. tostring(probe.offset)
             .. ":"
@@ -267,7 +249,7 @@ function shield.verify_attestation(ctx, nonce, proof, probe, attest_env)
     if type(digests) == "table" and #digests > 0 then
         for _, digest in ipairs(digests) do
             if type(digest) == "string" and digest ~= "" then
-                local expected = ctx.hmac_sha256(secret, nonce .. env_prefix .. ":" .. digest)
+                local expected = ctx.hmac_sha256(secret, nonce .. ":" .. digest)
                 if ct_equal(proof, expected) then
                     return true
                 end
@@ -275,7 +257,7 @@ function shield.verify_attestation(ctx, nonce, proof, probe, attest_env)
         end
         return false
     end
-    return ct_equal(proof, ctx.hmac_sha256(secret, nonce .. env_prefix))
+    return ct_equal(proof, ctx.hmac_sha256(secret, nonce))
 end
 
 return shield

@@ -109,7 +109,7 @@ export function SdkIntegrationSection({ appId }: { appId: string }) {
   const [address, setAddress] = useState(() =>
     (traa.serverUrl || 'http://127.0.0.1:8080').replace(/:\d+$/, ':8081')
   )
-  const [snippets, setSnippets] = useState<{ url?: string; c11?: string } | null>(null)
+  const [snippets, setSnippets] = useState<{ c11?: string } | null>(null)
   const [snippetError, setSnippetError] = useState<string | null>(null)
   const [flowTab, setFlowTab] = useState<'key' | 'password' | 'vars'>('key')
   const snippetSeqRef = useRef(0)
@@ -133,7 +133,7 @@ export function SdkIntegrationSection({ appId }: { appId: string }) {
     const seq = ++snippetSeqRef.current
     setSnippetError(null)
     try {
-      const res = await traa.invoke<{ url?: string; c11?: string }>('integration', {
+      const res = await traa.invoke<{ c11?: string }>('integration', {
         address: address.trim(),
         ...(traa.managementPort ? { management_port: traa.managementPort } : {})
       })

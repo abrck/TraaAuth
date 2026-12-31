@@ -90,16 +90,11 @@ end
 local function matches_card(
     card,
     status,
-    duration,
-    since,
     search_lower,
     card_type_filter,
     owner_filter
 )
-    local hours = card.hours or 0
     return (not status or card.status == status)
-        and (not duration or hours == duration)
-        and (not since or card.created >= since)
         and (not card_type_filter or card.card_type_id == card_type_filter)
         and (not owner_filter or card.owner == owner_filter)
         and (
@@ -132,12 +127,7 @@ local function licenses(ctx)
     if status ~= nil and not statuses[status] then
         ctx.reject(400, "筛选条件无效")
     end
-    local duration = input.duration
-    if
-        not validate.is_int(limit, 1, 20)
-        or (input.since ~= nil and type(input.since) ~= "number")
-        or (duration ~= nil and type(duration) ~= "number")
-    then
+    if not validate.is_int(limit, 1, 20) then
         ctx.reject(400, "筛选条件无效")
     end
     local card_type_filter = optional_short_string(ctx, input.card_type_id, 32)
@@ -156,8 +146,6 @@ local function licenses(ctx)
                 matches_card(
                     card,
                     status,
-                    duration,
-                    input.since,
                     search,
                     card_type_filter,
                     owner_filter
@@ -190,8 +178,6 @@ local function licenses(ctx)
                 matches_card(
                     card,
                     status,
-                    duration,
-                    input.since,
                     search,
                     card_type_filter,
                     owner_filter

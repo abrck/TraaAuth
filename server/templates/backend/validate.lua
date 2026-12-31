@@ -140,11 +140,6 @@ function validate.apply_common_props(ctx, target, input, max_devices, opts)
             ctx.reject(403, "所选卡种已停用")
         end
         target.card_type_id = ct.id
-        if opts.sync_card_type_entitlements then
-            target.entitlements = (type(ct.entitlements) == "table" and #ct.entitlements > 0)
-                    and ct.entitlements
-                or nil
-        end
     end
 end
 

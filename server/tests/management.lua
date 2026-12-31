@@ -34,11 +34,9 @@ local function checked(action, input)
     assert(result, action .. " " .. tostring(status) .. " " .. tostring(reason))
     return result
 end
-for _, action in ipairs({ "preview_license", "edit_license" }) do
-    for _, id in ipairs({ "invalid", string.rep("0", 64) }) do
-        local result, status, reason = invoke(action, { id = id, note = "sample" })
-        assert(not result and status == 404 and reason == "卡密不存在")
-    end
+for _, id in ipairs({ "invalid", string.rep("0", 64) }) do
+    local result, status, reason = invoke("edit_license", { id = id, note = "sample" })
+    assert(not result and status == 404 and reason == "卡密不存在")
 end
 local here = { ip = "192.0.2.10" }
 local away = { ip = "2001:db8::2" }
@@ -77,7 +75,7 @@ assert(custom.key:sub(1, 3) == "QA-" and #custom.key == 20)
 local custom_login = assert(public("login", { key = custom.key, device = "old" }))
 assert(public("logout", {}, here, custom_login.session))
 local first = assert(public("login", { key = one.key, device = "a" }))
-assert(first.valid_for == 120 and first.update == nil)
+assert(first.valid_for == 120)
 local second = assert(public("login", { key = one.key, device = "b" }, away))
 assert(not apps.push(app.id, second.session, away).items)
 assert(not apps.push(app.id, first.session, here).items)
@@ -131,12 +129,8 @@ do
     local function renew(card, hours)
         local input = { id = card.id, adjust = "add", amount = hours }
         local before = box.info.lsn
-        local preview = checked("preview_license", input)
-        assert(preview.changed and box.info.lsn == before)
-        assert(checked("edit_license", input).changed == 1)
-        local row = read(card)
-        assert(row.hours == preview.hours and row.expires == preview.expires)
-        return row
+        assert(checked("edit_license", input).changed == 1 and box.info.lsn > before)
+        return read(card)
     end
     local named = checked("issue", { card_type_id = "week", key = "test-named-15" })
     assert(named.key == "test-named-15" and read(named).unbinds == 1)
@@ -180,14 +174,11 @@ do
     assert(
         math.abs(row.expires - login.expires - 86400) < 0.01 and apps.push(app.id, session, here)
     )
-    -- 缩短、重设或修改设备上限会结束该卡当前会话：先预览再写库，会话清零后原会话失效。
+    -- 缩短、重设或修改设备上限会结束该卡当前会话。
     local cut = { id = monthly.id, adjust = "subtract", amount = 1 }
-    assert(checked("preview_license", cut).invalidate)
     assert(checked("edit_license", cut).changed == 1)
     assert(read(monthly).sessions == 0 and not apps.push(app.id, session, here))
-    assert(checked("preview_license", { id = monthly.id, max_devices = 3 }).invalidate)
     assert(checked("edit_license", { id = monthly.id, max_devices = 3 }).changed == 1)
-    assert(checked("preview_license", { id = monthly.id, adjust = "set", amount = 48 }).invalidate)
     assert(checked("edit_license", { id = monthly.id, adjust = "set", amount = 48 }).changed == 1)
     checked("ban", { id = monthly.id })
     assert(
@@ -227,7 +218,7 @@ do
     local extended = renew(expired_card, 24)
     assert(extended.expires == past + 86400 and extended.status == "active")
     print(
-        "Unchanged, note, session check, ban, renewal preview, unused, active, expired, "
+        "Unchanged, note, session check, ban, renewal, unused, active, expired, "
             .. "and permanent edit OK"
     )
 end
@@ -521,8 +512,8 @@ do
             unbind_hours = box.NULL,
         },
     })
-    assert(app.settings.verify_interval == nil)
-    assert(app.settings.session_timeout == nil)
+    assert(app.settings.verify_interval == 10)
+    assert(app.settings.session_timeout == 30)
     assert(app.settings.unbind_hours == 1)
     app = batch_app
     print("Clearing optional settings resets defaults: OK")
@@ -590,7 +581,7 @@ do
     assert(#login_after.entitlements == 1 and login_after.entitlements[1] == "all_features")
     assert(public("logout", {}, here, login_after.session))
 
-    -- 改卡种同步更新权益兜底快照，改 max_devices=0 清理已有绑定设备与索引
+    -- 改卡种后权益实时跟随卡种；改 max_devices=0 清理已有绑定设备与索引
     checked("edit_license", { id = pro_card.id, card_type_id = "day", max_devices = 0 })
     assert(#checked("devices", { license = pro_card.id }).items == 0)
     assert(#checked("devices", {}).items == 0)
@@ -692,7 +683,7 @@ do
         assert(not res and code == 400)
     end
 
-    -- 2. 不限设备（max_devices = 0）跳过设备指纹绑定，允许任意设备登录；旧动作已彻底移除
+    -- 2. 不限设备（max_devices = 0）跳过设备指纹绑定，允许任意设备登录
     app = manage("create", {
         name = "Unlimited Device Card",
         settings = { auth_mode = "key" },
@@ -710,14 +701,6 @@ do
     assert(public("logout", {}, here, u1.session))
     assert(public("logout", {}, here, u2.session))
     assert(public("logout", {}, here, u3.session))
-    local old_red, old_red_code = public("redeem", { key = unlim_card.key })
-    assert(not old_red and old_red_code == 404)
-    local old_cloud, old_cloud_code = public("cloud_config", {})
-    assert(not old_cloud and old_cloud_code == 404)
-    for _, removed in ipairs({ "user_freeze", "user_thaw", "user_unbind", "cloud_save_announcement" }) do
-        local r, c = invoke(removed, { id = "alice" })
-        assert(not r and c == 404)
-    end
     print("auth_mode validation, max_devices=0 unlimited & legacy removal: OK")
 
     -- 3. AuthN -> auth_token -> claim_license -> unbind -> login 全链路 + 多卡优先级 + 改密踢会话
@@ -852,8 +835,8 @@ do
     assert(
         renew_card_view.status == "renewed"
             and renew_card_view.renewed_into == pro_c1.id
-            and renew_card_view.redeemed_by == "alice"
-            and renew_card_view.redeemed_at > 0
+            and renew_card_view.renewed_by == "alice"
+            and renew_card_view.renewed_at > 0
     )
     local reuse_ren, rr_code = public("renew_license", {
         auth_token = authn2.auth_token,

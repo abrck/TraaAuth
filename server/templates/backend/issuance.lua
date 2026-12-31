@@ -50,8 +50,6 @@ end
 
 local card_prop_opts = {
     card_type = true,
-    allow_entitlements = false,
-    sync_card_type_entitlements = true,
     metadata_size_msg = "单张卡密元数据不能超过 2 KiB",
 }
 
@@ -101,7 +99,6 @@ local function apply_card_type_defaults(ctx, input)
         prefix = ct.prefix or "",
         max_devices = ct.max_devices ~= nil and ct.max_devices or 1,
         unbinds = ct.unbinds ~= nil and ct.unbinds or 1,
-        entitlements = ct.entitlements,
         note = (input.note ~= nil and input.note ~= "") and input.note or nil,
         owner = input.owner,
         key = input.key,
@@ -133,9 +130,6 @@ local function generate(ctx, count, spec_override)
             owner = owner,
         }
         properties(ctx, card, effective)
-        if type(effective.entitlements) == "table" and #effective.entitlements > 0 then
-            card.entitlements = effective.entitlements
-        end
         local key, id
         if specified then
             key, id = checked_key(ctx, input.key)

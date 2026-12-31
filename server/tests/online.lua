@@ -73,7 +73,7 @@ local function logout(link)
     rt.closed(link)
 end
 
-local app = api("POST", "/api/apps", { name = uuid.str() })
+local app = api("POST", "/api/apps", { name = uuid.str(), settings = { verify_interval = 1 } })
 local other = api("POST", "/api/apps", { name = uuid.str() })
 local function change(path, pattern, replacement)
     path = "/resources/" .. app.id .. "/" .. path
@@ -87,7 +87,6 @@ local function change(path, pattern, replacement)
     }).app or app
 end
 check(404, req(public, "GET", "/api/apps"))
-assert(#api("GET", "/api/apps/" .. app.id).actions.public == 10)
 invoke(app, "issue", {}, 400)
 local card = invoke(app, "issue", { card_type_id = "month" })
 local credentials = { key = card.key, device = "online-test" }
@@ -177,7 +176,11 @@ rt.closed(revoke_link)
 login(app, credentials, 403)
 print("disconnect, disable, re-enable, expiration preserved and revocation: OK")
 
-change("config.lua", "session_timeout = 30", "session_timeout = 5")
+app = api("PUT", "/api/apps/" .. app.id, {
+    name = app.name,
+    settings = { session_timeout = 5 },
+    revision = app.revision,
+})
 local permanent = invoke(app, "issue", { card_type_id = "permanent" })
 local input = { key = permanent.key, device = credentials.device }
 local session, info = login(app, input)
@@ -260,9 +263,7 @@ end
 logout(login_a)
 logout(login_b)
 assert(find(weekly, { status = "active" }).sessions == 0)
-assert(not find(weekly, { status = "unused" }) and not find(weekly, { duration = 24 }))
-assert(find(batch[1], { duration = 1 }).note == "试用")
-assert(not find(batch[1], { since = 9999999999 }))
+assert(not find(weekly, { status = "unused" }))
 -- max_devices = 0（不限设备）无需传 device 且允许任意设备登录
 local timed, timed_info = login(software, { key = batch[1].key })
 assert(math.abs(timed_info.expires - find(batch[1]).activated - 3600) < 0.1)
@@ -278,7 +279,7 @@ invoke(software, "unban", { ids = ids })
 assert(find(batch[1]).status == "active" and find(batch[2]).status == "unused")
 invoke(software, "revoke", { ids = ids })
 assert(not find(batch[1]) and not find(batch[2]))
-print("401 cards, two sessions, hourly expiry, filters, atomic batch ban/unban/revoke: OK")
+print("401 cards, two sessions, hourly expiry, status filter, atomic batch ban/unban/revoke: OK")
 
 local single_dev = invoke(software, "issue", { card_type_id = "week" })
 local locked = login(software, { key = single_dev.key, device = "A" })

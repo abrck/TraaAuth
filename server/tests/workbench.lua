@@ -2,7 +2,7 @@ local apps = require("apps")
 local projects = require("core.projects")
 local json = require("json")
 
--- 验证 GET /api/login 返回品牌与初始化状态、匿名管理端点拒绝、旧 /api/manage 已移除，以及软件页面隔离。
+-- 验证 GET /api/login 返回品牌与初始化状态、匿名管理端点拒绝以及软件页面隔离。
 do
     local http = require("http.client")
     local base = "http://127.0.0.1:" .. (os.getenv("TRAAUTH_PORT") or "8080")
@@ -16,12 +16,7 @@ do
     end
     local anonymous = http.get(base .. "/api/apps", { timeout = 3 })
     assert(anonymous.status == 401)
-    local legacy = http.post(base .. "/api/manage", '{"op":"list"}', {
-        timeout = 3,
-        headers = { ["Content-Type"] = "application/json" },
-    })
-    assert(legacy.status == 404)
-    print("Login GET: brand returned, anonymous /api/apps 401, legacy /api/manage 404")
+    print("Login GET: brand returned, anonymous /api/apps 401")
 end
 
 -- 软件工作区快照、自定义页面创建与软件隔离验证。

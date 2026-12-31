@@ -183,7 +183,6 @@ export function EditUserDialog({
   const traa = useTraa()
   const [password, setPassword] = useState('')
   const [note, setNote] = useState('')
-  const [banned, setBanned] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -192,7 +191,6 @@ export function EditUserDialog({
     setError(null)
     setPassword('')
     setNote(user.note || '')
-    setBanned(user.status === 'banned' || Boolean(user.banned))
   }, [user])
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -203,8 +201,7 @@ export function EditUserDialog({
     try {
       const payload: Record<string, unknown> = {
         id: user.id,
-        note,
-        banned
+        note
       }
       if (password) payload.password = password
       await traa.invoke('edit_user', payload)
@@ -224,7 +221,7 @@ export function EditUserDialog({
         <DialogHeader>
           <DialogTitle>编辑账号 · {user?.username}</DialogTitle>
           <DialogDescription>
-            重置密码或封禁账号会立即断开该账号的在线会话。如需调整授权时长或设备限额，请编辑其归属卡密。
+            重置密码会立即断开该账号的在线会话。如需封禁账号或调整授权时长、设备限额，请使用对应操作。
           </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
@@ -246,18 +243,6 @@ export function EditUserDialog({
                 value={note}
                 onChange={(e) => setNote(e.target.value)}
               />
-            </Field>
-            <Field
-              orientation="horizontal"
-              className="items-center justify-between rounded-lg border px-3 py-2.5"
-            >
-              <FieldContent>
-                <FieldTitle className="text-xs">封禁此账号</FieldTitle>
-                <FieldDescription className="text-xs">
-                  封禁后该账号无法通过账号密码登录
-                </FieldDescription>
-              </FieldContent>
-              <Switch checked={banned} onCheckedChange={(v) => setBanned(Boolean(v))} />
             </Field>
           </FieldGroup>
           {error && <ErrorAlert message={error} />}

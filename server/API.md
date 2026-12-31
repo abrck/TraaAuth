@@ -108,7 +108,7 @@
 | --- | --- | --- |
 | `GET /api/apps` | 已登录 | 返回当前账号可见的 `{ apps }` |
 | `POST /api/apps` | `software_manage` | `{ name, settings? }`，复制模板并创建新软件（名称 1–64 字符） |
-| `GET /api/apps/:id` | 有权访问 | 返回软件摘要及已注册 `actions: { public, manage }` |
+| `GET /api/apps/:id` | 有权访问 | 返回软件摘要 |
 | `PUT /api/apps/:id` | `settings` | `{ name?, settings?, enabled?, revision? }`，更新设置或启停软件 |
 | `DELETE /api/apps/:id` | `software_manage` | 可选 `?revision=` 或请求体 `{ revision }`，删除软件并清理会话 |
 | `POST /api/apps/:id/invoke/:action` | 声明式 `permissions` | 请求体为 JSON 对象（最大 256 KiB），可选 `X-TraaAuth-Revision` / `?revision=`，调用当前软件 `manage[action]` |
@@ -121,7 +121,7 @@
 
 | 方法与路径 | 权限 | 请求与响应 |
 | --- | --- | --- |
-| `GET /api/apps/:id/files` | 有权访问软件 | 可选 `?version=...&watch=1&index_only=1`；返回 `{ software, version, entries, stamps, project_error }`（不含原文）；`watch=1` 长轮询等待变更 |
+| `GET /api/apps/:id/files` | 有权访问软件 | 可选 `?version=...&index_only=1`；返回 `{ software, version, entries, stamps, project_error }`（不含原文） |
 | `GET /api/apps/:id/files/content` | `resources`（无该权限允许只读 `ui/`） | `?path=...&binary=1`；文本返回 `text`，`binary=1` 返回 Base64 `source` |
 | `PUT /api/apps/:id/files/content` | `resources` | `{ path, expected, source }`；核对原文冲突返回 409，Lua 试装失败返回 422；保存 `backend/main.lua` 附带更新后的 `app` |
 | `POST /api/apps/:id/files` | `resources` | `{ parent, name, folder }`，新建文件或目录 |
@@ -138,14 +138,14 @@
 | 动作 | 声明权限 | 输入与结果 |
 | --- | --- | --- |
 | `dashboard` | `public` | 实时聚合卡密总量、已激活数、各状态计数与在线会话数 |
-| `licenses` / `preview_license` / `issue` / `issue_many` / `edit_license` / `freeze` / `thaw` / `ban` / `unban` / `revoke` | `licenses` | 卡密查询、发卡、批量编辑/续期、归属账号（`owner`）设置与状态流转（`unused` / `active` / `frozen` / `banned` / `expired` / `renewed`） |
+| `licenses` / `issue` / `issue_many` / `edit_license` / `freeze` / `thaw` / `ban` / `unban` / `revoke` | `licenses` | 卡密查询、发卡、批量编辑/续期、归属账号（`owner`）设置与状态流转（`unused` / `active` / `frozen` / `banned` / `expired` / `renewed`） |
 | `card_types` / `save_card_type` / `toggle_card_type` / `delete_card_type` | `licenses` | 卡种管理（最多 100 个）；停用卡种联动拦截归属卡密登录与续验，删除卡种保留已有卡密 |
 | `users` / `user_detail` / `create_user` / `edit_user` / `user_ban` / `user_unban` / `delete_user` | `licenses` | 纯身份终端用户管理（PBKDF2 密码、封禁/解封与名下授权摘要/明细）；`create_user` 可选 `issue` 原子发卡并直绑 `owner`，`delete_user` 可选 `revoke_licenses` 决定级联吊销或解除归属（授权冻结、解绑与续期统一在卡密上执行） |
 | `sessions` / `disconnect` | `sessions` | 在线与近期会话列表（支持按卡密 ID 过滤）、断开指定会话 |
 | `devices` / `unbind` | `sessions` | 绑定设备列表（原生二级索引 `bound_license`）、解绑指定设备 |
 | `vars_list` / `vars_set` / `vars_toggle` / `vars_delete` | `settings` | 软件环境变量管理（最多 100 项）；每项含 `scope`（`internal`/`auth`/`public`）与 `enabled` 启停开关，软件 Lua 源码可通过 `ctx.var(key)` 读取全部已启用变量 |
 | `policy_defaults` | `settings` | 只读，返回当前项目 `config.lua` 的 `{ verify_interval, session_timeout }` 默认值 |
-| `integration` | `settings` | `{ address, management_port? }`，校验格式并返回 `{ url, c11 }` 接入代码 |
+| `integration` | `settings` | `{ address, management_port? }`，校验格式并返回 `{ c11 }` 接入代码 |
 
 ## 软件与卡密
 
@@ -160,7 +160,7 @@
 | `register_policy` | 默认 `"open"`；账号密码或混合模式下生效，可选 `"open"`（开放自助注册）、`"disabled"`（禁止自助注册，仅管理员创建）或 `"require_key"`（注册必须提供未激活无主卡密并自动认领） |
 | `verify_interval` / `session_timeout` | 默认 10 秒 / 30 秒；有效期 5–86400 秒，验证间隔为正整数且小于有效期 |
 | `unbind_policy` / `unbind_hours` / `unbind_cooldown_hours` | 默认 `clear` / 1 小时 / 0；策略可选 `clear`、`reset`、`add`、`subtract`；冷却期 0–8760 小时 |
-| `fuzzy_device_threshold` | 默认 `0.7`（范围 `0.5–1.0`）；终端上报 `device_factors` 时按加权相似度（`board=30`/`cpu=20`/`disk=25`/`machine_guid=25`/`tpm=30`，至少 2 个公共维度）达到阈值即复用原设备绑定 |
+| `fuzzy_device_threshold` | 默认 `0.7`（范围 `0.5–1.0`）；终端上报 `device_factors` 时按加权相似度（`board=35`/`machine_guid=30`/`disk=25`/`tpm=35`/`cpu=10`，至少 2 个公共维度且命中至少 1 个锚点因子）达到阈值即复用原设备绑定 |
 | `block_vm` / `block_debugger` | 默认关闭；按终端上报 `env_signals` 拦截虚拟机或按 `attestation_action` 处置调试器/Hook 注入 |
 | `require_attestation` / `attestation_action` / `attest_secret` / `attest_digests` / `attest_probes` | 默认关闭 / `"disconnect"` / 空 / `[]` / `[]`；开启心跳完整性证明时必填 `attest_secret`（≤128B），可选至多 8 项摘要白名单或至多 32 项 `{ offset, length, digest }` 随机区间抽检，失败按 `"disconnect"`（403 踢下线）或 `"degrade"`（静默标脏会话）处置 |
 

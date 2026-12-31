@@ -1,6 +1,6 @@
 # 使用 C11 接入 TraaAuth
 
-[登录示例](examples/login.c) · [账号登录示例](examples/account.c) · [接入应用](#在应用中登录) · [保护导出功能](#保护导出功能) · [纯在线防破解](#纯在线防破解与完整性校验) · [接收回调](examples/callback.c) · [防破解示例](examples/shield.c) · [查错误码](#登录失败)
+[登录示例](examples/login.c) · [账号登录示例](examples/account.c) · [接入应用](#在应用中登录) · [保护导出功能](#保护导出功能) · [纯在线防破解](#纯在线防破解与完整性校验) · [防破解示例](examples/shield.c) · [查错误码](#登录失败)
 
 C11 SDK 采用行业标准的 **`stb` / `sokol` 风格纯头文件多模块组合**设计，零第三方依赖：
 - 默认 `#include "traaauth.h"` 只展开约 150 行纯公开声明与不透明句柄（仅依赖 `<stdbool.h>/<stddef.h>/<stdint.h>`，零系统头污染、任意 include 顺序均可编译）。
@@ -132,7 +132,6 @@ void on_export(traa_client* client) {
 | `traa_call(c, action, json, &out)` | 多线程并发调用已登录业务接口；返回 JSON 堆字符串由 `traa_free(out)` 释放 |
 | `traa_preauth_call(c, action, json, &out)` | 登录前一次性加密调用（`register`/`claim_license`/`renew_license`/`unbind`/`vars` 等） |
 | `traa_get_vars(c, key, &out)` | 读取软件环境变量（`key=NULL` 返回全部可读变量；未登录仅 `public`，已登录 `public+auth`） |
-| `traa_on(c, method, fn, user)` | 注册可选的服务端下行调用或通知处理器 |
 | `traa_logout(c)` / `traa_unbind(c, &left)` | 主动退出（释放会话名额）或解绑当前设备 |
 | `traa_json_str` / `traa_json_int` / `traa_json_bool` | 基于内置 `mjson` 的轻量只读 JSONPath 取值助手（如 `"$.auth_token"`、`"$.value"`） |
 

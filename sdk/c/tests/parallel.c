@@ -11,11 +11,6 @@ static void fail(const char* where, int id, int round, int rc,
             id, round, rc, detail ? detail : "");
 }
 
-static const char* version(const char* params, void* user) {
-    (void)params;
-    return (const char*)user;
-}
-
 static void* worker(void* arg) {
     int id= *(int*)arg;
     for (int n= 0; n < ROUNDS; n++) {
@@ -47,10 +42,7 @@ int main(void) {
     int ids[THREADS], err= 0;
     pthread_t threads[THREADS];
     client= traa_create(&cfg, &err);
-    if (!client || traa_on(client, "app_version", version, NULL) ||
-        example_login(client) ||
-        traa_on(client, "app_version", version,
-                (void*)"{\"version\":\"new\"}")) {
+    if (!client || example_login(client)) {
         fprintf(stderr, "setup failed: %s\n", traa_last_error(client));
         return 1;
     }

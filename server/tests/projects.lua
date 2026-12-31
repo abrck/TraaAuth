@@ -52,40 +52,7 @@ assert(assert(projects.snapshot(alpha.id)).version == a.version)
 local _, stale = projects.save_file(alpha.id, main, current, "stale")
 assert(stale == 409)
 print("Unchanged source retained version, revision and LSN, stale expected rejected")
--- 两个窗口等待 A 的同一次更新。B 独立等待，删除软件时立即结束等待。
-do
-    local fiber = require("fiber")
-    local function subscribe(app, snap)
-        local response = fiber.channel(1)
-        fiber.create(function()
-            local result, code =
-                projects.snapshot(app.id, { version = snap.version, watch = true })
-            response:put({ result = result, code = code })
-        end)
-        return response
-    end
-    local other = assert(apps.create("Watch project"))
-    local unmodified = assert(projects.snapshot(other.id))
-    local first, second, third =
-        subscribe(alpha, a), subscribe(alpha, a), subscribe(other, unmodified)
-    fiber.yield()
-    assert(first:is_empty() and second:is_empty() and third:is_empty())
-    local path = root(alpha) .. "ui/pages/README.md"
-    local original = read(alpha, path)
-    local source = original .. "\n"
-    assert(projects.save_file(alpha.id, path, source, original))
-    for _, response in ipairs({ first, second }) do
-        local update = assert(response:get(1)).result
-        assert(update.version ~= a.version and update.stamps[path] and not update.contents)
-    end
-    assert(third:is_empty())
-    assert(apps.delete(other.id, other.revision))
-    assert(assert(third:get(1)).code == 404)
-    assert(projects.snapshot(alpha.id))
-    print(
-        "Both A listeners received project update. Other project stayed asleep until deletion."
-    )
-end
+-- 两个不同项目相互隔离：保存一个项目不改变另一个项目的版本与运行实例。
 do
     local function modify(path, transform)
         path = root(alpha) .. path
@@ -117,7 +84,7 @@ do
         return apps.update(app.id, {
             name = app.name,
             revision = app.revision,
-            settings = { description = "", verify_interval = 45 },
+            settings = { description = "", verify_interval = 45, session_timeout = box.NULL },
         })
     end
     assert(runtime.defaults(alpha.id).session_timeout == 120)

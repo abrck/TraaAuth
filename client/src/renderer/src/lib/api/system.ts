@@ -6,13 +6,6 @@ import type {
 } from '@shared/types'
 import { apiRequest, type ApiCallOptions } from './http'
 
-export async function getSystemSettings(opts: ApiCallOptions): Promise<{ brand: string }> {
-  return apiRequest<{ brand: string }>(opts, {
-    method: 'GET',
-    path: '/api/system/settings'
-  })
-}
-
 export async function saveSystemBrand(
   opts: ApiCallOptions,
   brand: string

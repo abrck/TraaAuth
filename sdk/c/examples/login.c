@@ -1,26 +1,9 @@
 #include "example.h"
 
-static const char* app_version(const char* params, void* user) {
-    (void)params;
-    (void)user;
-    return "{\"version\":\"1.2.3\"}";
-}
-
-static const char* update(const char* params, void* user) {
-    (void)params;
-    (void)user;
-    fputs("Update notification received.\n", stderr);
-    return NULL;
-}
-
 int main(void) {
     traa_config cfg= example_config();
     int rc= TRAA_OK;
     traa_client* client= traa_create(&cfg, &rc);
-    if (!rc)
-        rc= traa_on(client, "app_version", app_version, NULL);
-    if (!rc)
-        rc= traa_on(client, "update", update, NULL);
     if (!rc)
         rc= example_login(client);
     if (!rc) {

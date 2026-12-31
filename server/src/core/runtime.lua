@@ -256,27 +256,6 @@ function runtime.prepare(changes, initial)
     end
 end
 
-function runtime.actions(app)
-    local ok, chunk = pcall(cached, app)
-    if not ok then
-        return nil, 422, tostring(chunk)
-    end
-    local valid, handlers = pcall(limited, sandbox.handlers, chunk, environment(app.id))
-    if not valid then
-        return nil, 422, public_reason(handlers)
-    end
-    local result = {}
-    for _, scope in ipairs({ "public", "manage" }) do
-        local names = setmetatable({}, { __serialize = "seq" })
-        for name in pairs(handlers[scope] or {}) do
-            table.insert(names, name)
-        end
-        table.sort(names)
-        result[scope] = names
-    end
-    return result
-end
-
 local function before_manage(env, app, action, input)
     policy(env).before_manage({
         action = action,

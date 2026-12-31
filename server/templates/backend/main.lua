@@ -28,7 +28,6 @@ end
 local permissions = {
     dashboard = "public",
     licenses = "licenses",
-    preview_license = "licenses",
     issue = "licenses",
     issue_many = "licenses",
     edit_license = "licenses",

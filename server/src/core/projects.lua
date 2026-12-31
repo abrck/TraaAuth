@@ -1,6 +1,5 @@
 local fio = require("fio")
 local utf8 = require("utf8")
-local fiber = require("fiber")
 local clock = require("clock")
 local uuid = require("uuid")
 local fs = require("core.fs")
@@ -27,7 +26,6 @@ local function publish(id, entries, stamps, files, checked, validated)
         files = files,
         version = version,
         checked = checked,
-        changed = old and old.changed or fiber.cond(),
     }
     -- 磁盘快照供编辑器修复。只有试装成功的文件表才交给运行时。
     if not validated or (old and old.issue) then
@@ -40,9 +38,6 @@ local function publish(id, entries, stamps, files, checked, validated)
     cache[id] = project
     if not project.issue then
         runtime.index(id, files)
-    end
-    if old then
-        project.changed:broadcast()
     end
     return project
 end
@@ -87,9 +82,6 @@ end
 
 function projects.unload(id)
     fs.upload_cancel(id)
-    if cache[id] then
-        cache[id].changed:broadcast()
-    end
     cache[id] = nil
     runtime.remove(id)
 end
@@ -127,19 +119,11 @@ function projects.snapshot(id, opts)
         known = nil
     end
     local project = cache[id]
-    if opts.watch == true and project and known == project.version then
-        -- 仅等待本软件的资源变化，超时复查在工作台外修改的文件。
-        project.changed:wait(4)
-        project = cache[id]
-        if not project then
-            return nil, 404, "软件不存在或已删除"
-        end
-    end
     if not project or clock.monotonic() - project.checked >= 3 then
         project = projects.load(id)
     end
     if known == project.version then
-        return { version = known, software = id, watch = true, project_error = project.issue }
+        return { version = known, software = id, project_error = project.issue }
     end
     return {
         software = id,

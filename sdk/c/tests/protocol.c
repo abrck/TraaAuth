@@ -52,14 +52,14 @@ static void barrier_destroy(test_barrier* b) {
 }
 
 enum { THREADS= 8, ROUNDS= 16 };
-static traa_a32 stop_server, saw_confirm, saw_reply, connections;
+static traa_a32 stop_server, saw_confirm, connections;
 static int listen_fd;
 static unsigned char signer_sk[64], signer_pub[32];
 static unsigned char receiver_sk[32], receiver_pub[32];
 static traa_client* client;
 static test_barrier barrier;
 static traa_a32 stops, stop_reason;
-static int notices, failures;
+static int failures;
 
 static void sleep_ms(long ms) {
     struct timespec w= {ms / 1000, (ms % 1000) * 1000000L};
@@ -208,13 +208,6 @@ static void serve(int fd) {
             "{\"type\":\"verify\",\"challenge\":"
             "\"0000000000000000000000000000000000000000000000000000000000000001"
             "\"}"));
-        CHECK(send_frame(
-            fd, &wire, 1,
-            "{\"type\":\"batch\",\"items\":["
-            "{\"type\":\"notify\",\"method\":\"notice\",\"params\":{}},"
-            "{\"type\":\"call\",\"id\":"
-            "\"0000000000000000000000000000000000000000000000000000000000000002"
-            "\",\"method\":\"app_version\",\"params\":{\"seq\":1}}]}"));
     }
 
     for (;;) {
@@ -232,17 +225,6 @@ static void serve(int fd) {
             snprintf(rep, sizeof(rep),
                      "{\"id\":%lld,\"status\":200,\"data\":{\"valid_for\":30}}",
                      (long long)id);
-            CHECK(send_frame(fd, &wire, 1, rep));
-        } else if (!strcmp(action, "reply")) {
-            char v[32]= {0};
-            if (traa_json_str(req, "$.input.items[0].result.version", v,
-                              sizeof(v)) > 0 &&
-                !strcmp(v, "1.2.3"))
-                traa_a32_store(&saw_reply, 1);
-            snprintf(
-                rep, sizeof(rep),
-                "{\"id\":%lld,\"status\":200,\"data\":{\"accepted\":true}}",
-                (long long)id);
             CHECK(send_frame(fd, &wire, 1, rep));
         } else if (!strcmp(action, "echo")) {
             char val[64]= {0};
@@ -295,17 +277,6 @@ static void on_stop(void* user, int reason) {
     (void)user;
     traa_a32_store(&stops, traa_a32_load(&stops) + 1);
     traa_a32_store(&stop_reason, reason);
-}
-static const char* app_version(const char* params, void* user) {
-    (void)params;
-    (void)user;
-    return "{\"version\":\"1.2.3\"}";
-}
-static const char* notice(const char* params, void* user) {
-    (void)params;
-    (void)user;
-    notices++;
-    return NULL;
 }
 static void* worker(void* arg) {
     int id= *(int*)arg;
@@ -360,19 +331,15 @@ int main(void) {
         },
         &err);
     CHECK(client && !err);
-    CHECK(traa_on(client, "app_version", app_version, NULL) == 0);
-    CHECK(traa_on(client, "notice", notice, NULL) == 0);
     CHECK(traa_login(client, &(traa_login_opts){.card= "card",
                                                 .device= "protocol"}) == 0 &&
           traa_authorized(client));
     for (int i= 0; i < 300; i++) {
-        if (traa_a32_load(&saw_confirm) && traa_a32_load(&saw_reply) &&
-            notices == 1)
+        if (traa_a32_load(&saw_confirm))
             break;
         sleep_ms(10);
     }
-    CHECK(traa_a32_load(&saw_confirm) && traa_a32_load(&saw_reply) &&
-          notices == 1 && traa_a32_load(&stops) == 0);
+    CHECK(traa_a32_load(&saw_confirm) && traa_a32_load(&stops) == 0);
 
     pthread_t ths[THREADS];
     int ids[THREADS];
@@ -408,8 +375,7 @@ int main(void) {
     shutdown(listen_fd, SHUT_RDWR);
     pthread_join(srv, NULL);
     close(listen_fd);
-    puts("C11 protocol: offer/HPKE login, confirm, concurrent calls, notify "
-         "and reply batch, business reject, closed frame, relogin and logout "
-         "OK");
+    puts("C11 protocol: offer/HPKE login, confirm, concurrent calls, "
+         "business reject, closed frame, relogin and logout OK");
     return 0;
 }

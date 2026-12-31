@@ -33,12 +33,10 @@ export interface LicenseRecord {
   card_type_name?: string
   card_type_disabled?: boolean
   renewed_into?: string
-  redeemed_by?: string
-  redeemed_at?: number
+  renewed_by?: string
+  renewed_at?: number
   entitlements?: string[]
   metadata?: Record<string, unknown>
-  frozen?: number | null
-  banned?: boolean
 }
 
 export interface LicenseDeviceInfo {
@@ -59,7 +57,6 @@ export interface UserSummary {
   id: string
   username: string
   status: 'active' | 'banned'
-  banned?: boolean
   created?: number
   last_login?: number
   last_ip?: string

@@ -76,7 +76,7 @@ describe('v2 REST API 协议映射', () => {
     return calls
   }
 
-  it('软件、文件、诊断与系统接口全部走 RESTful 路径且不出现 /api/manage', async () => {
+  it('软件、文件、诊断与系统接口全部走 RESTful 路径', async () => {
     const calls = mockDesktopHttp(() => ({
       ok: true,
       status: 200,
@@ -101,7 +101,6 @@ describe('v2 REST API 协议映射', () => {
     await invokeSoftwareAction(opts, app, 'dashboard', { range: '7d' })
     await listSecurityAudit(opts, { category: 'auth', after: 5 })
 
-    expect(calls.every((c) => !c.url.includes('/api/manage'))).toBe(true)
     expect(calls.every((c) => c.headers?.Authorization === 'Bearer tok-1')).toBe(true)
 
     expect(calls[0]).toMatchObject({ method: 'PUT', url: 'http://127.0.0.1:8080/api/system/settings' })

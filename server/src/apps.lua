@@ -176,14 +176,6 @@ function apps.delete(id, revision, actor, ip)
     return result
 end
 
-function apps.actions(id)
-    local app, status, reason = apps.get(id)
-    if not app then
-        return nil, status, reason
-    end
-    return runtime.actions(app)
-end
-
 -- 依据软件 backend/main.lua 导出的声明式 permissions 表判断动作权限。
 function apps.can_invoke(app, session, action)
     if not session then

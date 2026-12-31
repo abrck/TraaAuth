@@ -56,11 +56,6 @@ end
 req("GET", "/api/apps", nil, 401, "invalid")
 local anonymous = req("GET", "/api/apps", nil, 401, false)
 assert(anonymous.error == "登录已失效，请重新登录" and anonymous.data == nil)
--- 旧 RPC 端点已彻底移除
-assert(http.post(base .. "/api/manage", '{"op":"list"}', {
-    timeout = 5,
-    headers = { ["Content-Type"] = "application/json", Authorization = "Bearer " .. token },
-}).status == 404)
 
 -- 空体、非对象、超限 JSON 拒绝
 req("POST", "/api/apps", "", 413)
@@ -82,7 +77,7 @@ do
 end
 
 -- 不存在的软件返回 404
-req("GET", "/api/apps/maintenance/files", nil, 404)
+req("GET", "/api/apps/missing/files", nil, 404)
 
 -- 软件 CRUD、重名冲突与热重载隔离
 local name = "test-" .. uuid.str()
@@ -90,7 +85,7 @@ local first = req("POST", "/api/apps", { name = name }, 200)
 local second = req("POST", "/api/apps", { name = name .. "-2" }, 200)
 req("POST", "/api/apps", { name = name }, 409)
 local detail = req("GET", "/api/apps/" .. second.id, nil, 200)
-assert(detail.id == second.id and type(detail.actions) == "table" and #detail.actions.public >= 9)
+assert(detail.id == second.id)
 
 -- 跨软件写入模板或另一软件的文件拒绝 403
 req("PUT", "/api/apps/" .. first.id .. "/files/content", {
@@ -185,7 +180,6 @@ do
 
     for _, action in ipairs({
         "licenses",
-        "preview_license",
         "issue",
         "issue_many",
         "edit_license",

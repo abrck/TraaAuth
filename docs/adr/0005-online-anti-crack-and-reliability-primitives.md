@@ -1,6 +1,6 @@
 # ADR-0005：纯在线防破解体系、可靠 Webhook 投递、原生二级索引与安全审计
 
-> 注：本记录保留历史决策背景。后续精简已移除 Webhook 投递队列、`backend/vault.lua`、Lua SDK（`sdk/lua/`）与 Recharts 预置，模板公开防破解原语收敛为 `backend/shield.lua`，详情以当前源码与文档为准。
+> 注：本记录保留历史决策背景。后续精简已移除 Webhook 投递队列、`backend/vault.lua`、Lua SDK（`sdk/lua/`）与 Recharts 预置，模板公开防破解原语收敛为 `backend/shield.lua`，`attest_env` 与 `vault_secret` 已移除；当前硬件因子权重为 `board=35`、`machine_guid=30`、`disk=25`、`tpm=35`、`cpu=10`（至少 2 个公共维度且命中至少 1 个锚点因子）；C11 SDK 合并为 `traaauth.h` 与 `traaauth/{platform,crypto,net,fingerprint,client}.h`，`traa_login_with_profile` 已并入 `traa_login` 的 `.profile`/`.host_id` 参数，详情以当前源码与文档为准。
 
 - **状态**：已采纳
 - **日期**：2026-12
@@ -21,18 +21,18 @@
 严格保持纯在线定位，绝不增加离线签名租约或本地时钟防篡改逻辑，将所有安全策略沉淀为每款软件可自由定制的模板与 SDK 原语：
 
 - **加权模糊硬件指纹（[`backend/shield.lua`](../../server/templates/backend/shield.lua)）**：
-  - 支持终端上报结构化 `device_factors`（`board=30`、`cpu=20`、`disk=25`、`machine_guid=25`、`tpm=30`），服务端统一 SHA-256 归一化存储于卡密 `device_profiles`。
-  - 要求至少 2 个公共维度参与计分；加权相似度达到 `fuzzy_device_threshold`（默认 `0.7`，可配 `0.5–1.0`）即复用既有绑定设备并合并画像，未传 `device_factors` 时自动回退到精确 `device` 字符串匹配。
+  - 支持终端上报结构化 `device_factors`（当前权重 `board=35`、`machine_guid=30`、`disk=25`、`tpm=35`、`cpu=10`），服务端统一 SHA-256 归一化存储于卡密 `device_profiles`。
+  - 要求至少 2 个公共维度且命中至少 1 个锚点因子（`board`/`machine_guid`/`disk`/`tpm`）参与计分；加权相似度达到 `fuzzy_device_threshold`（默认 `0.7`，可配 `0.5–1.0`）即复用既有绑定设备并合并画像，未传 `device_factors` 时自动回退到精确 `device` 字符串匹配。
 - **环境风控与心跳远程完整性证明**：
-  - `config.lua` 新增 `block_vm`、`block_debugger`、`require_attestation`、`attestation_action`（`disconnect` / `degrade`）、`attest_secret`、`attest_digests`（最多 8 项）、`attest_probes`（最多 32 项 `{ offset, length, digest }`）与 `vault_secret`。
+  - `config.lua` 新增 `block_vm`、`block_debugger`、`require_attestation`、`attestation_action`（`disconnect` / `degrade`）、`attest_secret`、`attest_digests`（最多 8 项）与 `attest_probes`（最多 32 项 `{ offset, length, digest }`）。
   - 开启 `require_attestation` 时，心跳推送附带随机挑战；配置 `attest_probes` 时随机抽检区间并下发 `offset`/`length`，终端通过 `confirm.attest_proof` 回传 HMAC-SHA256 证明（支持 `HMAC(secret, nonce)`、`HMAC(secret, nonce:digest)` 或区间抽检 `HMAC(secret, nonce:offset:length:digest)` 常量时间比对）。
   - 失败处置支持两种策略：`disconnect` 通过宿主 `ctx.live.delete(key, true)` 在 403 事务回滚后立即清理在线槽位并踢下线；`degrade` 返回 200 保持在线但静默标脏会话（`tainted = true`），提高逆向定位校验点的成本。
 - **可编辑动态密钥库与拆分执行（原 `backend/vault.lua`，已随精简移除）**：
   - 提供 `public.fetch_secret`（按 `scope` 与可选 `ent:` 权益动态派生会话密钥，永不落盘）与 `public.compute`（将关键参数派生/计算留在服务端）；对已标脏会话静默返回 200 与不可用伪密钥或降级计算结果。
   - 宿主运行时提供 `ctx.hmac_sha256(key, text)` 与 `ctx.live.delete(key, on_reject?)` 原语。
 - **C11 与 Lua SDK 协同加固**：
-  - C11 新增防破解原语（原 `shield.h`，现并入 [`crypto.h`](../../sdk/c/include/traaauth/crypto.h) 与 [`client.h`](../../sdk/c/include/traaauth/client.h)）：`traa_cleanse`、`traa_unmask_key`、`traa_hash_region`、`traa_hmac_sha256_hex`，以及 [`fingerprint.h`](../../sdk/c/include/traaauth/fingerprint.h)（跨平台采集含 `tpm` 的硬件因子与 VM/调试器/Hook 信号，本地 SHA-256 哈希后通过 `traa_login_with_profile` 登录），提供 `on_attest` / `on_attest_range` 回调及 `traa_preauth_call`/`traa_authenticate`/`traa_login_password`/`traa_login_token`/`traa_login_anonymous` 封装（示例见 `examples/account.c`）。
-  - Lua SDK 新增 `sdk.hmac_sha256_hex`、`options.on_attest(nonce, tag, attest)`、`client.login(key, device, extra)` 及 `client.preauth`/`authenticate`/`register`/`claim_license`/`renew_license`/`self_unbind`/`change_password`/`cloud_config`/`login_password`/`login_token`/`login_anonymous` 封装（示例见 `sdk/lua/account.lua`）。
+  - C11 新增防破解原语（原 `shield.h`，现并入 [`crypto.h`](../../sdk/c/include/traaauth/crypto.h) 与 [`client.h`](../../sdk/c/include/traaauth/client.h)）：`traa_cleanse`、`traa_unmask_key`、`traa_hash_region`、`traa_hmac_sha256_hex`，以及 [`fingerprint.h`](../../sdk/c/include/traaauth/fingerprint.h)（跨平台采集含 `tpm` 的硬件因子与 VM/调试器/Hook 信号，本地 SHA-256 哈希后由 `traa_login` 自动采集或通过 `.profile`/`.host_id` 传入），提供 `on_attest` / `on_attest_range` 回调及 `traa_preauth_call`/`traa_authenticate` 封装（示例见 `examples/account.c`）。
+  - 历史 Lua SDK 方案已随精简移除，终端统一使用单头文件 C11 SDK。
 
 ### 2. Webhook 持久化重试队列与出站 SSRF 防护（原 `core/webhooks.lua`，已移除）
 
@@ -51,5 +51,5 @@
 
 - **收益**：在不违背纯在线原则与每款软件 100% 可编辑契约的前提下，构建了从终端采集/拆片到服务端动态密钥与静默降级的完整防破解闭环；Webhook 具备抗重启与抗 SSRF 的生产级可靠性；业务查询摆脱手工伪索引，安全审计独立可追溯。
 - **代价与约束**：
-  - 开启心跳完整性校验或更改 `attest_*` 配置会触发在线会话重连；动态密钥与拆分执行模板默认提供参考实现，具体敏感算法与权益边界仍由各软件作者在 `backend/vault.lua` 中按业务定制。
+  - 开启心跳完整性校验或更改 `attest_*` 配置会触发在线会话重连；敏感算法与权益边界由各软件作者在 `backend/` 中按业务定制。
   - 已有老软件项目保持文件独立不受影响，如需升级至原生索引或防破解模块，需按新版模板更新其项目脚本并重建 `owner` / `card_type` 索引。

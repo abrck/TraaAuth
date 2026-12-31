@@ -80,7 +80,6 @@ return function(ctx)
     end
     local c11_url = scheme == "http" and url or string.format("http://%s:8081", host)
     return {
-        url = url,
         c11 = string.format(
             "#define TRAAAUTH_IMPLEMENTATION\n"
                 .. '#include "traaauth.h"\n\n'

@@ -77,7 +77,6 @@ function normalizeUrlKey(raw?: string | null): string {
 }
 
 function shouldStartInWorkspaceWindow(): boolean {
-  if (process.env.TRAAUTH_SMOKE_TEST === '1') return false
   const prefs = readPreferences()
   if (!prefs.autoLogin) return false
 
@@ -96,42 +95,6 @@ function resolveAppIcon(): string | undefined {
     join(__dirname, '../../assets/traaauth.ico')
   ]
   return candidates.find((candidate) => existsSync(candidate))
-}
-
-function attachSmokeTest(win: BrowserWindow, isReadyToShow: () => boolean): void {
-  const errors: string[] = []
-  win.webContents.on('console-message', (_e, level, message) => {
-    if (level >= 3) errors.push(message)
-  })
-  win.webContents.on('render-process-gone', (_e, details) => {
-    console.error('SMOKE_FAIL render-process-gone', details.reason)
-    app.exit(1)
-  })
-  win.webContents.once('did-finish-load', async () => {
-    try {
-      await new Promise((r) => setTimeout(r, 600))
-      const rootLen = await win.webContents.executeJavaScript(
-        'document.getElementById("root")?.innerHTML.length || 0'
-      )
-      const title = await win.webContents.executeJavaScript(
-        'document.querySelector("h1")?.textContent || ""'
-      )
-      if (!rootLen || errors.length > 0) {
-        console.error('SMOKE_FAIL', { rootLen, errors })
-        app.exit(1)
-        return
-      }
-      const { width, height } = win.getBounds()
-      console.log(
-        'SMOKE_OK',
-        JSON.stringify({ rootLen, title, readyToShowFired: isReadyToShow(), width, height })
-      )
-      app.exit(0)
-    } catch (err) {
-      console.error('SMOKE_FAIL', err)
-      app.exit(1)
-    }
-  })
 }
 
 function loadRenderer(win: BrowserWindow): void {
@@ -155,7 +118,6 @@ function loadRenderer(win: BrowserWindow): void {
 
 function createWindow(): void {
   const isMac = process.platform === 'darwin'
-  const isSmoke = process.env.TRAAUTH_SMOKE_TEST === '1'
   const initialSize = shouldStartInWorkspaceWindow() ? WORKSPACE_WINDOW_SIZE : LOGIN_WINDOW_SIZE
 
   const win = new BrowserWindow({
@@ -188,25 +150,16 @@ function createWindow(): void {
   })
 
   let shown = false
-  let readyToShowFired = false
   const showWindowOnce = (): void => {
-    if (shown || win.isDestroyed() || isSmoke) return
+    if (shown || win.isDestroyed()) return
     shown = true
     win.show()
     win.focus()
   }
 
-  win.once('ready-to-show', () => {
-    readyToShowFired = true
-    showWindowOnce()
-  })
+  win.once('ready-to-show', showWindowOnce)
   win.webContents.once('did-finish-load', showWindowOnce)
-
-  if (isSmoke) {
-    attachSmokeTest(win, () => readyToShowFired)
-  } else {
-    setTimeout(showWindowOnce, 1500)
-  }
+  setTimeout(showWindowOnce, 1500)
 
   win.on('closed', () => {
     if (mainWindow === win) mainWindow = null

@@ -1,4 +1,4 @@
-import type { RuntimeConfigSnapshot, SoftwareSummary } from '@shared/types'
+import type { WorkspaceFilesSnapshot, SoftwareSummary } from '@shared/types'
 import { apiRequest, type ApiCallOptions } from './http'
 
 function filesBase(appId: string): string {
@@ -8,17 +8,16 @@ function filesBase(appId: string): string {
 export async function fetchAppFiles(
   opts: ApiCallOptions,
   appId: string,
-  params: { index_only?: boolean; version?: string; watch?: boolean } = {}
-): Promise<RuntimeConfigSnapshot> {
-  return apiRequest<RuntimeConfigSnapshot>(opts, {
+  params: { index_only?: boolean; version?: string } = {}
+): Promise<WorkspaceFilesSnapshot> {
+  return apiRequest<WorkspaceFilesSnapshot>(opts, {
     method: 'GET',
     path: filesBase(appId),
     query: {
       version: params.version,
-      watch: params.watch ? true : undefined,
       index_only: params.index_only ? true : undefined
     },
-    timeoutMs: params.watch ? 65000 : 30000
+    timeoutMs: 30000
   })
 }
 

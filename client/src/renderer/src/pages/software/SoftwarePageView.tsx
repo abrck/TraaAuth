@@ -168,7 +168,7 @@ export function SoftwarePageView({
     [currentUser]
   )
 
-  const currentFilters = pageFilters[pageMeta.id] || pageFilters[pageMeta.slug] || {}
+  const currentFilters = pageFilters[pageMeta.id] || {}
 
   const bundle = useMemo<{ code?: string; compileError?: string } | null>(() => {
     if (!mergedFiles || !sandboxRuntime) return null

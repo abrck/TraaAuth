@@ -114,10 +114,6 @@ function route.register(listener, http)
             if not session then
                 return nil, app, reason
             end
-            local actions = apps.actions(app.id)
-            if actions then
-                app.actions = actions
-            end
             return app
         end, request)
     end)
