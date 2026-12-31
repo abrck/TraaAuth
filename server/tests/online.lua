@@ -7,9 +7,11 @@ local private = "http://127.0.0.1:" .. (os.getenv("TRAAUTH_PORT") or "8080")
 local public = "http://127.0.0.1:" .. (os.getenv("TRAAUTH_PUBLIC_PORT") or "8081")
 
 local function urlencode(value)
-    return (tostring(value):gsub("([^%w%-_.~])", function(c)
-        return string.format("%%%02X", c:byte())
-    end))
+    return (
+        tostring(value):gsub("([^%w%-_.~])", function(c)
+            return string.format("%%%02X", c:byte())
+        end)
+    )
 end
 
 local login_res = http.post(
@@ -33,7 +35,8 @@ local function req(base, method, path, payload, timeout)
         headers["Content-Type"] = "application/json"
         body = next(payload) and json.encode(payload) or "{}"
     end
-    local reply = http.request(method, base .. path, body, { timeout = timeout or 5, headers = headers })
+    local reply =
+        http.request(method, base .. path, body, { timeout = timeout or 5, headers = headers })
     return reply.status, json.decode(reply.body)
 end
 
@@ -77,7 +80,8 @@ local app = api("POST", "/api/apps", { name = uuid.str(), settings = { verify_in
 local other = api("POST", "/api/apps", { name = uuid.str() })
 local function change(path, pattern, replacement)
     path = "/resources/" .. app.id .. "/" .. path
-    local original = api("GET", "/api/apps/" .. app.id .. "/files/content?path=" .. urlencode(path)).text
+    local original =
+        api("GET", "/api/apps/" .. app.id .. "/files/content?path=" .. urlencode(path)).text
     local updated, count = original:gsub(pattern, replacement)
     assert(count == 1)
     app = api("PUT", "/api/apps/" .. app.id .. "/files/content", {
@@ -232,11 +236,16 @@ local ct_week2 = invoke(software, "save_card_type", {
     max_devices = 2,
 }).item
 invoke(software, "issue_many", { card_type_id = ct_unlim.id, count = 101 }, 400)
-local batch =
-    invoke(software, "issue_many", { card_type_id = ct_unlim.id, count = 100, note = "试用" }).items
+local batch = invoke(
+    software,
+    "issue_many",
+    { card_type_id = ct_unlim.id, count = 100, note = "试用" }
+).items
 assert(#batch == 100)
 for _ = 1, 3 do
-    assert(#invoke(software, "issue_many", { card_type_id = ct_unlim.id, count = 100 }).items == 100)
+    assert(
+        #invoke(software, "issue_many", { card_type_id = ct_unlim.id, count = 100 }).items == 100
+    )
 end
 local weekly = invoke(software, "issue", { card_type_id = ct_week2.id })
 local login_a = login(software, { key = weekly.key, device = "A" })
@@ -302,4 +311,6 @@ logout(dual_a)
 login(software, { key = dual.key, device = "S3" }, 403)
 logout(dual_b)
 api("DELETE", "/api/apps/" .. software.id .. "?revision=" .. software.revision)
-print("device limit = concurrent limit, unlimited devices (0), policy changes invalidate sessions: OK")
+print(
+    "device limit = concurrent limit, unlimited devices (0), policy changes invalidate sessions: OK"
+)

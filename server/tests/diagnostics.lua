@@ -58,7 +58,8 @@ local broken, edits = original:gsub(
 )
 assert(edits == 1)
 local _, lines = broken:sub(1, assert(broken:find("local next_points", 1, true))):gsub("\n", "")
-local card = assert(apps.invoke(a.id, "issue", { card_type_id = "permanent" }, { revision = a.revision }))
+local card =
+    assert(apps.invoke(a.id, "issue", { card_type_id = "permanent" }, { revision = a.revision }))
 local input = { key = card.key, device = "diagnostics-fixture" }
 local records = require("core.data").open(a.id, clock.time())
 local key = "license:" .. require("digest").sha256_hex(card.key)

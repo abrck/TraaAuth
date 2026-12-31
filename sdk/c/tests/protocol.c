@@ -341,15 +341,15 @@ int main(void) {
     }
     CHECK(traa_a32_load(&saw_confirm) && traa_a32_load(&stops) == 0);
 
-    pthread_t ths[THREADS];
+    pthread_t threads[THREADS];
     int ids[THREADS];
     barrier_init(&barrier, THREADS);
     for (int i= 0; i < THREADS; i++) {
         ids[i]= i;
-        CHECK(pthread_create(&ths[i], NULL, worker, &ids[i]) == 0);
+        CHECK(pthread_create(&threads[i], NULL, worker, &ids[i]) == 0);
     }
     for (int i= 0; i < THREADS; i++)
-        pthread_join(ths[i], NULL);
+        pthread_join(threads[i], NULL);
     barrier_destroy(&barrier);
     CHECK(failures == 0 && traa_authorized(client) &&
           traa_a32_load(&stops) == 0);

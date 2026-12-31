@@ -25,7 +25,12 @@ function validate.hex_id(value, len)
 end
 
 function validate.id_token(ctx, value, max_len, message)
-    if type(value) ~= "string" or #value < 1 or #value > max_len or not value:match("^[%w_%-]+$") then
+    if
+        type(value) ~= "string"
+        or #value < 1
+        or #value > max_len
+        or not value:match("^[%w_%-]+$")
+    then
         ctx.reject(400, message)
     end
     return value
@@ -104,12 +109,17 @@ function validate.apply_common_props(ctx, target, input, max_devices, opts)
         end
     else
         if input.max_devices ~= nil then
-            target.max_devices = validate.integer(ctx, input.max_devices, 1, max_devices, "设备/席位上限")
+            target.max_devices =
+                validate.integer(ctx, input.max_devices, 1, max_devices, "设备/席位上限")
         elseif not target.max_devices or target.max_devices < 1 then
             target.max_devices = 1
         end
         if is_license then
-            if mode == "node_locked" and target.devices and #target.devices > target.max_devices then
+            if
+                mode == "node_locked"
+                and target.devices
+                and #target.devices > target.max_devices
+            then
                 ctx.reject(409, "请先解绑超出上限的设备")
             end
             if mode == "floating" then
@@ -162,7 +172,10 @@ function validate.check_unbind_cooldown(ctx, record)
     if cooldown > 0 and record.last_unbind_at then
         local remain = record.last_unbind_at + cooldown * 3600 - ctx.now
         if remain > 0 then
-            ctx.reject(403, "解绑冷却中，请约 " .. math.ceil(remain / 3600) .. " 小时后再试")
+            ctx.reject(
+                403,
+                "解绑冷却中，请约 " .. math.ceil(remain / 3600) .. " 小时后再试"
+            )
         end
     end
 end

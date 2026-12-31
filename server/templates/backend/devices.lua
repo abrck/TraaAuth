@@ -162,7 +162,8 @@ local function devices(ctx)
     end
     -- 通过 Tarantool 原生二级索引 bound_license 直接遍历已绑定设备的卡密，跳过全部未绑定卡密。
     while true do
-        local index_rows, next_cursor = ctx.data.index_query("bound_license", "", index_cursor, false)
+        local index_rows, next_cursor =
+            ctx.data.index_query("bound_license", "", index_cursor, false)
         if #index_rows == 0 then
             break
         end

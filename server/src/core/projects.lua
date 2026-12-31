@@ -234,11 +234,8 @@ function projects.create(name, options)
     local ok, result, status, reason = pcall(function()
         seed(id)
         local project = projects.load(id)
-        local valid, issue = runtime.check_project(
-            { id = id, name = name, settings = options },
-            project.files,
-            true
-        )
+        local valid, issue =
+            runtime.check_project({ id = id, name = name, settings = options }, project.files, true)
         if not valid then
             return nil, 422, issue
         end

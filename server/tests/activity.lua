@@ -40,7 +40,8 @@ end
 -- 同一批 16 个会话的首次确认按展示 ID 错开：全部落在 [5,10] 且存在明显早于 10 秒的等待。
 do
     local app = assert(apps.create("Stagger"))
-    local ct16 = assert(invoke(app, "save_card_type", { name = "16设备卡", max_devices = 16 })).item
+    local ct16 =
+        assert(invoke(app, "save_card_type", { name = "16设备卡", max_devices = 16 })).item
     local card = assert(invoke(app, "issue", { card_type_id = ct16.id }))
     local runtime = require("core.runtime")
     local started, waits, lowest = {}, {}, math.huge

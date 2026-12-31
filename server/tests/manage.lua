@@ -6,9 +6,11 @@ local admin_user = assert(os.getenv("TRAAUTH_ADMIN_USER"))
 local admin_pass = assert(os.getenv("TRAAUTH_ADMIN_PASS"))
 
 local function urlencode(value)
-    return (tostring(value):gsub("([^%w%-_.~])", function(c)
-        return string.format("%%%02X", c:byte())
-    end))
+    return (
+        tostring(value):gsub("([^%w%-_.~])", function(c)
+            return string.format("%%%02X", c:byte())
+        end)
+    )
 end
 
 local login_res = http.post(
@@ -41,7 +43,14 @@ local function req(method, path, payload, status, credential, extra)
     local response = http.request(method, base .. path, body, { timeout = 5, headers = headers })
     assert(
         response.status == status,
-        string.format("%s %s: expected %d got %d (%s)", method, path, status, response.status, response.body or "")
+        string.format(
+            "%s %s: expected %d got %d (%s)",
+            method,
+            path,
+            status,
+            response.status,
+            response.body or ""
+        )
     )
     local decoded = json.decode(response.body)
     if status == 200 then
@@ -147,7 +156,12 @@ local changed = req(
 )
 assert(changed.out == "new sample")
 -- 修订冲突返回 409
-req("POST", "/api/apps/" .. first.id .. "/invoke/echo?revision=" .. (saved.revision - 1), { v = "stale" }, 409)
+req(
+    "POST",
+    "/api/apps/" .. first.id .. "/invoke/echo?revision=" .. (saved.revision - 1),
+    { v = "stale" },
+    409
+)
 local unchanged = req("POST", "/api/apps/" .. second.id .. "/invoke/dashboard", {}, 200)
 assert(unchanged.total == original.total)
 print("independent software, declarative permissions validation and last valid revision: OK")
@@ -209,7 +223,10 @@ do
     req("PUT", "/api/system/admins/" .. member_name, {
         permissions = { all_apps = true, licenses = true },
     }, 200)
-    assert(req("POST", "/api/apps/" .. first.id .. "/invoke/echo", { v = "ok" }, 200, member_token).out == "new ok")
+    assert(
+        req("POST", "/api/apps/" .. first.id .. "/invoke/echo", { v = "ok" }, 200, member_token).out
+            == "new ok"
+    )
 
     req("PUT", "/api/system/settings", { brand = "Hijack" }, 403, member_token)
     -- 无 resource 权限的成员仍需加载业务页面及其 ui/ 依赖模块，但不能读取后端或写入源码。
@@ -222,7 +239,10 @@ do
     }) do
         local res = req(
             "GET",
-            "/api/apps/" .. second.id .. "/files/content?path=" .. urlencode("/resources/" .. second.id .. "/" .. rel),
+            "/api/apps/"
+                .. second.id
+                .. "/files/content?path="
+                .. urlencode("/resources/" .. second.id .. "/" .. rel),
             nil,
             200,
             member_token
@@ -286,12 +306,8 @@ do
     end
     assert(saw_ok and saw_fail and saw_pw, "应记录登录成功/失败与修改密码审计")
 
-    local admin_audit = req(
-        "GET",
-        "/api/system/audit?category=admin&actor=" .. urlencode(admin_user),
-        nil,
-        200
-    )
+    local admin_audit =
+        req("GET", "/api/system/audit?category=admin&actor=" .. urlencode(admin_user), nil, 200)
     local admin_actions = {}
     for _, item in ipairs(admin_audit.items) do
         assert(item.category == "admin" and item.actor == admin_user)
@@ -325,7 +341,10 @@ for _, app in ipairs({ saved, second }) do
     req("DELETE", "/api/apps/" .. app.id .. "?revision=" .. app.revision, nil, 200)
     req(
         "GET",
-        "/api/apps/" .. app.id .. "/files/content?path=" .. urlencode("/resources/" .. app.id .. "/backend/main.lua"),
+        "/api/apps/"
+            .. app.id
+            .. "/files/content?path="
+            .. urlencode("/resources/" .. app.id .. "/backend/main.lua"),
         nil,
         404
     )

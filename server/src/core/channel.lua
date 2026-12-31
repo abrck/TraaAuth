@@ -64,16 +64,18 @@ end
 function channel.bind(apps)
     -- 未认证登录按来源与全局各设一个令牌桶。突发容量允许重启后整批终端同时重连；
     -- 每秒补充限制持续洪泛，避免大量登录事务挤占 TX。默认值可用环境变量调整。
-    local source_limit = throttle.parse(
-        os.getenv("TRAAUTH_LOGIN_LIMIT"),
-        { burst = 256, rate = 20 }
+    local source_limit =
+        throttle.parse(os.getenv("TRAAUTH_LOGIN_LIMIT"), { burst = 256, rate = 20 })
+    assert(
+        source_limit,
+        "TRAAUTH_LOGIN_LIMIT 需为 <突发次数>/<每秒补充次数>，如 256/20"
     )
-    assert(source_limit, "TRAAUTH_LOGIN_LIMIT 需为 <突发次数>/<每秒补充次数>，如 256/20")
-    local global_limit = throttle.parse(
-        os.getenv("TRAAUTH_LOGIN_GLOBAL_LIMIT"),
-        { burst = 1000, rate = 100 }
+    local global_limit =
+        throttle.parse(os.getenv("TRAAUTH_LOGIN_GLOBAL_LIMIT"), { burst = 1000, rate = 100 })
+    assert(
+        global_limit,
+        "TRAAUTH_LOGIN_GLOBAL_LIMIT 需为 <突发次数>/<每秒补充次数>，如 1000/100"
     )
-    assert(global_limit, "TRAAUTH_LOGIN_GLOBAL_LIMIT 需为 <突发次数>/<每秒补充次数>，如 1000/100")
     local global_bucket = throttle.new(global_limit.burst, global_limit.rate)
     local source_buckets, source_count = {}, 0
     local function admitted(client, now)
@@ -220,12 +222,11 @@ end
 
 local function push(link)
     while not link.closed do
-        local event =
-            threads.call(
-                "tx",
-                "traaauth.next_event",
-                { link.id, link.session, link.client, link.follow }
-            )[1][1]
+        local event = threads.call(
+            "tx",
+            "traaauth.next_event",
+            { link.id, link.session, link.client, link.follow }
+        )[1][1]
         -- 随帧带回的等待计划不进线协议，仅用于下一次 next_event 先等待再检查。
         local follow = event and event.follow
         if follow then

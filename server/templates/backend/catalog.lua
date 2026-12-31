@@ -159,16 +159,10 @@ local function licenses(ctx)
         local exact_id = validate.hex_lower(search, 64) and search or ctx.sha256(raw_search)
         local direct = ctx.data.get("license:" .. exact_id)
         if direct then
-            local card = decorate_card(ctx, exact_id, direct, ctx.live.count(exact_id .. "."), type_map)
+            local card =
+                decorate_card(ctx, exact_id, direct, ctx.live.count(exact_id .. "."), type_map)
             if
-                matches_card(
-                    card,
-                    status,
-                    seat_mode_filter,
-                    search,
-                    card_type_filter,
-                    owner_filter
-                )
+                matches_card(card, status, seat_mode_filter, search, card_type_filter, owner_filter)
             then
                 return { items = { card } }
             end
@@ -194,14 +188,7 @@ local function licenses(ctx)
         local stopped = false
         for _, card in ipairs(cards) do
             if
-                matches_card(
-                    card,
-                    status,
-                    seat_mode_filter,
-                    search,
-                    card_type_filter,
-                    owner_filter
-                )
+                matches_card(card, status, seat_mode_filter, search, card_type_filter, owner_filter)
             then
                 local size = ctx.json_size(card) + 1
                 if #items >= limit or (remaining - size < 0 and #items > 0) then
@@ -294,7 +281,10 @@ local function resolve_dashboard_range(ctx)
         local start_day = parse_day(from_raw)
         local end_day = parse_day(to_raw)
         if not start_day or not end_day or start_day > end_day then
-            ctx.reject(400, "日期范围无效，请使用 YYYY-MM-DD 格式且起始日期不晚于结束日期")
+            ctx.reject(
+                400,
+                "日期范围无效，请使用 YYYY-MM-DD 格式且起始日期不晚于结束日期"
+            )
         end
         local span = end_day - start_day + 1
         if span > MAX_DASHBOARD_DAYS then
@@ -381,7 +371,12 @@ local function dashboard(ctx)
                 end
             end
 
-            if st == "active" and card.expires and card.expires > now and card.expires <= expiring_cutoff then
+            if
+                st == "active"
+                and card.expires
+                and card.expires > now
+                and card.expires <= expiring_cutoff
+            then
                 expiring_7d = expiring_7d + 1
             end
         end

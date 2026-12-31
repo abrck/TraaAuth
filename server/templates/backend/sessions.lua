@@ -46,7 +46,17 @@ function sessions.touch(ctx, slot, live, lease_timeout, verify_interval)
     ctx.live.set("recent_card:" .. info.license .. ":" .. info.id, key, lease_timeout + 300)
 end
 
-function sessions.record(ctx, secret, id, device, lease_timeout, verify_interval, expires, owner, taint)
+function sessions.record(
+    ctx,
+    secret,
+    id,
+    device,
+    lease_timeout,
+    verify_interval,
+    expires,
+    owner,
+    taint
+)
     local session_id = ctx.random():sub(1, 16)
     local slot = id .. "." .. session_id
     local info = {
@@ -64,7 +74,13 @@ function sessions.record(ctx, secret, id, device, lease_timeout, verify_interval
         info.taint_reason = taint.taint_reason
         info.taint_at = taint.taint_at or ctx.now
     end
-    sessions.touch(ctx, slot, { digest = ctx.sha256(secret), info = info }, lease_timeout, verify_interval)
+    sessions.touch(
+        ctx,
+        slot,
+        { digest = ctx.sha256(secret), info = info },
+        lease_timeout,
+        verify_interval
+    )
     return session_id, slot
 end
 
@@ -192,7 +208,12 @@ function sessions.invalidate_device_owner(ctx, id, device, owner)
 end
 
 local function session_status(ctx, info, live, card)
-    if live and live.info.id == info.id and card and entitlement.license_status(card, ctx.now) == "active" then
+    if
+        live
+        and live.info.id == info.id
+        and card
+        and entitlement.license_status(card, ctx.now) == "active"
+    then
         return "online"
     end
     local expires, cutoff = info.license_expires, info.ended or info.deadline

@@ -99,7 +99,10 @@ local function generate(ctx, count, spec_override)
     local length = validate.integer(ctx, effective.length, 8, 64, "卡密长度")
     local prefix = effective.prefix
     if type(prefix) ~= "string" or prefix:find("[^%w_%-]") or #prefix > length - 6 then
-        ctx.reject(400, "前缀限字母、数字、横线或下划线，请至少留出 6 位随机字符")
+        ctx.reject(
+            400,
+            "前缀限字母、数字、横线或下划线，请至少留出 6 位随机字符"
+        )
     end
     local specified = input.key ~= nil and input.key ~= ""
     if specified and count ~= 1 then

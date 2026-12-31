@@ -100,7 +100,10 @@ function calls.confirm(ctx)
     local expires = live.info.license_expires
     local verify_interval = sessions.interval(ctx)
     sessions.touch(ctx, slot, live, lease_timeout, verify_interval)
-    ctx.notify(live.info.id, math.min(verify_interval, lease_timeout, (expires or math.huge) - ctx.now))
+    ctx.notify(
+        live.info.id,
+        math.min(verify_interval, lease_timeout, (expires or math.huge) - ctx.now)
+    )
     return { valid_for = math.min(lease_timeout, (expires or math.huge) - ctx.now) }
 end
 

@@ -61,8 +61,7 @@ local one = checked("issue", {
 })
 assert(one.key:match("^P%-[A-Z2-9]+$") and #one.key == 8)
 for _, length in ipairs({ 7, 65 }) do
-    local result, status, reason =
-        invoke("issue", { card_type_id = ct_short.id, length = length })
+    local result, status, reason = invoke("issue", { card_type_id = ct_short.id, length = length })
     assert(not result and status == 400 and reason == "卡密长度需为 8–64 的整数")
 end
 local custom = checked("issue", {
@@ -192,11 +191,7 @@ do
     )
     local invalid, invalid_status, invalid_reason =
         invoke("edit_license", { id = monthly.id, adjust = "invalid", amount = 24 })
-    assert(
-        not invalid
-            and invalid_status == 400
-            and invalid_reason == "时长调整无效"
-    )
+    assert(not invalid and invalid_status == 400 and invalid_reason == "时长调整无效")
     local to_perm = checked("issue", { card_type_id = "month" })
     assert(checked("edit_license", { id = to_perm.id, adjust = "permanent" }).changed == 1)
     local perm_row = checked("licenses", { search = to_perm.id }).items[1]
@@ -291,10 +286,7 @@ do
     -- 验证自助换绑冷却期
     opts.unbind_policy = "clear"
     opts.unbind_cooldown_hours = 24
-    app = manage(
-        "edit",
-        { id = app.id, revision = app.revision, name = "Unbind", settings = opts }
-    )
+    app = manage("edit", { id = app.id, revision = app.revision, name = "Unbind", settings = opts })
     local cool_card = checked("issue", { card_type_id = "month", unbinds = 3 })
     local cool_s1 = assert(public("login", { key = cool_card.key, device = "d1" }))
     assert(public("unbind", {}, here, cool_s1.session).remaining == 2)
@@ -354,7 +346,10 @@ assert(verify_login.valid_for == 120)
 do
     app = manage("create", { name = "Escaped notes" })
     for _ = 1, 4 do
-        checked("issue_many", { card_type_id = "permanent", count = 10, note = string.rep(string.char(1), 512) })
+        checked(
+            "issue_many",
+            { card_type_id = "permanent", count = 10, note = string.rep(string.char(1), 512) }
+        )
     end
     local count, after, last = 0, nil, ""
     repeat
@@ -430,7 +425,8 @@ do
     app = manage("create", { name = "Session sizes" })
     local client = { ip = string.rep(string.char(1), 64) }
     for i = 1, 81 do
-        local card = checked("issue", { card_type_id = "month", key = string.rep('"', 124) .. tostring(i) })
+        local card =
+            checked("issue", { card_type_id = "month", key = string.rep('"', 124) .. tostring(i) })
         assert(public("login", { key = card.key, device = "test" }, client))
     end
     check_sessions(81, client.ip)
@@ -465,7 +461,8 @@ do
     local keys = {}
     for _ = 1, 5 do
         fiber.yield()
-        local res = checked("issue_many", { card_type_id = "permanent", count = 5, note = "page-search" })
+        local res =
+            checked("issue_many", { card_type_id = "permanent", count = 5, note = "page-search" })
         for _, v in ipairs(res.items) do
             keys[#keys + 1] = v.key
         end
@@ -519,7 +516,9 @@ do
         max_devices = 2,
         entitlements = { "export_4k", "ai_assist" },
     }).item
-    assert(ct.id and ct.enabled == true and ct.prefix == nil and ct.length == nil and ct.note == nil)
+    assert(
+        ct.id and ct.enabled == true and ct.prefix == nil and ct.length == nil and ct.note == nil
+    )
     local dup, dup_code = invoke("save_card_type", { name = "专业版月卡" })
     assert(not dup and dup_code == 409)
     local ct_list = checked("card_types", {})
@@ -566,7 +565,8 @@ do
     local blocked_edit_ct, bec_code =
         invoke("edit_license", { id = other_card.id, card_type_id = ct.id })
     assert(not blocked_edit_ct and bec_code == 403)
-    local blocked_login, bl_code, bl_msg = public("login", { key = pro_card.key, device = "pro-dev" })
+    local blocked_login, bl_code, bl_msg =
+        public("login", { key = pro_card.key, device = "pro-dev" })
     assert(not blocked_login and bl_code == 403 and bl_msg:find("停用", 1, true))
 
     -- 重新启用卡种后恢复登录，并读取卡种更新后的功能权益（停用时旧会话已被自动清理）
@@ -823,10 +823,8 @@ do
 
     -- 设备满额无法在 dev2 登录（409 在线已满 / 退出后 403 绑定已满），凭 auth_token 解绑后再登录成功
     assert(public("logout", {}, here, u_sess.session))
-    local full, full_code = public(
-        "login",
-        { method = "password", auth_token = authn.auth_token, device = "dev2" }
-    )
+    local full, full_code =
+        public("login", { method = "password", auth_token = authn.auth_token, device = "dev2" })
     assert(not full and full_code == 403)
     local authn2 = assert(public("authenticate", { username = "alice", password = "password123" }))
     assert(#authn2.licenses == 1 and #authn2.licenses[1].devices == 1)
@@ -917,8 +915,7 @@ do
     local stale_tok, st_code =
         public("login", { method = "password", auth_token = authn2.auth_token, device = "dev2" })
     assert(not stale_tok and st_code == 401)
-    local old_pw, op_code =
-        public("authenticate", { username = "alice", password = "password123" })
+    local old_pw, op_code = public("authenticate", { username = "alice", password = "password123" })
     assert(not old_pw and op_code == 401)
     assert(public("authenticate", { username = "alice", password = "newpassword456" }).auth_token)
 
@@ -940,9 +937,8 @@ do
     assert(bob_reg.license and bob_reg.license.id == perm_card.id and bob_reg.license.permanent)
     local hijack, hj_code, hj_msg = public("login", { key = perm_card.key, device = "steal" })
     assert(not hijack and hj_code == 403 and hj_msg:find("已归属账号", 1, true))
-    local bob_sess = assert(
-        public("login", { username = "bob", password = "password123", device = "bob-dev" })
-    )
+    local bob_sess =
+        assert(public("login", { username = "bob", password = "password123", device = "bob-dev" }))
     assert(bob_sess.license_id == perm_card.id and bob_sess.expires == nil)
     local direct_card = checked("issue", { card_type_id = "week" })
     assert(public("login", { key = direct_card.key, device = "key-dev" }).method == "key")
@@ -981,7 +977,11 @@ do
         public("register", { username = "regu11", password = "password123" }, rate_ip)
     assert(not reg11 and r11_code == 429)
     assert(
-        public("register", { username = "regu11", password = "password123" }, { ip = "203.0.113.56" })
+        public(
+            "register",
+            { username = "regu11", password = "password123" },
+            { ip = "203.0.113.56" }
+        )
     )
     print("Registration IP rate limit (10/hour -> 429): OK")
 
@@ -996,9 +996,8 @@ do
     local detail = checked("user_detail", { id = "charlie" })
     assert(#detail.licenses == 1 and detail.licenses[1].key == created.issued.key)
     checked("edit_user", { id = "charlie", note = "VIP客户" })
-    local c_sess = assert(
-        public("login", { username = "charlie", password = "password123", device = "c1" })
-    )
+    local c_sess =
+        assert(public("login", { username = "charlie", password = "password123", device = "c1" }))
     checked("user_ban", { id = "charlie" })
     assert(not apps.push(app.id, c_sess.session, here))
     local banned_c, bc_code =
@@ -1076,7 +1075,11 @@ do
     assert(d7.range.days == 7 and #d7.series == 7)
     assert(d7.period.created == 3 and d7.period.activated == 2 and d7.period.users == 2)
     assert(d7.period.prev_created == 1 and d7.period.prev_activated == 1)
-    assert(d7.period.today_created == 3 and d7.period.today_activated == 2 and d7.period.today_users == 2)
+    assert(
+        d7.period.today_created == 3
+            and d7.period.today_activated == 2
+            and d7.period.today_users == 2
+    )
 
     -- 自定义 from/to 仅查询今日单日
     local d1 = checked("dashboard", { from = d7.range.today, to = d7.range.today, offset = 480 })
@@ -1125,7 +1128,9 @@ do
         max_devices = 2,
         entitlements = { "core", "floating_pool" },
     }).item
-    assert(ct_team.seat_mode == "floating" and ct_team.max_devices == 2 and ct_team.max_users == nil)
+    assert(
+        ct_team.seat_mode == "floating" and ct_team.max_devices == 2 and ct_team.max_users == nil
+    )
 
     local float_card = checked("issue", {
         card_type_id = ct_team.id,
@@ -1168,8 +1173,10 @@ do
     assert(public("register", { username = "dev3", password = "password123" }))
 
     checked("edit_license", { id = float_card.id, owner = "lead" })
-    local lead_auth = assert(public("authenticate", { username = "lead", password = "password123" }))
-    local dev1_auth = assert(public("authenticate", { username = "dev1", password = "password123" }))
+    local lead_auth =
+        assert(public("authenticate", { username = "lead", password = "password123" }))
+    local dev1_auth =
+        assert(public("authenticate", { username = "dev1", password = "password123" }))
 
     -- 非 owner 禁止调用 public.assign_member
     local non_owner, no_code = public("assign_member", {
@@ -1205,7 +1212,8 @@ do
     assert(#checked("licenses", { search = "dev1", seat_mode = "node_locked" }).items == 0)
 
     -- 共享成员 authenticate 可见共享授权且 access_role == "member"，login 返回 role == "member"
-    local dev1_auth2 = assert(public("authenticate", { username = "dev1", password = "password123" }))
+    local dev1_auth2 =
+        assert(public("authenticate", { username = "dev1", password = "password123" }))
     assert(#dev1_auth2.licenses == 1 and dev1_auth2.licenses[1].access_role == "member")
     local dev1_sess = assert(public("login", {
         method = "password",
@@ -1213,7 +1221,11 @@ do
         license_id = float_card.id,
         device = "dev1-pc",
     }))
-    assert(dev1_sess.role == "member" and dev1_sess.owner == "dev1" and dev1_sess.seat_mode == "floating")
+    assert(
+        dev1_sess.role == "member"
+            and dev1_sess.owner == "dev1"
+            and dev1_sess.seat_mode == "floating"
+    )
 
     local dev2_sess = assert(public("login", {
         username = "dev2",

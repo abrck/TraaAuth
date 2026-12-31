@@ -166,8 +166,7 @@ function proto.handshake(link, host, port, pin, app_id, input, deadline, action,
         size = size + 1
         if
             size >= 4
-            and headers[#headers - 3] .. headers[#headers - 2] .. headers[#headers - 1] .. chunk
-                == "\r\n\r\n"
+            and headers[#headers - 3] .. headers[#headers - 2] .. headers[#headers - 1] .. chunk == "\r\n\r\n"
         then
             break
         end
@@ -186,8 +185,7 @@ function proto.handshake(link, host, port, pin, app_id, input, deadline, action,
     if not decoded then
         error("验证响应无效", 0)
     end
-    local signed, envelope, client_codec =
-        pcall(proto.login, pin, offer, app_id, input, action)
+    local signed, envelope, client_codec = pcall(proto.login, pin, offer, app_id, input, action)
     if not signed then
         error("验证响应无效", 0)
     end
@@ -210,8 +208,18 @@ end
 function proto.preauth(port, app_id, pin, action, input, headers, timeout)
     local link = {}
     local deadline = clock.monotonic() + (timeout or 5)
-    local ok, result =
-        pcall(proto.handshake, link, "127.0.0.1", port, pin, app_id, input, deadline, action, headers)
+    local ok, result = pcall(
+        proto.handshake,
+        link,
+        "127.0.0.1",
+        port,
+        pin,
+        app_id,
+        input,
+        deadline,
+        action,
+        headers
+    )
     if link.socket then
         pcall(link.socket.close, link.socket)
     end

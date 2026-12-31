@@ -61,7 +61,9 @@ end
 function apps.create(name_raw, settings, actor, ip)
     local name = valid_software_name(name_raw)
     if not name then
-        return nil, 400, "软件名称需为 1–64 个字符，不能包含斜杠、反斜杠或控制字符"
+        return nil,
+            400,
+            "软件名称需为 1–64 个字符，不能包含斜杠、反斜杠或控制字符"
     end
     local options, reason = runtime.settings(nil, settings)
     if not options then
@@ -101,7 +103,9 @@ function apps.update(id, fields, actor)
     if fields.name ~= nil then
         local name = valid_software_name(fields.name)
         if not name then
-            return nil, 400, "软件名称需为 1–64 个字符，不能包含斜杠、反斜杠或控制字符"
+            return nil,
+                400,
+                "软件名称需为 1–64 个字符，不能包含斜杠、反斜杠或控制字符"
         end
         app.name = name
         changed_name_or_settings = true
@@ -139,7 +143,12 @@ function apps.update(id, fields, actor)
             signals.wake(app.id)
         end
         if changed_name_or_settings then
-            events.add("信息", "软件", "已更新软件「" .. app.name .. "」的设置", actor)
+            events.add(
+                "信息",
+                "软件",
+                "已更新软件「" .. app.name .. "」的设置",
+                actor
+            )
         elseif enabled_changed then
             events.add(
                 "信息",
@@ -229,11 +238,13 @@ function apps.invoke(id, action, input, opts)
     if type(input) ~= "table" then
         return nil, 400, "缺少操作参数"
     end
-    local operator = session and {
-        id = session.user_id,
-        username = session.username,
-        role = session.role,
-    } or nil
+    local operator = session
+            and {
+                id = session.user_id,
+                username = session.username,
+                role = session.role,
+            }
+        or nil
     return runtime.invoke(app, "manage", action, input, nil, nil, operator)
 end
 

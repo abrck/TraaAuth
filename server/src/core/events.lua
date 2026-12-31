@@ -225,7 +225,12 @@ function events.read_audit(query)
     local max_items = query.limit
     if max_items == nil then
         max_items = audit_page_limit
-    elseif type(max_items) ~= "number" or max_items < 1 or max_items > 1000 or max_items % 1 ~= 0 then
+    elseif
+        type(max_items) ~= "number"
+        or max_items < 1
+        or max_items > 1000
+        or max_items % 1 ~= 0
+    then
         return nil, 400, "条数限制参数无效（允许 1–1000）"
     end
     local category = optional_str(query.category, 64)

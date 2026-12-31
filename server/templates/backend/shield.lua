@@ -120,7 +120,12 @@ function shield.match_bound(ctx, card, factors)
             local base_score = shield.similarity(factors, baseline)
             local exact_cur = factors_equal(factors, current)
             local drift_ok = exact_cur or (drift_count < MAX_DRIFT_COUNT)
-            if cur_score >= threshold and base_score >= threshold and drift_ok and cur_score > best_score then
+            if
+                cur_score >= threshold
+                and base_score >= threshold
+                and drift_ok
+                and cur_score > best_score
+            then
                 best_id, best_score = dev_id, cur_score
             end
         end

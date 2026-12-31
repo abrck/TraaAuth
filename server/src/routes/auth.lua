@@ -50,9 +50,12 @@ function route.register(listener, http)
             if not res then
                 return nil, err_status, err_reason
             end
-            return res, nil, nil, {
-                ["set-cookie"] = http.session_cookie(req, res.token, 7 * 86400),
-            }
+            return res,
+                nil,
+                nil,
+                {
+                    ["set-cookie"] = http.session_cookie(req, res.token, 7 * 86400),
+                }
         end, request)
     end)
 
@@ -72,18 +75,24 @@ function route.register(listener, http)
                 return nil, err_status, err_reason
             end
             failures[host] = nil
-            return res, nil, nil, {
-                ["set-cookie"] = http.session_cookie(req, res.token, 7 * 86400),
-            }
+            return res,
+                nil,
+                nil,
+                {
+                    ["set-cookie"] = http.session_cookie(req, res.token, 7 * 86400),
+                }
         end, request)
     end)
 
     listener:route({ path = "/api/auth/logout", method = "POST" }, function(request)
         return http.reply(function(req)
             auth.logout(http.extract_token(req))
-            return { ok = true }, nil, nil, {
-                ["set-cookie"] = http.session_cookie(req, "", 0),
-            }
+            return { ok = true },
+                nil,
+                nil,
+                {
+                    ["set-cookie"] = http.session_cookie(req, "", 0),
+                }
         end, request)
     end)
 

@@ -80,7 +80,8 @@ local json = require("json")
 
 local function call(app, op, input, action)
     if op == "invoke" then
-        local result, code, reason = apps.invoke(app.id, action, input or {}, { revision = app.revision })
+        local result, code, reason =
+            apps.invoke(app.id, action, input or {}, { revision = app.revision })
         assert(result, op .. " " .. tostring(code) .. " " .. tostring(reason))
         return result
     end
@@ -243,7 +244,8 @@ do
     rec_b.index_put("by_status", "active", "lic:01")
     rec_b.index_put("by_status", "active", "lic:b2")
 
-    local p1 = call(a, "invoke", { name = "by_status", prefix = "active", exact = true }, "idx_query")
+    local p1 =
+        call(a, "invoke", { name = "by_status", prefix = "active", exact = true }, "idx_query")
     assert(#p1.items == 20 and p1.items[1].doc_key == "lic:01" and p1.items[20].doc_key == "lic:20")
     assert(p1.after and p1.after.index_key == "active" and p1.after.doc_key == "lic:20")
     local p2 = call(
@@ -252,17 +254,34 @@ do
         { name = "by_status", prefix = "active", after = p1.after, exact = true },
         "idx_query"
     )
-    assert(#p2.items == 5 and p2.items[1].doc_key == "lic:21" and p2.items[5].doc_key == "lic:25" and not p2.after)
+    assert(
+        #p2.items == 5
+            and p2.items[1].doc_key == "lic:21"
+            and p2.items[5].doc_key == "lic:25"
+            and not p2.after
+    )
 
     local pref1, pref_cur = rec_a.index_query("by_status", "active")
     assert(#pref1 == 20 and pref_cur)
     local pref2, pref_stop = rec_a.index_query("by_status", "active", pref_cur)
-    assert(#pref2 == 6 and pref2[6].index_key == "active_vip" and pref2[6].doc_key == "lic:vip" and not pref_stop)
+    assert(
+        #pref2 == 6
+            and pref2[6].index_key == "active_vip"
+            and pref2[6].doc_key == "lic:vip"
+            and not pref_stop
+    )
 
     local t1, tc = rec_a.index_query("by_tag", "tag:")
     local t2, ts = rec_a.index_query("by_tag", "tag:", tc)
     assert(#t1 == 20 and #t2 == 5 and not ts)
-    assert(not pcall(rec_a.index_query, "by_tag", "tag:", { index_key = "other:1", doc_key = "lic:01" }))
+    assert(
+        not pcall(
+            rec_a.index_query,
+            "by_tag",
+            "tag:",
+            { index_key = "other:1", doc_key = "lic:01" }
+        )
+    )
 
     rec_a.index_delete("by_status", "active_vip", "lic:vip")
     local exact_vip = rec_a.index_query("by_status", "active_vip", nil, true)
@@ -281,8 +300,14 @@ do
 end
 
 assert(apps.delete(a.id, a.revision))
-assert(box.space.application_index:count({ a.id }) == 0, "删除软件应同步清理 application_index")
-assert(box.space.application_index:count({ b.id }) == 2, "删除软件 A 不应影响软件 B 的二级索引")
+assert(
+    box.space.application_index:count({ a.id }) == 0,
+    "删除软件应同步清理 application_index"
+)
+assert(
+    box.space.application_index:count({ b.id }) == 2,
+    "删除软件 A 不应影响软件 B 的二级索引"
+)
 assert(call(b, "invoke", {}, "read_points").points == 900)
 assert(apps.delete(b.id, b.revision))
 assert(box.space.application_index:count({ b.id }) == 0)
@@ -360,7 +385,10 @@ do
     local row = box.space.service_identity:get("ed25519")
     assert(row and #row[2] == 32 and channel.pin and #channel.pin > 0)
     channel.initialize()
-    assert(box.space.service_identity:get("ed25519")[2] == row[2], "重启应复用同一签名身份")
+    assert(
+        box.space.service_identity:get("ed25519")[2] == row[2],
+        "重启应复用同一签名身份"
+    )
     box.space.service_identity:drop()
     local legacy = box.schema.space.create("service_identity")
     legacy:create_index("primary", { parts = { 1, "string" } })

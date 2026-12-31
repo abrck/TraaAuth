@@ -94,7 +94,12 @@ do
     local unchanged, code = choose_interval(beta)
     assert(not unchanged and code == 400)
     local function issue(app)
-        return apps.invoke(app.id, "issue", { card_type_id = "permanent" }, { revision = app.revision })
+        return apps.invoke(
+            app.id,
+            "issue",
+            { card_type_id = "permanent" },
+            { revision = app.revision }
+        )
     end
     local card = assert(issue(alpha))
     local login =
@@ -374,7 +379,10 @@ do
         local result, code = upload(fields)
         assert(not result and code == expected, tostring(fields.path) .. " " .. tostring(code))
     end
-    rejected(413, { path = base .. "big.bin", size = 8 * 1024 * 1024 + 1, offset = 0, source = chunk("x") })
+    rejected(
+        413,
+        { path = base .. "big.bin", size = 8 * 1024 * 1024 + 1, offset = 0, source = chunk("x") }
+    )
     rejected(400, { path = base .. "neg.bin", size = -1, offset = 0, source = chunk("x") })
     rejected(400, { path = base .. "fraction.bin", size = 1.5, offset = 0, source = chunk("x") })
     rejected(400, {
@@ -387,7 +395,10 @@ do
     rejected(400, { path = base .. "empty.bin", size = 2, offset = 0, source = "" })
     rejected(400, { path = base .. "loose.bin", size = 1, offset = 0, source = "eA" })
     rejected(400, { path = base .. "a:b.txt", size = 1, offset = 0, source = chunk("x") })
-    rejected(400, { path = root(app) .. "missing/a.txt", size = 1, offset = 0, source = chunk("x") })
+    rejected(
+        400,
+        { path = root(app) .. "missing/a.txt", size = 1, offset = 0, source = chunk("x") }
+    )
     rejected(409, { path = base .. "mid.bin", size = 3, offset = 1, source = chunk("x") })
     rejected(400, { path = base .. "bad.lua", size = 1, offset = 0, source = chunk("\255") })
     rejected(400, { path = base .. "nul.lua", size = 1, offset = 0, source = chunk("\0") })
@@ -436,7 +447,10 @@ do
     }))
     assert(done.path == base .. "blob.bin")
     local binary = assert(projects.read_file(app.id, base .. "blob.bin", true))
-    assert(digest.base64_decode(binary.source) == string.rep("A", 200 * 1024) .. string.rep("B", 100 * 1024))
+    assert(
+        digest.base64_decode(binary.source)
+            == string.rep("A", 200 * 1024) .. string.rep("B", 100 * 1024)
+    )
     local code_size = 512 * 1024 + 1
     local code1 = assert(upload({
         path = base .. "big.lua",
@@ -488,19 +502,21 @@ do
     -- 1. 非法 hooks 结构在保存试装阶段一律 422 拒绝，不影响旧版本
     local bad_cases = {
         'return "not-a-table"',
-        'return { internal = { before = { push = function() end } } }',
-        'return { unknown = { before = {} } }',
-        'return { public = { around = { login = function() end } } }',
+        "return { internal = { before = { push = function() end } } }",
+        "return { unknown = { before = {} } }",
+        "return { public = { around = { login = function() end } } }",
         'return { public = { before = { ["123bad"] = function() end } } }',
-        'return { public = { before = { login = 42 } } }',
-        'return { public = { before = { login = {} } } }',
+        "return { public = { before = { login = 42 } } }",
+        "return { public = { before = { login = {} } } }",
         'return { public = { before = { login = { function() end, "bad" } } } }',
         (function()
             local fns = {}
             for i = 1, 17 do
                 fns[i] = "function() end"
             end
-            return "return { public = { before = { login = { " .. table.concat(fns, ", ") .. " } } } }"
+            return "return { public = { before = { login = { "
+                .. table.concat(fns, ", ")
+                .. " } } } }"
         end)(),
     }
     for _, src in ipairs(bad_cases) do
@@ -596,12 +612,14 @@ return {
 
     -- 2c. 洋葱顺序与响应改写：
     -- before:* -> before:login:1 -> before:login:2 -> login -> after:login:1 -> after:login:2 -> after:*
-    local logged = assert(apps.public(
-        hook_app.id,
-        "login",
-        { key = issued.key, device = "d1" },
-        { ip = "198.51.100.1" }
-    ))
+    local logged = assert(
+        apps.public(
+            hook_app.id,
+            "login",
+            { key = issued.key, device = "d1" },
+            { ip = "198.51.100.1" }
+        )
+    )
     assert(logged.custom_notice == "welcome" and logged.hook_scope_action == "public:login")
     assert(
         #logged.hook_trace == 6
@@ -623,16 +641,19 @@ return {
     )
     assert(not rb_res and rb_code == 409 and rb_msg == "后置校验失败触发回滚")
     assert(#assert(apps.invoke(hook_app.id, "users", { search = "rollback_user" })).items == 0)
-    local ok_reg = assert(apps.public(
-        hook_app.id,
-        "register",
-        { username = "normal_user", password = "password123" },
-        { ip = "198.51.100.2" }
-    ))
+    local ok_reg = assert(
+        apps.public(
+            hook_app.id,
+            "register",
+            { username = "normal_user", password = "password123" },
+            { ip = "198.51.100.2" }
+        )
+    )
     assert(ok_reg.welcomed == true and ok_reg.hook_scope_action == "public:register")
 
     -- 2e. 跨软件隔离：CleanApp 完全不受 HookApp 的 hooks 影响
-    local clean_card = assert(apps.invoke(clean_app.id, "issue", { card_type_id = "day", note = "raw" }))
+    local clean_card =
+        assert(apps.invoke(clean_app.id, "issue", { card_type_id = "day", note = "raw" }))
     assert(clean_card.hook_tag == nil)
     local clean_row =
         assert(apps.invoke(clean_app.id, "licenses", { search = clean_card.key })).items[1]
@@ -640,6 +661,8 @@ return {
 
     assert(apps.delete(hook_app.id, hook_app.revision))
     assert(apps.delete(clean_app.id, clean_app.revision))
-    print("Declarative Lua hooks (422 validation, hot-reload, onion order, rollback & isolation): OK")
+    print(
+        "Declarative Lua hooks (422 validation, hot-reload, onion order, rollback & isolation): OK"
+    )
 end
 print("Invalid modules rejected, project reload, scoped resources and single main.lua verified")

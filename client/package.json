@@ -3,6 +3,8 @@
   "version": "0.3.0",
   "private": true,
   "description": "TraaAuth 现代桌面管理端（Electron + React + TypeScript）",
+  "author": "TraaAuth Contributors <noreply@traaauth.org>",
+  "homepage": "https://github.com/abrck/TraaAuth",
   "license": "AGPL-3.0-or-later",
   "main": "./out/main/index.js",
   "scripts": {
@@ -81,8 +83,10 @@
       ]
     },
     "linux": {
+      "category": "Utility",
       "target": [
-        "AppImage"
+        "AppImage",
+        "deb"
       ]
     }
   }

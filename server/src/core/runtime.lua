@@ -276,8 +276,13 @@ function runtime.action_permission(app, action)
         if not ok then
             return nil
         end
-        local valid, declared =
-            pcall(limited, sandbox.handlers, chunk, environment(app.id, nil, "manage"), "permissions")
+        local valid, declared = pcall(
+            limited,
+            sandbox.handlers,
+            chunk,
+            environment(app.id, nil, "manage"),
+            "permissions"
+        )
         cached_perms = {}
         if valid and type(declared) == "table" then
             for name, rule in pairs(declared) do
@@ -338,7 +343,10 @@ local function run_before_entry(entry, ctx, issue, env, app_id)
         assert(type(fn) == "function", "before 钩子必须是函数")
         local replaced = invoke_fn(fn, issue, env, app_id, ctx)
         if replaced ~= nil then
-            assert(type(replaced) == "table", "before 钩子若返回值必须是输入参数对象")
+            assert(
+                type(replaced) == "table",
+                "before 钩子若返回值必须是输入参数对象"
+            )
             ctx.input = replaced
         end
     end
@@ -495,7 +503,11 @@ function runtime.invoke(app, scope, action, input, client, session, operator)
                 return nil
             end
             local entry = records.get("var:" .. key)
-            if type(entry) == "table" and entry.enabled ~= false and type(entry.value) == "string" then
+            if
+                type(entry) == "table"
+                and entry.enabled ~= false
+                and type(entry.value) == "string"
+            then
                 return entry.value
             end
             return nil
@@ -507,7 +519,11 @@ function runtime.invoke(app, scope, action, input, client, session, operator)
                 local rows, cursor = records.page("var:", after)
                 for _, row in ipairs(rows) do
                     local entry = row.value
-                    if type(entry) == "table" and entry.enabled ~= false and type(entry.value) == "string" then
+                    if
+                        type(entry) == "table"
+                        and entry.enabled ~= false
+                        and type(entry.value) == "string"
+                    then
                         local name = type(entry.key) == "string" and entry.key or row.key:sub(5)
                         result[name] = entry.value
                         count = count + 1

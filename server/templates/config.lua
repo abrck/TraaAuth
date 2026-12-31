@@ -233,7 +233,11 @@ local function settings(value, previous)
 
     local policy, hours = unbind_policy or "clear", unbind_hours or 1
     local cooldown = unbind_cooldown_hours or 0
-    if not VALID_UNBIND_POLICIES[policy] or not integer(hours, 1, 876000) or not integer(cooldown, 0, 8760) then
+    if
+        not VALID_UNBIND_POLICIES[policy]
+        or not integer(hours, 1, 876000)
+        or not integer(cooldown, 0, 8760)
+    then
         return nil, "解绑策略无效"
     end
 
@@ -287,8 +291,7 @@ local function settings(value, previous)
         return nil, digests_err
     end
 
-    local attest_probes, probes_err =
-        parse_attest_probes(nonnull(value.attest_probes), previous)
+    local attest_probes, probes_err = parse_attest_probes(nonnull(value.attest_probes), previous)
     if not attest_probes then
         return nil, probes_err
     end

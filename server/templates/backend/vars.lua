@@ -71,7 +71,9 @@ function vars.public_read(ctx)
 
     local result = ctx.json_object()
     for _, item in ipairs(load_all_vars(ctx)) do
-        if item.enabled and (item.scope == "public" or (item.scope == "auth" and authenticated)) then
+        if
+            item.enabled and (item.scope == "public" or (item.scope == "auth" and authenticated))
+        then
             result[item.key] = item.value
         end
     end
@@ -92,8 +94,18 @@ end
 function vars.set(ctx)
     local input = ctx.input
     local key = validate_var_key(ctx, input.key)
-    local value = validate.utf8_text(ctx, input.value, 4096, "变量值须为 4096 字节以内的 UTF-8 文本")
-    local note = validate.utf8_text(ctx, input.note or "", 256, "备注须为 256 字节以内的 UTF-8 文本")
+    local value = validate.utf8_text(
+        ctx,
+        input.value,
+        4096,
+        "变量值须为 4096 字节以内的 UTF-8 文本"
+    )
+    local note = validate.utf8_text(
+        ctx,
+        input.note or "",
+        256,
+        "备注须为 256 字节以内的 UTF-8 文本"
+    )
     local scope = input.scope or "internal"
     if not VALID_SCOPES[scope] then
         ctx.reject(400, "读取权限仅支持 internal、auth 或 public")

@@ -311,7 +311,10 @@ do
     sandbox.limited(function()
         assert(string.rep ~= native_rep, "受限调用内应启用受控 rep")
         assert(table.concat ~= native_concat, "受限调用内应启用受控 concat")
-        assert(getmetatable("").__index ~= native_mt_index, "受限调用内字符串元表应隔离")
+        assert(
+            getmetatable("").__index ~= native_mt_index,
+            "受限调用内字符串元表应隔离"
+        )
         return ("x"):rep(4)
     end)
     assert(string.rep == native_rep and table.concat == native_concat)

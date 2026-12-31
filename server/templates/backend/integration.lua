@@ -72,7 +72,10 @@ return function(ctx)
         ctx.reject(400, invalid)
     end
     if scheme == "http" and (host == "localhost" or ipv4(host) or domain(host)) then
-        if (host == "127.0.0.1" or host == "localhost") and ctx.input.management_port == tonumber(digits or 80) then
+        if
+            (host == "127.0.0.1" or host == "localhost")
+            and ctx.input.management_port == tonumber(digits or 80)
+        then
             ctx.reject(400, "请填写授权端口，不能使用当前管理端口")
         end
     elseif scheme ~= "https" or not domain(host) then

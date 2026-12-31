@@ -41,7 +41,8 @@ local function update_app(app, settings)
 end
 
 local function invoke(app, action, input, expected_status)
-    local res, status, reason = apps.invoke(app.id, action, input or {}, { revision = app.revision })
+    local res, status, reason =
+        apps.invoke(app.id, action, input or {}, { revision = app.revision })
     if expected_status and expected_status ~= 200 then
         assert(
             not res and status == expected_status,
@@ -225,7 +226,11 @@ pub(fuzzy_app, "login", {
     },
 }, nil, 403)
 
-local ct_dual = invoke(fuzzy_app, "save_card_type", { name = "双设备月卡", hours = 720, max_devices = 2 }).item
+local ct_dual = invoke(
+    fuzzy_app,
+    "save_card_type",
+    { name = "双设备月卡", hours = 720, max_devices = 2 }
+).item
 local dcard = invoke(fuzzy_app, "issue", { card_type_id = ct_dual.id })
 local da1 = pub(fuzzy_app, "login", { key = dcard.key, device = "dev-A" })
 local da2 = pub(fuzzy_app, "login", { key = dcard.key, device = "dev-A" })
@@ -241,7 +246,9 @@ local ps = pub(fuzzy_app, "login", { key = pcard.key, device = "plain-a" })
 assert(ps.session)
 pub(fuzzy_app, "logout", {}, ps.session)
 pub(fuzzy_app, "login", { key = pcard.key, device = "plain-b" }, nil, 403)
-print("weighted fuzzy hardware fingerprint (anti-subset/anti-drift), takeover and plain fallback: OK")
+print(
+    "weighted fuzzy hardware fingerprint (anti-subset/anti-drift), takeover and plain fallback: OK"
+)
 
 -- 4. 环境风险信号：block_vm / block_debugger 的 disconnect 与 degrade 模式
 local env_app = create_app("EnvShieldApp", {
@@ -251,7 +258,8 @@ local env_app = create_app("EnvShieldApp", {
     verify_interval = 10,
     session_timeout = 30,
 })
-local ct_env = invoke(env_app, "save_card_type", { name = "风控卡", hours = 720, max_devices = 4 }).item
+local ct_env =
+    invoke(env_app, "save_card_type", { name = "风控卡", hours = 720, max_devices = 4 }).item
 local ecard = invoke(env_app, "issue", { card_type_id = ct_env.id })
 pub(env_app, "login", {
     key = ecard.key,
@@ -327,8 +335,7 @@ local ct_att = invoke(att_app, "save_card_type", {
 local acard = invoke(att_app, "issue", { card_type_id = ct_att.id })
 
 -- 5a. 合法 proof：通过心跳远程证明
-local good_link =
-    assert(rt.login(att_app.id, pin, { key = acard.key, device = "sdk-good" }))
+local good_link = assert(rt.login(att_app.id, pin, { key = acard.key, device = "sdk-good" }))
 local good_msg = wait_verify(good_link)
 assert(good_msg.attest.tag == "code_integrity" and #good_msg.attest.nonce == 32)
 local good_confirm = assert(rt.request(good_link, "confirm", {
@@ -368,8 +375,7 @@ att_app = update_app(att_app, {
     verify_interval = 1,
     session_timeout = 10,
 })
-local deg_link =
-    assert(rt.login(att_app.id, pin, { key = acard.key, device = "sdk-bad-degrade" }))
+local deg_link = assert(rt.login(att_app.id, pin, { key = acard.key, device = "sdk-bad-degrade" }))
 local deg_msg = wait_verify(deg_link)
 local deg_confirm = assert(rt.request(deg_link, "confirm", {
     challenge = deg_msg.challenge,
@@ -425,8 +431,7 @@ att_app = update_app(att_app, {
     verify_interval = 1,
     session_timeout = 10,
 })
-local probe_link =
-    assert(rt.login(att_app.id, pin, { key = acard.key, device = "sdk-probe" }))
+local probe_link = assert(rt.login(att_app.id, pin, { key = acard.key, device = "sdk-probe" }))
 local probe_msg = wait_verify(probe_link)
 assert(probe_msg.attest.tag == "region_probe")
 assert(type(probe_msg.attest.offset) == "number" and type(probe_msg.attest.length) == "number")
@@ -455,12 +460,24 @@ local acct_app = create_app("AccountFlowApp", {
     verify_interval = 5,
     session_timeout = 20,
 })
-invoke(acct_app, "vars_set", { key = "PUBLIC_URL", value = "https://cdn.example.com", scope = "public" })
+invoke(
+    acct_app,
+    "vars_set",
+    { key = "PUBLIC_URL", value = "https://cdn.example.com", scope = "public" }
+)
 invoke(acct_app, "vars_set", { key = "AUTH_TOKEN", value = "authed-only", scope = "auth" })
 invoke(acct_app, "vars_set", { key = "INTERNAL_SECRET", value = "script-only", scope = "internal" })
-invoke(acct_app, "vars_set", { key = "DISABLED_VAR", value = "off", scope = "public", enabled = false })
+invoke(
+    acct_app,
+    "vars_set",
+    { key = "DISABLED_VAR", value = "off", scope = "public", enabled = false }
+)
 
-local ct_acct = invoke(acct_app, "save_card_type", { name = "账密双设备", hours = 720, max_devices = 2 }).item
+local ct_acct = invoke(
+    acct_app,
+    "save_card_type",
+    { name = "账密双设备", hours = 720, max_devices = 2 }
+).item
 local acct_card = invoke(acct_app, "issue", { card_type_id = ct_acct.id })
 local pub_vars = assert(rt.preauth(acct_app.id, pin, "vars", {}))
 assert(pub_vars.vars.PUBLIC_URL == "https://cdn.example.com")

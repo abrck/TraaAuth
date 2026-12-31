@@ -4,15 +4,8 @@ local test = { port = tonumber(os.getenv("TRAAUTH_PUBLIC_PORT")) or 8081 }
 
 function test.connect(id, pin, input)
     local link = { events = {}, id = 0 }
-    local reply = proto.handshake(
-        link,
-        "127.0.0.1",
-        test.port,
-        pin,
-        id,
-        input,
-        clock.monotonic() + 5
-    )
+    local reply =
+        proto.handshake(link, "127.0.0.1", test.port, pin, id, input, clock.monotonic() + 5)
     if reply.status ~= 200 then
         link.socket:close()
     end

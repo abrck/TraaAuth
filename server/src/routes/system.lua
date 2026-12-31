@@ -40,7 +40,12 @@ function route.register(listener, http)
             end
             local saved, sstatus, sreason = store.set_brand(body.brand)
             if saved then
-                events.add("信息", "系统", "已更新品牌名称为「" .. saved.brand .. "」", session.username)
+                events.add(
+                    "信息",
+                    "系统",
+                    "已更新品牌名称为「" .. saved.brand .. "」",
+                    session.username
+                )
                 events.audit("system", "update_brand", {
                     actor = session.username,
                     ip = req.peer and req.peer.host or nil,
@@ -181,7 +186,6 @@ function route.register(listener, http)
             return auth.delete_user(session, { username = req:stash("username") }, ip)
         end, request)
     end)
-
 end
 
 return route

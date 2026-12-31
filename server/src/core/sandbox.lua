@@ -541,7 +541,10 @@ local function check_hooks(hooks)
                     "hooks." .. scope .. " 仅支持 before 与 after 阶段"
                 )
                 if map ~= nil then
-                    assert(type(map) == "table", "hooks." .. scope .. "." .. phase .. " 必须是表")
+                    assert(
+                        type(map) == "table",
+                        "hooks." .. scope .. "." .. phase .. " 必须是表"
+                    )
                     for action, entry in pairs(map) do
                         assert(
                             type(action) == "string"
@@ -590,7 +593,10 @@ local function load_handlers(chunk, env, requested)
         if valid_hook_scopes[requested] and handlers.hooks ~= nil then
             assert(type(handlers.hooks) == "table", "hooks 必须是钩子配置表")
             scope_hooks = handlers.hooks[requested]
-            assert(scope_hooks == nil or type(scope_hooks) == "table", "hooks." .. requested .. " 必须是表")
+            assert(
+                scope_hooks == nil or type(scope_hooks) == "table",
+                "hooks." .. requested .. " 必须是表"
+            )
         end
         return actions, scope_hooks
     end

@@ -89,7 +89,11 @@ function http.reply(handler, request)
         return http.response(500, { error = "服务端处理失败" })
     end
     if not result then
-        return http.response(status or 500, { error = reason or "服务端处理失败" }, extra_headers)
+        return http.response(
+            status or 500,
+            { error = reason or "服务端处理失败" },
+            extra_headers
+        )
     end
     return http.response(200, { protocol = "traaauth/2", data = result }, extra_headers)
 end
@@ -211,8 +215,7 @@ local function read_static_file(web_root, req_path)
     end
     local ext = (clean:match("%.([A-Za-z0-9]+)$") or ""):lower()
     local content_type = MIME_TYPES[ext] or "application/octet-stream"
-    local cache_control = clean:sub(1, 8) == "/assets/"
-        and "public, max-age=31536000, immutable"
+    local cache_control = clean:sub(1, 8) == "/assets/" and "public, max-age=31536000, immutable"
         or "no-cache"
     return {
         status = 200,
@@ -332,7 +335,8 @@ end
 
 local function resolve_web_root()
     local configured = os.getenv("TRAAUTH_WEB_DIR")
-    local candidate = configured and configured ~= "" and fio.abspath(configured) or fio.abspath("web")
+    local candidate = configured and configured ~= "" and fio.abspath(configured)
+        or fio.abspath("web")
     local idx = fio.lstat(candidate .. "/index.html")
     if idx and idx:is_reg() then
         return candidate

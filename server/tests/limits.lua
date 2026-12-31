@@ -25,7 +25,7 @@ local spin = [[
         end
         return { total = total }
 ]]
-local updated = replace_once(source, "    manage.integration = require(\"backend.integration\")\n", [[
+local updated = replace_once(source, '    manage.integration = require("backend.integration")\n', [[
     manage.spin = function(ctx)
 ]] .. spin .. [[
     end
@@ -71,8 +71,7 @@ local fine = assert(manage("sessions", input_of(16 * 1024 + 1)))
 assert(type(fine.items) == "table")
 local limit = assert(manage("sessions", input_of(256 * 1024)))
 assert(type(limit.items) == "table")
-local _, manage_status, manage_reason =
-    manage("sessions", input_of(256 * 1024 + 1))
+local _, manage_status, manage_reason = manage("sessions", input_of(256 * 1024 + 1))
 assert(manage_status == 400 and manage_reason:find("256 KiB", 1, true), tostring(manage_reason))
 
 -- JSON 数组不是对象参数：public 与管理动作都拒绝。

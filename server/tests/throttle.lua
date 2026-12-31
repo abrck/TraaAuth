@@ -62,7 +62,8 @@ end
 
 -- 本套件以 TRAAUTH_LOGIN_LIMIT=5/0、TRAAUTH_LOGIN_GLOBAL_LIMIT=20/0 启动：不补充，便于精确计数。
 local function accepted(ip)
-    local reply = assert(attempt(ip, uuid.str()), "未超过限额的登录应到达业务并返回拒绝帧")
+    local reply =
+        assert(attempt(ip, uuid.str()), "未超过限额的登录应到达业务并返回拒绝帧")
     -- 随机卡密按业务拒绝返回 403 帧，与限流后的直接断开放区分。
     assert(reply.id == 0 and reply.status == 403, tostring(reply.status))
 end

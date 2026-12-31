@@ -538,7 +538,10 @@ function users.renew_license(ctx)
     end
 
     if not specs_match(target, renew_card) then
-        ctx.reject(409, "续期卡规格与目标授权不一致，请使用认领作为独立授权添加")
+        ctx.reject(
+            409,
+            "续期卡规格与目标授权不一致，请使用认领作为独立授权添加"
+        )
     end
 
     if is_permanent(renew_card) then
@@ -553,8 +556,7 @@ function users.renew_license(ctx)
                 target.expires = math.max(ctx.now, target.expires) + add_sec
             end
         else
-            target.hours = (target.hours or 0)
-                + math.max(1, math.floor((add_sec + 3599) / 3600))
+            target.hours = (target.hours or 0) + math.max(1, math.floor((add_sec + 3599) / 3600))
         end
     end
 

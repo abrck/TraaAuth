@@ -273,7 +273,10 @@ function auth.initialize()
         end
     end
     users_space:create_index("primary", { parts = { "id" }, if_not_exists = true })
-    users_space:create_index("username", { parts = { "username" }, unique = true, if_not_exists = true })
+    users_space:create_index(
+        "username",
+        { parts = { "username" }, unique = true, if_not_exists = true }
+    )
 
     sessions_space = box.space.admin_sessions
     if not sessions_space then
@@ -290,7 +293,10 @@ function auth.initialize()
         })
     end
     sessions_space:create_index("primary", { parts = { "token_hash" }, if_not_exists = true })
-    sessions_space:create_index("user_id", { parts = { "user_id" }, unique = false, if_not_exists = true })
+    sessions_space:create_index(
+        "user_id",
+        { parts = { "user_id" }, unique = false, if_not_exists = true }
+    )
 
     prune_expired_sessions()
 
@@ -327,7 +333,10 @@ function auth.initialize()
                 setup_token = random_hex(16)
                 setup_token_strict = false
             end
-            log.info("TraaAuth 尚未初始化管理员，一次性初始化令牌（Setup Token）：%s", setup_token)
+            log.info(
+                "TraaAuth 尚未初始化管理员，一次性初始化令牌（Setup Token）：%s",
+                setup_token
+            )
         end
     end
 end
@@ -362,7 +371,12 @@ function auth.reset_password_cli(username_raw, password_raw)
         })
         revoke_user_sessions(row.id)
     end)
-    events.add("警告", "认证", "通过本机 CLI 重置了管理员密码：" .. row.username, "cli")
+    events.add(
+        "警告",
+        "认证",
+        "通过本机 CLI 重置了管理员密码：" .. row.username,
+        "cli"
+    )
     return row.username
 end
 
@@ -630,7 +644,7 @@ function auth.update_user(session, input, ip)
         end
     end
     local next_perms = input.permissions ~= nil
-        and normalize_permissions(next_role, input.permissions)
+            and normalize_permissions(next_role, input.permissions)
         or normalize_permissions(next_role, target.permissions)
     local next_hash = target.password_hash
     local next_salt = target.salt
@@ -658,7 +672,12 @@ function auth.update_user(session, input, ip)
     if revoke_all then
         revoke_user_sessions(target.id, target.id == session.user_id and session.token_hash or nil)
     end
-    events.add("信息", "成员", "已更新成员 " .. target.username .. " 的配置或权限", session.username)
+    events.add(
+        "信息",
+        "成员",
+        "已更新成员 " .. target.username .. " 的配置或权限",
+        session.username
+    )
     events.audit("admin", "update", {
         actor = session.username,
         ip = ip,
@@ -711,7 +730,9 @@ function auth.change_password(session, input, ip)
     if type(input.current_password) ~= "string" then
         return nil, 400, "请填写当前密码"
     end
-    if not constant_equal(hash_password(input.current_password, target.salt), target.password_hash) then
+    if
+        not constant_equal(hash_password(input.current_password, target.salt), target.password_hash)
+    then
         events.audit("auth", "change_password", {
             actor = target.username,
             ip = ip,
@@ -738,7 +759,12 @@ function auth.change_password(session, input, ip)
         normalize_permissions(target.role, target.permissions),
     })
     revoke_user_sessions(target.id, session.token_hash)
-    events.add("信息", "认证", "成员 " .. target.username .. " 修改了登录密码", target.username)
+    events.add(
+        "信息",
+        "认证",
+        "成员 " .. target.username .. " 修改了登录密码",
+        target.username
+    )
     events.audit("auth", "change_password", {
         actor = target.username,
         ip = ip,

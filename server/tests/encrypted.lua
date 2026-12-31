@@ -6,7 +6,9 @@ local proto = require("tests.protocol")
 local rt = require("tests.realtime")
 local app = assert(apps.create("Encrypted API"))
 local pin = require("core.channel").pin
-local card = assert(apps.invoke(app.id, "issue", { card_type_id = "permanent" }, { revision = app.revision }))
+local card = assert(
+    apps.invoke(app.id, "issue", { card_type_id = "permanent" }, { revision = app.revision })
+)
 local base = "http://127.0.0.1:" .. rt.port
 local health = http.get(base .. "/health", { timeout = 5 })
 assert(health.status == 200 and json.decode(health.body).ok)

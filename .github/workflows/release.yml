@@ -40,6 +40,19 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          package-manager-cache: false
+      - name: 原生构建同源静态 WebUI（避免 QEMU 仿真编译）
+        working-directory: client
+        env:
+          ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+        run: |
+          npm ci --ignore-scripts
+          npm run build:web
+          mkdir -p ../build/web-context
+          cp -R ../server/web ../build/web-context/web
       - name: 配置 QEMU 多架构仿真
         uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
       - name: 配置 Docker Buildx
@@ -50,11 +63,16 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
+      - name: 计算小写镜像名
+        id: repo
+        env:
+          REPO: ${{ github.repository }}
+        run: echo "image=ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')" >> "$GITHUB_OUTPUT"
       - name: 提取镜像标签与元数据
         id: meta
         uses: docker/metadata-action@dc802804100637a589fabce1cb79ff13a1411302 # v6.2.0
         with:
-          images: ghcr.io/${{ github.repository }}
+          images: ${{ steps.repo.outputs.image }}
           tags: |
             type=semver,pattern=v{{version}}
             type=semver,pattern={{version}}
@@ -68,14 +86,14 @@ jobs:
           file: server/Dockerfile
           push: true
           platforms: linux/amd64,linux/arm64
+          build-contexts: |
+            web-builder=./build/web-context
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
       - name: 生成容器镜像溯源签名
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         with:
-          subject-name: ghcr.io/${{ github.repository }}
+          subject-name: ${{ steps.repo.outputs.image }}
           subject-digest: ${{ steps.build-image.outputs.digest }}
           push-to-registry: true
 
@@ -88,13 +106,13 @@ jobs:
         include:
           - os: windows-latest
             name: Windows
-            target: --win portable nsis
+            flag: --win
           - os: ubuntu-latest
             name: Linux
-            target: --linux AppImage deb
+            flag: --linux
           - os: macos-latest
             name: macOS
-            target: --mac dmg
+            flag: --mac
     runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
@@ -104,8 +122,7 @@ jobs:
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: "22"
-          cache: "npm"
-          cache-dependency-path: client/package-lock.json
+          package-manager-cache: false
       - name: 安装依赖
         working-directory: client
         run: npm ci
@@ -114,9 +131,10 @@ jobs:
         run: npm run typecheck && npm test
       - name: 构建并打包
         working-directory: client
+        shell: bash
         env:
-          TARGET: ${{ matrix.target }}
-        run: npm run build && npx electron-builder $TARGET --publish never
+          BUILD_FLAG: ${{ matrix.flag }}
+        run: npm run build && npx electron-builder "$BUILD_FLAG" --publish never
       - name: 上传产物
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
@@ -185,7 +203,7 @@ jobs:
           cat > install-notes.md <<EOF
           ## 桌面端与 SDK
 
-          直接从下方 Assets 下载对应平台的 TraaAuth 桌面端安装包（Windows `.exe` / macOS `.dmg` / Linux `.AppImage` / `.deb`）或纯 C11 单头文件 `TraaAuth-SDK.zip`。升级时请先升级服务端，再连接新客户端。
+          直接从下方 Assets 下载对应平台的 TraaAuth 桌面端安装包（Windows \`.exe\` / macOS \`.dmg\` / Linux \`.AppImage\` / \`.deb\`）或纯 C11 单头文件 \`TraaAuth-SDK.zip\`。升级时请先升级服务端，再连接新客户端。
 
           ## 方式一：Docker Compose 快速部署（预构建多架构镜像，内置 WebUI）
 
