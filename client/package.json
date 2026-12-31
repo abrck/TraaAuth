@@ -17,7 +17,8 @@
     "test": "npm run build:sandbox && vitest run",
     "pack:win": "npm run build && electron-builder --win --dir"
   },
-  "dependencies": {
+  "dependencies": {},
+  "devDependencies": {
     "@codemirror/commands": "^6.8.1",
     "@codemirror/lang-css": "^6.3.1",
     "@codemirror/lang-html": "^6.4.9",
@@ -31,44 +32,50 @@
     "@codemirror/theme-one-dark": "^6.1.3",
     "@codemirror/view": "^6.36.5",
     "@fontsource-variable/inter": "^6.0.1",
-    "class-variance-authority": "^0.7.1",
-    "clsx": "^2.1.1",
-    "cn": "^0.5.2",
-    "lucide-react": "^0.511.0",
-    "radix-ui": "^1.10.1",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0",
-    "react-resizable-panels": "^4.28.2",
-    "sonner": "^2.0.3",
-    "sucrase": "^3.35.0",
-    "tailwind-merge": "^3.2.0",
-    "tw-animate-css": "^1.5.0",
-    "zustand": "^5.0.3"
-  },
-  "devDependencies": {
     "@tailwindcss/vite": "^4.1.4",
     "@types/node": "^22.15.0",
     "@types/react": "^19.1.2",
     "@types/react-dom": "^19.1.2",
     "@vitejs/plugin-react": "^4.4.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "cn": "^0.5.2",
     "electron": "^35.2.1",
     "electron-builder": "^26.0.12",
     "electron-vite": "^3.1.0",
+    "lucide-react": "^0.511.0",
+    "radix-ui": "^1.10.1",
+    "react": "^19.1.0",
+    "react-dom": "^19.1.0",
+    "react-resizable-panels": "^4.28.2",
     "shadcn": "^4.24.1",
+    "sonner": "^2.0.3",
+    "sucrase": "^3.35.0",
+    "tailwind-merge": "^3.2.0",
     "tailwindcss": "^4.1.4",
+    "tw-animate-css": "^1.5.0",
     "typescript": "^5.8.3",
     "vite": "^6.3.2",
-    "vitest": "^3.1.2"
+    "vitest": "^3.1.2",
+    "zustand": "^5.0.3"
   },
   "build": {
     "appId": "org.traaauth.desktop",
     "productName": "TraaAuth",
+    "asar": true,
+    "compression": "maximum",
+    "electronLanguages": [
+      "zh-CN",
+      "en-US"
+    ],
     "directories": {
       "output": "release"
     },
     "files": [
       "out/**/*",
-      "assets/**/*"
+      "assets/**/*",
+      "!out/**/*.map",
+      "!node_modules/**/*"
     ],
     "win": {
       "icon": "assets/traaauth.ico",
@@ -82,12 +89,18 @@
         "dmg"
       ]
     },
+    "dmg": {
+      "format": "ULFO"
+    },
     "linux": {
       "category": "Utility",
       "target": [
         "AppImage",
         "deb"
       ]
+    },
+    "deb": {
+      "compression": "xz"
     }
   }
 }

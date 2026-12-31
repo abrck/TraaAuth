@@ -54,12 +54,6 @@ enum {
 };
 
 typedef void (*traa_stop_fn)(void* user, int reason);
-typedef int (*traa_attest_fn)(const char* nonce, const char* tag,
-                              char* proof_out, size_t proof_cap, void* user);
-typedef int (*traa_attest_range_fn)(const char* nonce, const char* tag,
-                                    size_t offset, size_t length,
-                                    char* proof_out, size_t proof_cap,
-                                    void* user);
 
 typedef struct {
     const char* url;
@@ -68,8 +62,6 @@ typedef struct {
     int timeout_ms;
     traa_stop_fn on_stop;
     void* user;
-    traa_attest_fn on_attest;
-    traa_attest_range_fn on_attest_range;
 } traa_config;
 
 typedef struct {
@@ -79,9 +71,6 @@ typedef struct {
     char cpu[65];
     char disk[65];
     char tpm[65];
-    int vm;
-    int debugger;
-    int hooked;
 } traa_device_profile;
 
 typedef struct {
@@ -122,13 +111,7 @@ TRAA_API int traa_get_vars(traa_client* c, const char* key, char** json_out);
 TRAA_API int traa_collect_device_profile(traa_device_profile* out,
                                          const char* host_id);
 TRAA_API void traa_cleanse(void* ptr, size_t len);
-TRAA_API int traa_unmask_key(const unsigned char* share_a,
-                             const unsigned char* share_b, size_t len,
-                             char* out, size_t out_cap);
 TRAA_API int traa_hash_region(const void* addr, size_t len, char out[65]);
-TRAA_API int traa_hmac_sha256_hex(const void* key, size_t key_len,
-                                  const void* msg, size_t msg_len,
-                                  char out[65]);
 
 TRAA_API int traa_json_str(const char* json, const char* path, char* out,
                            size_t out_cap);

@@ -46,17 +46,7 @@ function sessions.touch(ctx, slot, live, lease_timeout, verify_interval)
     ctx.live.set("recent_card:" .. info.license .. ":" .. info.id, key, lease_timeout + 300)
 end
 
-function sessions.record(
-    ctx,
-    secret,
-    id,
-    device,
-    lease_timeout,
-    verify_interval,
-    expires,
-    owner,
-    taint
-)
+function sessions.record(ctx, secret, id, device, lease_timeout, verify_interval, expires, owner)
     local session_id = ctx.random():sub(1, 16)
     local slot = id .. "." .. session_id
     local info = {
@@ -69,11 +59,6 @@ function sessions.record(
         slot = slot,
         license_expires = expires,
     }
-    if type(taint) == "table" and taint.tainted == true then
-        info.tainted = true
-        info.taint_reason = taint.taint_reason
-        info.taint_at = taint.taint_at or ctx.now
-    end
     sessions.touch(
         ctx,
         slot,
@@ -84,10 +69,10 @@ function sessions.record(
     return session_id, slot
 end
 
-local function start_session(ctx, id, device, expires, owner, taint)
+local function start_session(ctx, id, device, expires, owner)
     local secret = ctx.random()
     local _, slot =
-        sessions.record(ctx, secret, id, device, timeout(ctx), interval(ctx), expires, owner, taint)
+        sessions.record(ctx, secret, id, device, timeout(ctx), interval(ctx), expires, owner)
     return {
         session = slot .. "." .. secret,
         expires = expires,
@@ -298,11 +283,6 @@ local function sessions_page(ctx, after, license)
             ended = ended,
         }
         result.online = result.status == "online"
-        if item.tainted then
-            result.tainted = true
-            result.taint_reason = item.taint_reason
-            result.taint_at = item.taint_at
-        end
         rows[i] = result
     end
     return rows, after

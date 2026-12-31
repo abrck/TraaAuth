@@ -428,39 +428,8 @@ static int traa_handle_message(traa_client* c, const char* msg, int mlen) {
         strspn(ch, "0123456789abcdefABCDEF") != (size_t)clen)
         return TRAA_VERIFY;
 
-    char proof[257]= {0};
-    int produced= 0;
-    const char* ap= NULL;
-    int alen= 0;
-    if ((c->cfg.on_attest_range || c->cfg.on_attest) &&
-        traa_json_find_last(msg, mlen, "attest", &ap, &alen) ==
-            MJSON_TOK_OBJECT) {
-        char nonce[129], tag[129]= {0};
-        if (traa_json_obj_str(ap, alen, "nonce", nonce, sizeof(nonce)) > 0) {
-            traa_json_obj_str(ap, alen, "tag", tag, sizeof(tag));
-            int64_t off= -1, len= 0;
-            if (c->cfg.on_attest_range &&
-                traa_json_obj_i64(ap, alen, "offset", &off) &&
-                traa_json_obj_i64(ap, alen, "length", &len) && off >= 0 &&
-                len > 0) {
-                produced=
-                    c->cfg.on_attest_range(nonce, tag, (size_t)off, (size_t)len,
-                                           proof, sizeof(proof), c->cfg.user);
-            } else if (c->cfg.on_attest) {
-                produced= c->cfg.on_attest(nonce, tag, proof, sizeof(proof),
-                                           c->cfg.user);
-            }
-            proof[sizeof(proof) - 1]= '\0';
-        }
-    }
-
     traa_jbuf jb= {0};
-    if (produced && proof[0])
-        mjson_printf(traa_jbuf_fn, &jb,
-                     "{\"challenge\":%Q,\"attest_proof\":%Q}", ch, proof);
-    else
-        mjson_printf(traa_jbuf_fn, &jb, "{\"challenge\":%Q}", ch);
-    crypto_wipe(proof, sizeof(proof));
+    mjson_printf(traa_jbuf_fn, &jb, "{\"challenge\":%Q}", ch);
     int rc= jb.err || !jb.ptr ? TRAA_SYSTEM : traa_submit_ctrl(c, jb.ptr);
     TRAA_FREE(jb.ptr);
     return rc;
@@ -802,10 +771,6 @@ TRAA_API int traa_login(traa_client* c, const traa_login_opts* opts) {
         }
         if (fcnt)
             mjson_printf(traa_jbuf_fn, &jb, "}");
-        mjson_printf(
-            traa_jbuf_fn, &jb,
-            ",\"env_signals\":{\"vm\":%B,\"debugger\":%B,\"hooked\":%B}",
-            prof->vm != 0, prof->debugger != 0, prof->hooked != 0);
     }
     mjson_printf(traa_jbuf_fn, &jb, "}");
     if (jb.err || !jb.ptr) {

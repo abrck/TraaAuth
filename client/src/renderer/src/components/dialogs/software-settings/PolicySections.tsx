@@ -13,8 +13,6 @@ import {
   SelectValue
 } from '@/components/ui/select'
 import { Separator } from '@/components/ui/separator'
-import { Switch } from '@/components/ui/switch'
-import { Textarea } from '@/components/ui/textarea'
 
 export interface SoftwarePolicyFormState {
   name: string
@@ -26,13 +24,8 @@ export interface SoftwarePolicyFormState {
   unbindHours: string
   unbindCooldownHours: string
   fuzzyDeviceThreshold: string
-  blockVm: boolean
-  blockDebugger: boolean
-  requireAttestation: boolean
-  attestationAction: 'disconnect' | 'degrade'
-  attestSecret: string
-  attestDigests: string
-  attestProbes: string
+  maxAuthFailures: string
+  authLockSeconds: string
 }
 
 export function PolicySection({
@@ -119,6 +112,56 @@ export function PolicySection({
       <Separator />
 
       <div className="flex flex-col gap-4">
+        <h3 className="text-xs font-medium text-muted-foreground">设备指纹与防爆破</h3>
+        <FieldGroup className="gap-4">
+          <Field>
+            <FieldLabel htmlFor="sw-fuzzy-threshold">模糊指纹阈值（0.5–1.0）</FieldLabel>
+            <Input
+              id="sw-fuzzy-threshold"
+              type="number"
+              step="0.05"
+              min={0.5}
+              max={1}
+              className="font-mono tabular-nums"
+              value={form.fuzzyDeviceThreshold}
+              onChange={(e) => onChange('fuzzyDeviceThreshold', e.target.value)}
+              placeholder="0.7"
+            />
+          </Field>
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <Field>
+              <FieldLabel htmlFor="sw-max-auth-failures">单 IP 失败上限</FieldLabel>
+              <Input
+                id="sw-max-auth-failures"
+                type="number"
+                min={0}
+                max={1000}
+                className="font-mono tabular-nums"
+                value={form.maxAuthFailures}
+                onChange={(e) => onChange('maxAuthFailures', e.target.value)}
+                placeholder="15（0 表示不限）"
+              />
+            </Field>
+            <Field>
+              <FieldLabel htmlFor="sw-auth-lock-seconds">失败冷却时长（秒）</FieldLabel>
+              <Input
+                id="sw-auth-lock-seconds"
+                type="number"
+                min={10}
+                max={86400}
+                className="font-mono tabular-nums"
+                value={form.authLockSeconds}
+                onChange={(e) => onChange('authLockSeconds', e.target.value)}
+                placeholder="300"
+              />
+            </Field>
+          </div>
+        </FieldGroup>
+      </div>
+
+      <Separator />
+
+      <div className="flex flex-col gap-4">
         <h3 className="text-xs font-medium text-muted-foreground">自助解绑</h3>
         <FieldGroup className="gap-4">
           <div className={`grid grid-cols-1 gap-4 ${showUnbindHours ? 'sm:grid-cols-2' : ''}`}>
@@ -173,142 +216,6 @@ export function PolicySection({
           </Field>
         </FieldGroup>
       </div>
-    </div>
-  )
-}
-
-export function SecuritySection({
-  form,
-  onChange
-}: {
-  form: SoftwarePolicyFormState
-  onChange: <K extends keyof SoftwarePolicyFormState>(
-    key: K,
-    value: SoftwarePolicyFormState[K]
-  ) => void
-}) {
-  const showAttestAction = form.blockDebugger || form.requireAttestation
-
-  return (
-    <div className="flex flex-col gap-5">
-      <h2 className="text-sm font-semibold">安全防护</h2>
-
-      <div className="flex flex-col divide-y">
-        <label
-          htmlFor="sw-block-vm"
-          className="flex cursor-pointer items-center justify-between gap-4 py-2.5 text-sm first:pt-0"
-        >
-          <span>拦截虚拟机 / 沙箱环境</span>
-          <Switch
-            id="sw-block-vm"
-            checked={form.blockVm}
-            onCheckedChange={(v) => onChange('blockVm', Boolean(v))}
-          />
-        </label>
-        <label
-          htmlFor="sw-block-debugger"
-          className="flex cursor-pointer items-center justify-between gap-4 py-2.5 text-sm"
-        >
-          <span>拦截调试器 / Hook 注入</span>
-          <Switch
-            id="sw-block-debugger"
-            checked={form.blockDebugger}
-            onCheckedChange={(v) => onChange('blockDebugger', Boolean(v))}
-          />
-        </label>
-        <label
-          htmlFor="sw-require-attest"
-          className="flex cursor-pointer items-center justify-between gap-4 py-2.5 text-sm last:pb-0"
-        >
-          <span>强制心跳完整性校验</span>
-          <Switch
-            id="sw-require-attest"
-            checked={form.requireAttestation}
-            onCheckedChange={(v) => onChange('requireAttestation', Boolean(v))}
-          />
-        </label>
-      </div>
-
-      <Separator />
-
-      <FieldGroup className="gap-4">
-        <div className={`grid grid-cols-1 gap-4 ${showAttestAction ? 'sm:grid-cols-2' : ''}`}>
-          <Field>
-            <FieldLabel htmlFor="sw-fuzzy-threshold">模糊指纹阈值（0.5–1.0）</FieldLabel>
-            <Input
-              id="sw-fuzzy-threshold"
-              type="number"
-              step="0.05"
-              min={0.5}
-              max={1}
-              className="font-mono tabular-nums"
-              value={form.fuzzyDeviceThreshold}
-              onChange={(e) => onChange('fuzzyDeviceThreshold', e.target.value)}
-              placeholder="0.7"
-            />
-          </Field>
-          {showAttestAction && (
-            <Field>
-              <FieldLabel htmlFor="sw-attest-action">异常处置方式</FieldLabel>
-              <Select
-                value={form.attestationAction}
-                onValueChange={(v) =>
-                  onChange('attestationAction', v === 'degrade' ? 'degrade' : 'disconnect')
-                }
-              >
-                <SelectTrigger id="sw-attest-action" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent position="popper">
-                  <SelectGroup>
-                    <SelectItem value="disconnect">立即断连</SelectItem>
-                    <SelectItem value="degrade">静默标脏降级</SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </Field>
-          )}
-        </div>
-
-        {form.requireAttestation && (
-          <>
-            <Field>
-              <FieldLabel htmlFor="sw-attest-secret">完整性校验密钥</FieldLabel>
-              <Input
-                id="sw-attest-secret"
-                className="font-mono text-xs"
-                value={form.attestSecret}
-                onChange={(e) => onChange('attestSecret', e.target.value)}
-                placeholder="必填"
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="sw-attest-digests">客户端摘要白名单</FieldLabel>
-              <Textarea
-                id="sw-attest-digests"
-                rows={2}
-                className="font-mono text-xs"
-                value={form.attestDigests}
-                onChange={(e) => onChange('attestDigests', e.target.value)}
-                placeholder="每行一项，最多 8 项"
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="sw-attest-probes">随机区间抽检表</FieldLabel>
-              <Textarea
-                id="sw-attest-probes"
-                rows={2}
-                className="font-mono text-xs"
-                value={form.attestProbes}
-                onChange={(e) => onChange('attestProbes', e.target.value)}
-                placeholder="每行 offset:length:digest，最多 32 项"
-              />
-            </Field>
-          </>
-        )}
-      </FieldGroup>
     </div>
   )
 }

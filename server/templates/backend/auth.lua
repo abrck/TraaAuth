@@ -24,7 +24,7 @@ local function resolve_login_method(ctx)
     return "key"
 end
 
-local function activate_and_start(ctx, id, card, device, owner, factors, taint, role)
+local function activate_and_start(ctx, id, card, device, owner, factors, role)
     local mode = card.seat_mode
     local limit = devices.limit(ctx, card)
     local bound_device = device
@@ -60,7 +60,7 @@ local function activate_and_start(ctx, id, card, device, owner, factors, taint, 
         card.first = { time = ctx.now, ip = ctx.client.ip }
     end
     ctx.data.set("license:" .. id, card)
-    local reply = sessions.start(ctx, id, bound_device, card.expires, owner, taint)
+    local reply = sessions.start(ctx, id, bound_device, card.expires, owner)
     reply.license_id = id
     reply.card_type_id = card.card_type_id
     reply.seat_mode = mode
@@ -71,25 +71,33 @@ local function activate_and_start(ctx, id, card, device, owner, factors, taint, 
     if role then
         reply.role = role
     end
+    shield.clear_ip_fail(ctx)
     return reply
 end
 
 local function login(ctx)
+    shield.check_ip_lock(ctx)
     local device = devices.id(ctx)
     local factors = shield.parse_factors(ctx)
-    local taint = shield.check_env(ctx)
 
     local method = resolve_login_method(ctx)
 
     if method == "key" then
         local key = ctx.input.key
         if type(key) ~= "string" or key == "" then
+            shield.record_ip_fail(ctx)
             ctx.reject(403, "请输入卡密")
         end
         if #key > 128 then
+            shield.record_ip_fail(ctx)
             ctx.reject(403, "授权无效")
         end
         local id = ctx.sha256(key)
+        local raw_card = ctx.data.get("license:" .. id)
+        if not raw_card then
+            shield.record_ip_fail(ctx)
+            ctx.reject(403, "授权无效")
+        end
         local card = entitlement.check_license(ctx, id)
         if card.owner ~= nil or (card.members and #card.members > 0) then
             ctx.reject(403, "该卡密已归属账号，请使用账号密码登录")
@@ -98,7 +106,7 @@ local function login(ctx)
         if card.require_user == true or (ct and ct.require_user == true) then
             ctx.reject(403, "该授权仅限绑定账号使用，请先注册或登录账号认领")
         end
-        local reply = activate_and_start(ctx, id, card, device, nil, factors, taint, nil)
+        local reply = activate_and_start(ctx, id, card, device, nil, factors, nil)
         reply.method = "key"
         return reply
     end
@@ -116,7 +124,7 @@ local function login(ctx)
     user.last_login = ctx.now
     user.last_ip = ctx.client.ip
     ctx.data.set("user:" .. uname, user)
-    local reply = activate_and_start(ctx, id, card, device, uname, factors, taint, role)
+    local reply = activate_and_start(ctx, id, card, device, uname, factors, role)
     reply.method = "password"
     reply.username = user.username
     return reply

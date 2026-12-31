@@ -431,17 +431,6 @@ TRAA_API void traa_cleanse(void* ptr, size_t len) {
         crypto_wipe(ptr, len);
 }
 
-TRAA_API int traa_unmask_key(const unsigned char* share_a,
-                             const unsigned char* share_b, size_t len,
-                             char* out, size_t out_cap) {
-    if (!share_a || !share_b || !out || !len || out_cap <= len)
-        return 0;
-    for (size_t i= 0; i < len; i++)
-        out[i]= (char)(share_a[i] ^ share_b[i]);
-    out[len]= '\0';
-    return 1;
-}
-
 TRAA_API int traa_hash_region(const void* addr, size_t len, char out[65]) {
     if (!addr || !len || !out)
         return 0;
@@ -449,18 +438,6 @@ TRAA_API int traa_hash_region(const void* addr, size_t len, char out[65]) {
     traa_sha256(addr, len, d);
     traa_hex_encode(d, 32, out);
     crypto_wipe(d, sizeof(d));
-    return 1;
-}
-
-TRAA_API int traa_hmac_sha256_hex(const void* key, size_t key_len,
-                                  const void* msg, size_t msg_len,
-                                  char out[65]) {
-    if (!out || (key_len && !key) || (msg_len && !msg))
-        return 0;
-    unsigned char mac[32];
-    traa_hmac_sha256(key, key_len, msg, msg_len, mac);
-    traa_hex_encode(mac, 32, out);
-    crypto_wipe(mac, sizeof(mac));
     return 1;
 }
 

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, Code2, KeyRound, RotateCcw, Save, Shield, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { AlertCircle, Code2, KeyRound, RotateCcw, Save, SlidersHorizontal, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
@@ -37,17 +37,15 @@ import { hasPermission, useAppStore } from '@/store/useAppStore'
 import type { SoftwareSummary } from '@shared/types'
 import {
   PolicySection,
-  SecuritySection,
   type SoftwarePolicyFormState
 } from './software-settings/PolicySections'
 import { SdkSection } from './software-settings/SdkSection'
 
-type SectionId = 'general' | 'policy' | 'security' | 'integration'
+type SectionId = 'general' | 'policy' | 'integration'
 
 const NAV_ITEMS: Array<{ id: SectionId; label: string; icon: React.ReactNode }> = [
   { id: 'general', label: '常规', icon: <SlidersHorizontal data-icon="inline-start" /> },
   { id: 'policy', label: '认证与策略', icon: <KeyRound data-icon="inline-start" /> },
-  { id: 'security', label: '安全防护', icon: <Shield data-icon="inline-start" /> },
   { id: 'integration', label: 'SDK 接入', icon: <Code2 data-icon="inline-start" /> }
 ]
 
@@ -76,17 +74,14 @@ function formFromSoftware(sw: SoftwareSummary): SoftwarePolicyFormState {
       s.fuzzy_device_threshold !== undefined && s.fuzzy_device_threshold !== null
         ? String(s.fuzzy_device_threshold)
         : '0.7',
-    blockVm: Boolean(s.block_vm),
-    blockDebugger: Boolean(s.block_debugger),
-    requireAttestation: Boolean(s.require_attestation),
-    attestationAction: s.attestation_action === 'degrade' ? 'degrade' : 'disconnect',
-    attestSecret: String(s.attest_secret || ''),
-    attestDigests: Array.isArray(s.attest_digests) ? s.attest_digests.map(String).join('\n') : '',
-    attestProbes: Array.isArray(s.attest_probes)
-      ? s.attest_probes
-          .map((item) => `${item.offset}:${item.length}:${item.digest}`)
-          .join('\n')
-      : ''
+    maxAuthFailures:
+      s.max_auth_failures !== undefined && s.max_auth_failures !== null
+        ? String(s.max_auth_failures)
+        : '15',
+    authLockSeconds:
+      s.auth_lock_seconds !== undefined && s.auth_lock_seconds !== null
+        ? String(s.auth_lock_seconds)
+        : '300'
   }
 }
 
@@ -184,38 +179,6 @@ export function SoftwareSettingsDialog() {
       setSaveError('请填写软件名称')
       return
     }
-    if (form.requireAttestation && !form.attestSecret.trim()) {
-      setSaveError('开启心跳完整性校验时必须填写校验密钥')
-      return
-    }
-    const parsedDigests = form.attestDigests
-      .split(/[\r\n,]+/)
-      .map((s) => s.trim())
-      .filter(Boolean)
-    const parsedProbes: Array<{ offset: number; length: number; digest: string }> = []
-    for (const rawLine of form.attestProbes.split(/[\r\n]+/)) {
-      const line = rawLine.trim()
-      if (!line) continue
-      const parts = line.split(':')
-      if (parts.length < 3) {
-        setSaveError('区间抽检格式应为 offset:length:digest')
-        return
-      }
-      const offset = Number(parts[0])
-      const length = Number(parts[1])
-      const digest = parts.slice(2).join(':').trim()
-      if (
-        !Number.isInteger(offset) ||
-        offset < 0 ||
-        !Number.isInteger(length) ||
-        length < 1 ||
-        !digest
-      ) {
-        setSaveError('区间抽检 offset/length/digest 无效')
-        return
-      }
-      parsedProbes.push({ offset, length, digest })
-    }
 
     setSaving(true)
     setSaveError(null)
@@ -234,13 +197,8 @@ export function SoftwareSettingsDialog() {
         fuzzy_device_threshold: form.fuzzyDeviceThreshold.trim()
           ? Number(form.fuzzyDeviceThreshold)
           : 0.7,
-        block_vm: form.blockVm,
-        block_debugger: form.blockDebugger,
-        require_attestation: form.requireAttestation,
-        attestation_action: form.attestationAction,
-        attest_secret: form.attestSecret.trim(),
-        attest_digests: parsedDigests,
-        attest_probes: parsedProbes
+        max_auth_failures: form.maxAuthFailures.trim() ? Number(form.maxAuthFailures) : 15,
+        auth_lock_seconds: form.authLockSeconds.trim() ? Number(form.authLockSeconds) : 300
       })
       updateAppSummary(updated)
       toast.success('设置已保存')
@@ -375,10 +333,6 @@ export function SoftwareSettingsDialog() {
                         defaultsError={defaultsError}
                         onChange={updateField}
                       />
-                    )}
-
-                    {section === 'security' && (
-                      <SecuritySection form={form} onChange={updateField} />
                     )}
 
                     {section === 'integration' && <SdkSection software={software} />}

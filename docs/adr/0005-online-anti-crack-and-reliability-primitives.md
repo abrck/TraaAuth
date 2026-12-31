@@ -1,6 +1,6 @@
 # ADR-0005：纯在线防破解体系、可靠 Webhook 投递、原生二级索引与安全审计
 
-> 注：本记录保留历史决策背景。后续精简已移除 Webhook 投递队列、`backend/vault.lua`、Lua SDK（`sdk/lua/`）与 Recharts 预置，模板公开防破解原语收敛为 `backend/shield.lua`，`attest_env` 与 `vault_secret` 已移除；当前硬件因子权重为 `board=35`、`machine_guid=30`、`disk=25`、`tpm=35`、`cpu=10`（至少 2 个公共维度且命中至少 1 个锚点因子）；C11 SDK 合并为 `traaauth.h` 与 `traaauth/{platform,crypto,net,fingerprint,client}.h`，`traa_login_with_profile` 已并入 `traa_login` 的 `.profile`/`.host_id` 参数，详情以当前源码与文档为准。
+> 注：本记录保留历史决策背景。后续深度安全审计与精简已移除 Webhook 投递队列、`backend/vault.lua`、Lua SDK（`sdk/lua/`）、Recharts 预置，以及客户端自报的 `block_vm` / `block_debugger` / `env_signals` 和共享密钥 `require_attestation` / `attest_*` / `tainted` 伪防破解机制；当前 `backend/shield.lua` 收敛为真正有效的**抗漂移加权硬件指纹匹配**（`board=35`、`machine_guid=30`、`disk=25`、`tpm=35`、`cpu=10`，不可变 `baseline` + 最多 1 次漂移）与**单 IP 认证防爆破冷却**（`max_auth_failures` / `auth_lock_seconds`）；C11 SDK 保持纯头文件多模块组合并专注硬件指纹采集、端到端加密通道与服务端受保护调用（`traa_get_vars` / `traa_call`），二进制反篡改明确交由 VMProtect / Themida / OLLVM 等专业保护器处理。详情以当前源码与文档为准。
 
 - **状态**：已采纳
 - **日期**：2026-12

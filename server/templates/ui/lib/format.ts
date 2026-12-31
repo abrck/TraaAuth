@@ -114,8 +114,7 @@ export const SESSION_STATUS_META: Record<
   expired: { label: '已过期', variant: 'secondary' },
   timeout: { label: '已超时', variant: 'secondary' },
   disconnected: { label: '已断开', variant: 'outline' },
-  logout: { label: '已退出', variant: 'outline' },
-  attestation_failed: { label: '校验失败', variant: 'destructive' }
+  logout: { label: '已退出', variant: 'outline' }
 }
 
 export function formatDeviceLimit(maxDevices?: number | null): string {

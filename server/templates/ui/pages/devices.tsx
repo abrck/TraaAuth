@@ -53,9 +53,6 @@ interface SessionRecord {
   ended?: number
   timeout?: number
   verify_interval?: number
-  tainted?: boolean
-  taint_reason?: string
-  taint_at?: number
 }
 
 interface DeviceRecord {
@@ -68,12 +65,6 @@ interface DeviceRecord {
   uses?: number
   touched?: number
   unbind_effect?: string
-}
-
-function formatTaintReason(reason?: string): string {
-  if (reason === 'attestation_failed') return '完整性校验失败'
-  if (reason === 'env_risk') return '环境风险（调试器/Hook）'
-  return reason || '风控异常'
 }
 
 function formatSessionSubject(s: SessionRecord): string {
@@ -317,14 +308,7 @@ export default function DevicesPage() {
                   return (
                     <TableRow key={s.id} onClick={() => setDetail(s)} className="cursor-pointer">
                       <TableCell>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <Badge variant={st.variant}>{st.label}</Badge>
-                          {s.tainted && (
-                            <Badge variant="destructive" className="text-[11px]">
-                              已标脏
-                            </Badge>
-                          )}
-                        </div>
+                        <Badge variant={st.variant}>{st.label}</Badge>
                       </TableCell>
                       <TableCell className="font-mono text-xs" onClick={(e) => e.stopPropagation()}>
                         {renderSubject(s)}
@@ -466,13 +450,6 @@ export default function DevicesPage() {
               <div className="divide-y py-1 text-xs">
                 {[
                   ['状态', SESSION_STATUS_META[detail.status]?.label || detail.status],
-                  ...(detail.tainted
-                    ? [
-                        ['风控状态', '已标脏（静默降级）'],
-                        ['标脏原因', formatTaintReason(detail.taint_reason)],
-                        ['标脏时间', formatUnixTime(detail.taint_at, true)]
-                      ]
-                    : []),
                   ['会话 ID', detail.id],
                   ['关联主体', formatSessionSubject(detail)],
                   ...(detail.owner ? [['归属账号', detail.owner]] : []),

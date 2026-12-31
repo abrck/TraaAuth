@@ -95,13 +95,8 @@ export interface SoftwareSettings {
   unbind_hours?: number | null
   unbind_cooldown_hours?: number | null
   fuzzy_device_threshold?: number | null
-  block_vm?: boolean
-  block_debugger?: boolean
-  require_attestation?: boolean
-  attestation_action?: 'disconnect' | 'degrade'
-  attest_secret?: string
-  attest_digests?: string[]
-  attest_probes?: Array<{ offset: number; length: number; digest: string }>
+  max_auth_failures?: number | null
+  auth_lock_seconds?: number | null
   [key: string]: unknown
 }
 

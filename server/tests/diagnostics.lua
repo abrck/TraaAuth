@@ -51,10 +51,10 @@ local original = read(auth)
 local syn_res, syn_code, syntax = projects.save_file(a.id, root .. auth, "return (", original)
 assert(not syn_res and syn_code == 422 and syntax:find(auth, 1, true))
 local broken, edits = original:gsub(
-    "    local reply = sessions%.start%(ctx, id, bound_device, card%.expires, owner, taint%)",
+    "    local reply = sessions%.start%(ctx, id, bound_device, card%.expires, owner%)",
     [[    local member = {}
     local next_points = member.points + 1
-    local reply = sessions.start(ctx, id, bound_device, card.expires, owner, taint)]]
+    local reply = sessions.start(ctx, id, bound_device, card.expires, owner)]]
 )
 assert(edits == 1)
 local _, lines = broken:sub(1, assert(broken:find("local next_points", 1, true))):gsub("\n", "")

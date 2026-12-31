@@ -3,6 +3,7 @@ local entitlement = require("backend.entitlement")
 local sessions = require("backend.sessions")
 local card_types = require("backend.card_types")
 local issuance = require("backend.issuance")
+local shield = require("backend.shield")
 local validate = require("backend.validate")
 
 local users = {}
@@ -48,6 +49,7 @@ local function require_user(ctx, raw_id)
 end
 
 local function fail_auth(ctx, uname)
+    shield.record_ip_fail(ctx)
     local key = AUTH_FAIL_PREFIX .. uname
     local rec = ctx.live.get(key)
     local first = rec and rec.first or ctx.now
@@ -66,6 +68,7 @@ local function fail_auth(ctx, uname)
 end
 
 function users.authenticate_credentials(ctx, username_raw, password_raw)
+    shield.check_ip_lock(ctx)
     local _, uname = validate.normalize_username(ctx, username_raw)
     local fail_rec = ctx.live.get(AUTH_FAIL_PREFIX .. uname)
     if fail_rec and fail_rec.locked_until and fail_rec.locked_until > ctx.now then
@@ -83,6 +86,7 @@ function users.authenticate_credentials(ctx, username_raw, password_raw)
         fail_auth(ctx, uname)
     end
     ctx.live.delete(AUTH_FAIL_PREFIX .. uname)
+    shield.clear_ip_fail(ctx)
     return uname, user
 end
 
@@ -331,12 +335,14 @@ local function invalidate_user_sessions(ctx, uname, invalidate_owned_all)
 end
 
 local function claim_card_for_user(ctx, uname, key)
+    shield.check_ip_lock(ctx)
     if type(key) ~= "string" or #key < 1 or #key > 128 then
         ctx.reject(400, "请提供有效的卡密")
     end
     local id = ctx.sha256(key)
     local card = ctx.data.get("license:" .. id)
     if not card then
+        shield.record_ip_fail(ctx)
         ctx.reject(403, "卡密无效")
     end
     if card.owner ~= nil then
@@ -364,6 +370,7 @@ local function claim_card_for_user(ctx, uname, key)
     card.owner = uname
     ctx.data.set("license:" .. id, card)
     ctx.data.index_put("owner", uname, id)
+    shield.clear_ip_fail(ctx)
     return id, card
 end
 
@@ -476,6 +483,7 @@ function users.claim_license(ctx)
 end
 
 function users.renew_license(ctx)
+    shield.check_ip_lock(ctx)
     local uname = users.resolve_identity(ctx)
 
     local target_id = ctx.input.license_id
@@ -513,6 +521,7 @@ function users.renew_license(ctx)
     end
     local renew_card = ctx.data.get("license:" .. renew_id)
     if not renew_card then
+        shield.record_ip_fail(ctx)
         ctx.reject(403, "续期卡密无效")
     end
     if renew_card.owner ~= nil then
@@ -566,6 +575,7 @@ function users.renew_license(ctx)
 
     ctx.data.set("license:" .. target_id, target)
     ctx.data.set("license:" .. renew_id, renew_card)
+    shield.clear_ip_fail(ctx)
     return {
         license = project_license(ctx, target_id, target, card_types.map(ctx), false),
     }

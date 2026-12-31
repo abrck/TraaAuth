@@ -1,43 +1,16 @@
--- 纯在线防破解体系（模糊硬件指纹、环境风险、心跳远程证明）与 Tarantool 原生二级索引联调测试。
+-- 服务端安全原语（抗漂移模糊硬件指纹、单 IP 认证防爆破冷却）与 Tarantool 原生二级索引联调测试。
 local apps = require("apps")
 local channel = require("core.channel")
-local wire = require("core.wire")
-local crypto = wire.crypto
 local rt = require("tests.realtime")
 
 local pin = assert(channel.pin)
 local client_ip = { ip = "198.51.100.10" }
-
-local function hex(bytes)
-    return (bytes:gsub(".", function(c)
-        return string.format("%02x", c:byte())
-    end))
-end
-
-local function hmac_hex(key, message)
-    return hex(crypto.hmac(key, message))
-end
-
-local function wait_verify(link)
-    for _ = 1, 50 do
-        local msg = rt.event(link, 5)
-        if msg and msg.type == "verify" then
-            return msg
-        end
-    end
-    error("未收到 verify 心跳挑战")
-end
+local other_ip = { ip = "198.51.100.20" }
 
 local function create_app(name, settings)
     local app, status, reason = apps.create(name, settings)
     assert(app, tostring(status) .. " " .. tostring(reason))
     return app
-end
-
-local function update_app(app, settings)
-    local updated, status, reason = apps.update(app.id, { settings = settings })
-    assert(updated, tostring(status) .. " " .. tostring(reason))
-    return updated
 end
 
 local function invoke(app, action, input, expected_status)
@@ -60,8 +33,8 @@ local function invoke(app, action, input, expected_status)
     return res
 end
 
-local function pub(app, action, input, session, expected_status)
-    local res, status, reason = apps.public(app.id, action, input or {}, client_ip, session)
+local function pub_as(app, action, input, ip, session, expected_status)
+    local res, status, reason = apps.public(app.id, action, input or {}, ip, session)
     if expected_status and expected_status ~= 200 then
         assert(
             not res and status == expected_status,
@@ -79,18 +52,21 @@ local function pub(app, action, input, session, expected_status)
     return res
 end
 
--- 1. 配置校验：防破解参数合法性与非法拒绝
-local bad_app, bad_status = apps.create("BadShield1", {
-    require_attestation = true,
-    attest_secret = "",
-})
-assert(not bad_app and bad_status == 400)
-local bad_app2, bad_status2 = apps.create("BadShield2", {
+local function pub(app, action, input, session, expected_status)
+    return pub_as(app, action, input, client_ip, session, expected_status)
+end
+
+-- 1. 配置校验：设备指纹与防爆破冷却参数合法性与非法拒绝
+local bad_app1, bad_status1 = apps.create("BadShield1", {
     fuzzy_device_threshold = 0.4,
+})
+assert(not bad_app1 and bad_status1 == 400)
+local bad_app2, bad_status2 = apps.create("BadShield2", {
+    max_auth_failures = -1,
 })
 assert(not bad_app2 and bad_status2 == 400)
 local bad_app3, bad_status3 = apps.create("BadShield3", {
-    attestation_action = "unknown",
+    auth_lock_seconds = 5,
 })
 assert(not bad_app3 and bad_status3 == 400)
 
@@ -250,211 +226,68 @@ print(
     "weighted fuzzy hardware fingerprint (anti-subset/anti-drift), takeover and plain fallback: OK"
 )
 
--- 4. 环境风险信号：block_vm / block_debugger 的 disconnect 与 degrade 模式
-local env_app = create_app("EnvShieldApp", {
-    block_vm = true,
-    block_debugger = true,
-    attestation_action = "disconnect",
+-- 4. 服务端客观防爆破冷却：卡密枚举 + 跨账号撞库按 IP 冷却且不误伤其他 IP
+local lock_app = create_app("IpLockApp", {
+    max_auth_failures = 3,
+    auth_lock_seconds = 60,
     verify_interval = 10,
     session_timeout = 30,
 })
-local ct_env =
-    invoke(env_app, "save_card_type", { name = "风控卡", hours = 720, max_devices = 4 }).item
-local ecard = invoke(env_app, "issue", { card_type_id = ct_env.id })
-pub(env_app, "login", {
-    key = ecard.key,
-    device = "omit-signals-box",
-}, nil, 403)
-pub(env_app, "login", {
-    key = ecard.key,
-    device = "vm-box",
-    env_signals = { vm = true, debugger = false },
-}, nil, 403)
-pub(env_app, "login", {
-    key = ecard.key,
-    device = "dbg-box",
-    env_signals = { vm = false, debugger = true },
-}, nil, 403)
-pub(env_app, "login", {
-    key = ecard.key,
-    device = "hook-box",
-    env_signals = { vm = false, debugger = false, hooked = true },
-}, nil, 403)
+local valid_card = invoke(lock_app, "issue", { card_type_id = "month" })
+local attack_ip = { ip = "203.0.113.99" }
+local spray_ip = { ip = "203.0.113.88" }
 
-env_app = update_app(env_app, {
-    block_vm = true,
-    block_debugger = true,
-    attestation_action = "degrade",
+-- 4a. 卡密枚举前 2 次返回 403，第 3 次触发 429 冷却，随后同 IP 传真卡密也被 429 拦截
+pub_as(lock_app, "login", { key = "BAD-KEY-1", device = "d1" }, attack_ip, nil, 403)
+pub_as(lock_app, "login", { key = "BAD-KEY-2", device = "d1" }, attack_ip, nil, 403)
+pub_as(lock_app, "login", { key = "BAD-KEY-3", device = "d1" }, attack_ip, nil, 429)
+pub_as(lock_app, "login", { key = valid_card.key, device = "d1" }, attack_ip, nil, 429)
+
+-- 未参与爆破的正常 IP 不受影响，可正常登录并在成功后清除偶发失败计数
+pub_as(lock_app, "login", { key = "TYPO-ONCE", device = "d2" }, other_ip, nil, 403)
+local ok_sess = pub_as(lock_app, "login", { key = valid_card.key, device = "d2" }, other_ip)
+assert(ok_sess.session)
+pub_as(lock_app, "logout", {}, other_ip, ok_sess.session)
+
+-- 4b. 跨不同用户名撞库（单账号未超限，但同 IP 累计 3 次失败触发 429）
+pub_as(
+    lock_app,
+    "authenticate",
+    { username = "spray_user_1", password = "wrong-password" },
+    spray_ip,
+    nil,
+    401
+)
+pub_as(
+    lock_app,
+    "authenticate",
+    { username = "spray_user_2", password = "wrong-password" },
+    spray_ip,
+    nil,
+    401
+)
+pub_as(
+    lock_app,
+    "authenticate",
+    { username = "spray_user_3", password = "wrong-password" },
+    spray_ip,
+    nil,
+    429
+)
+
+-- 4c. max_auth_failures = 0 时可显式关闭 IP 失败冷却
+local nolock_app = create_app("NoIpLockApp", {
+    max_auth_failures = 0,
+    auth_lock_seconds = 60,
     verify_interval = 10,
     session_timeout = 30,
 })
-local clean_sess = pub(env_app, "login", {
-    key = ecard.key,
-    device = "clean-box",
-    env_signals = { vm = false, debugger = false },
-})
-local tainted_sess = pub(env_app, "login", {
-    key = ecard.key,
-    device = "dbg-box",
-    env_signals = { vm = false, debugger = true },
-})
-assert(clean_sess.session and tainted_sess.session)
-local env_sessions = invoke(env_app, "sessions", { license = ecard.id }).items
-local found_env_taint, found_clean = false, false
-local dbg_hash = hex(crypto.sha256("dbg-box"))
-local clean_hash = hex(crypto.sha256("clean-box"))
-for _, item in ipairs(env_sessions) do
-    if item.device == dbg_hash then
-        assert(item.tainted and item.taint_reason == "env_risk" and type(item.taint_at) == "number")
-        found_env_taint = true
-    elseif item.device == clean_hash then
-        assert(not item.tainted)
-        found_clean = true
-    end
+for i = 1, 5 do
+    pub_as(nolock_app, "login", { key = "MISS-" .. i, device = "d" }, attack_ip, nil, 403)
 end
-assert(found_env_taint and found_clean)
-print("env signals (block_vm / block_debugger disconnect & degrade): OK")
+print("server-side IP brute-force lockout & isolation: OK")
 
--- 5. 实时心跳远程证明（traaauth/3 + 随机挑战）
-local attest_secret = "attest-master-secret-2026"
-local attest_digest = "sha256-code-v1"
-local att_app = create_app("AttestShieldApp", {
-    require_attestation = true,
-    attestation_action = "disconnect",
-    attest_secret = attest_secret,
-    attest_digests = { attest_digest },
-    verify_interval = 1,
-    session_timeout = 10,
-})
-local ct_att = invoke(att_app, "save_card_type", {
-    name = "Pro完整性卡",
-    hours = 720,
-    max_devices = 6,
-    entitlements = { "pro" },
-}).item
-local acard = invoke(att_app, "issue", { card_type_id = ct_att.id })
-
--- 5a. 合法 proof：通过心跳远程证明
-local good_link = assert(rt.login(att_app.id, pin, { key = acard.key, device = "sdk-good" }))
-local good_msg = wait_verify(good_link)
-assert(good_msg.attest.tag == "code_integrity" and #good_msg.attest.nonce == 32)
-local good_confirm = assert(rt.request(good_link, "confirm", {
-    challenge = good_msg.challenge,
-    attest_proof = hmac_hex(attest_secret, good_msg.attest.nonce .. ":" .. attest_digest),
-}))
-assert(good_confirm.valid_for == 10)
-assert(rt.request(good_link, "logout").logged_out)
-rt.closed(good_link)
-
--- 5b. 非法 proof + disconnect：心跳校验失败拒绝 403 并强制断开清理会话
-local bad_link =
-    assert(rt.login(att_app.id, pin, { key = acard.key, device = "sdk-bad-disconnect" }))
-local bad_msg = wait_verify(bad_link)
-local bad_err = rt.request(bad_link, "confirm", {
-    challenge = bad_msg.challenge,
-    attest_proof = string.rep("0", 64),
-}, 403)
-assert(type(bad_err) == "string" and bad_err:find("完整性", 1, true))
-bad_link.socket:close()
-local disc_sessions = invoke(att_app, "sessions", { license = acard.id }).items
-local saw_failed_status = false
-for _, item in ipairs(disc_sessions) do
-    if item.status == "attestation_failed" then
-        assert(not item.online)
-        saw_failed_status = true
-    end
-end
-assert(saw_failed_status)
-
--- 5c. 非法 proof + degrade：静默放行并标脏，在线列表可见
-att_app = update_app(att_app, {
-    require_attestation = true,
-    attestation_action = "degrade",
-    attest_secret = attest_secret,
-    attest_digests = { attest_digest },
-    verify_interval = 1,
-    session_timeout = 10,
-})
-local deg_link = assert(rt.login(att_app.id, pin, { key = acard.key, device = "sdk-bad-degrade" }))
-local deg_msg = wait_verify(deg_link)
-local deg_confirm = assert(rt.request(deg_link, "confirm", {
-    challenge = deg_msg.challenge,
-    attest_proof = string.rep("f", 64),
-}))
-assert(deg_confirm.valid_for == 10)
-local deg_hash = hex(crypto.sha256("sdk-bad-degrade"))
-local deg_sessions = invoke(att_app, "sessions", { license = acard.id }).items
-local found_att_taint = false
-for _, item in ipairs(deg_sessions) do
-    if item.device == deg_hash and item.online and item.tainted then
-        assert(item.taint_reason == "attestation_failed" and type(item.taint_at) == "number")
-        found_att_taint = true
-    end
-end
-assert(found_att_taint)
-assert(rt.request(deg_link, "logout").logged_out)
-rt.closed(deg_link)
-
--- 5d. 空 attest_digests 回退模式：直接校验 HMAC(secret, nonce)
-att_app = update_app(att_app, {
-    require_attestation = true,
-    attestation_action = "disconnect",
-    attest_secret = attest_secret,
-    attest_digests = {},
-    verify_interval = 1,
-    session_timeout = 10,
-})
-local empty_link =
-    assert(rt.login(att_app.id, pin, { key = acard.key, device = "sdk-empty-digests" }))
-local empty_msg = wait_verify(empty_link)
-local empty_confirm = assert(rt.request(empty_link, "confirm", {
-    challenge = empty_msg.challenge,
-    attest_proof = hmac_hex(attest_secret, empty_msg.attest.nonce),
-}))
-assert(empty_confirm.valid_for == 10)
-assert(rt.request(empty_link, "logout").logged_out)
-rt.closed(empty_link)
-print("heartbeat attestation (code integrity, disconnect & degrade): OK")
-
--- 6. 随机区间抽检（attest_probes）：服务端随机下发 offset/length，校验 HMAC(secret, nonce:offset:length:digest)
-local probe_digest_a = "probe-digest-a"
-local probe_digest_b = "probe-digest-b"
-att_app = update_app(att_app, {
-    require_attestation = true,
-    attestation_action = "disconnect",
-    attest_secret = attest_secret,
-    attest_digests = {},
-    attest_probes = {
-        { offset = 0, length = 4096, digest = probe_digest_a },
-        { offset = 8192, length = 1024, digest = probe_digest_b },
-    },
-    verify_interval = 1,
-    session_timeout = 10,
-})
-local probe_link = assert(rt.login(att_app.id, pin, { key = acard.key, device = "sdk-probe" }))
-local probe_msg = wait_verify(probe_link)
-assert(probe_msg.attest.tag == "region_probe")
-assert(type(probe_msg.attest.offset) == "number" and type(probe_msg.attest.length) == "number")
-local digest_text = probe_msg.attest.offset == 0 and probe_digest_a or probe_digest_b
-local probe_confirm = assert(rt.request(probe_link, "confirm", {
-    challenge = probe_msg.challenge,
-    attest_proof = hmac_hex(
-        attest_secret,
-        probe_msg.attest.nonce
-            .. ":"
-            .. probe_msg.attest.offset
-            .. ":"
-            .. probe_msg.attest.length
-            .. ":"
-            .. digest_text
-    ),
-}))
-assert(probe_confirm.valid_for == 10)
-assert(rt.request(probe_link, "logout").logged_out)
-rt.closed(probe_link)
-print("randomized range-probe attestation: OK")
-
--- 7. 账密预认证流程（vars / register / authenticate / claim_license / login / vars / bound_license 索引）
+-- 5. 账密预认证流程（vars / register / authenticate / claim_license / login / vars / bound_license 索引）
 local acct_app = create_app("AccountFlowApp", {
     register_policy = "open",
     verify_interval = 5,

@@ -33,33 +33,10 @@ static int is_hex64(const char* s) {
 }
 
 static void test_primitives(void) {
-    const char* plain= "TraaAuth-Key-Split-2026";
-    size_t len= strlen(plain);
-    unsigned char sa[32], sb[32];
-    for (size_t i= 0; i < len; i++) {
-        sa[i]= (unsigned char)(0x5au ^ (unsigned char)(i * 17u));
-        sb[i]= (unsigned char)((unsigned char)plain[i] ^ sa[i]);
-    }
-    char out[32];
-    CHECK(traa_unmask_key(sa, sb, len, out, sizeof(out)) &&
-          !strcmp(out, plain));
-    CHECK(!traa_unmask_key(sa, sb, len, out, len));
-    traa_cleanse(out, sizeof(out));
-    for (size_t i= 0; i < sizeof(out); i++)
-        CHECK(out[i] == 0);
-
-    char mac[65];
-    unsigned char key1[20];
-    memset(key1, 0x0b, sizeof(key1));
-    CHECK(traa_hmac_sha256_hex(key1, sizeof(key1), "Hi There", 8, mac));
-    CHECK(!strcmp(
-        mac,
-        "b0344c61d8db38535ca8afceaf0bf12b881dc200c9833da726e9376c2e32cff7"));
-    CHECK(traa_hmac_sha256_hex("Jefe", 4, "what do ya want for nothing?", 28,
-                               mac));
-    CHECK(!strcmp(
-        mac,
-        "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843"));
+    char buf[32]= "TraaAuth-Sensitive-Secret";
+    traa_cleanse(buf, sizeof(buf));
+    for (size_t i= 0; i < sizeof(buf); i++)
+        CHECK(buf[i] == 0);
 
     char digest[65];
     CHECK(traa_hash_region("abc", 3, digest) &&
@@ -78,10 +55,7 @@ static void test_primitives(void) {
 static int listen_fd;
 static unsigned char signer_sk[64], signer_pub[32];
 static unsigned char receiver_sk[32], receiver_pub[32];
-static traa_a32 saw_profile_login, saw_attest_proof, stop_server;
-static const char test_secret[]= "shield-test-secret";
-static const char test_digest[]= "digest-v1";
-static const char test_nonce[]= "0123456789abcdef0123456789abcdef";
+static traa_a32 saw_profile_login, saw_confirm, stop_server;
 
 static void sleep_ms(long ms) {
     struct timespec w= {ms / 1000, (ms % 1000) * 1000000L};
@@ -144,18 +118,7 @@ static char* recv_frame(int fd, traa_wire* w, int sealed, size_t* outn) {
     return (char*)buf;
 }
 
-static int test_on_attest(const char* nonce, const char* tag, char* proof_out,
-                          size_t proof_cap, void* user) {
-    (void)user;
-    CHECK(nonce && !strcmp(nonce, test_nonce) && tag &&
-          !strcmp(tag, "code_integrity") && proof_cap >= 65);
-    char msg[128];
-    int n= snprintf(msg, sizeof(msg), "%s:%s", nonce, test_digest);
-    return n > 0 && traa_hmac_sha256_hex(test_secret, strlen(test_secret), msg,
-                                         (size_t)n, proof_out);
-}
-
-static void serve_shield(int fd) {
+static void serve_profile(int fd) {
     traa_wire wire;
     memset(&wire, 0, sizeof(wire));
     char hdr[1024];
@@ -219,16 +182,13 @@ static void serve_shield(int fd) {
     CHECK(opened && crypto_aead_read(&aead, opened, body + bodyl - 16, NULL, 0,
                                      body, bodyl - 16) == 0);
     opened[bodyl - 16]= '\0';
-    char dev[128]= {0};
-    bool vm= false, dbg= true;
+    char dev[128]= {0}, board[128]= {0};
     if (traa_json_str((const char*)opened, "$.input.device", dev, sizeof(dev)) >
             0 &&
         is_hex64(dev) &&
-        traa_json_bool((const char*)opened, "$.input.env_signals.vm", &vm) &&
-        vm &&
-        traa_json_bool((const char*)opened, "$.input.env_signals.debugger",
-                       &dbg) &&
-        !dbg)
+        traa_json_str((const char*)opened, "$.input.device_factors.board",
+                      board, sizeof(board)) > 0 &&
+        is_hex64(board) && !strstr((const char*)opened, "env_signals"))
         traa_a32_store(&saw_profile_login, 1);
     CHECK(traa_hpke_export(&hctx, traa_aad_c2s, sizeof(traa_aad_c2s) - 1,
                            wire.tx_key, 32) &&
@@ -240,19 +200,12 @@ static void serve_shield(int fd) {
 
     CHECK(send_frame(fd, &wire, 1,
                      "{\"id\":0,\"status\":200,\"data\":{\"valid_for\":30}}"));
-    char vfy[512];
-    mjson_snprintf(
-        vfy, sizeof(vfy),
+    CHECK(send_frame(
+        fd, &wire, 1,
         "{\"type\":\"verify\",\"challenge\":"
-        "\"0000000000000000000000000000000000000000000000000000000000000009\","
-        "\"attest\":{\"nonce\":%Q,\"tag\":\"code_integrity\"}}",
-        test_nonce);
-    CHECK(send_frame(fd, &wire, 1, vfy));
+        "\"0000000000000000000000000000000000000000000000000000000000000009\""
+        "}"));
 
-    char emsg[128], eproof[65];
-    int em= snprintf(emsg, sizeof(emsg), "%s:%s", test_nonce, test_digest);
-    CHECK(em > 0 && traa_hmac_sha256_hex(test_secret, strlen(test_secret), emsg,
-                                         (size_t)em, eproof));
     for (;;) {
         size_t rlen= 0;
         char* req= recv_frame(fd, &wire, 1, &rlen);
@@ -265,11 +218,10 @@ static void serve_shield(int fd) {
         int done= 0;
         char rep[256];
         if (!strcmp(act, "confirm")) {
-            char got[128]= {0};
-            if (traa_json_str(req, "$.input.attest_proof", got, sizeof(got)) >
-                    0 &&
-                !strcmp(got, eproof))
-                traa_a32_store(&saw_attest_proof, 1);
+            char ch[128]= {0};
+            if (traa_json_str(req, "$.input.challenge", ch, sizeof(ch)) == 64 &&
+                !strstr(req, "attest_proof"))
+                traa_a32_store(&saw_confirm, 1);
             snprintf(rep, sizeof(rep),
                      "{\"id\":%lld,\"status\":200,\"data\":{\"valid_for\":30}}",
                      (long long)id);
@@ -298,13 +250,13 @@ static void* srv_thread(void* arg) {
         int fd= accept(listen_fd, NULL, NULL);
         if (fd < 0)
             break;
-        serve_shield(fd);
+        serve_profile(fd);
         close(fd);
     }
     return NULL;
 }
 
-static void test_attest_protocol(void) {
+static void test_profile_protocol(void) {
     signal(SIGPIPE, SIG_IGN);
     unsigned char seed[32];
     CHECK(traa_random_bytes(seed, 32));
@@ -336,7 +288,6 @@ static void test_attest_protocol(void) {
             .url= url,
             .app_id= "00000000-0000-0000-0000-000000000000",
             .public_key= pin,
-            .on_attest= test_on_attest,
         },
         &err);
     CHECK(c && !err);
@@ -345,19 +296,15 @@ static void test_attest_protocol(void) {
     CHECK(traa_collect_device_profile(&prof, NULL));
     if (!prof.board[0])
         CHECK(traa_hash_region("test-board", 10, prof.board));
-    prof.vm= 1;
-    prof.debugger= 0;
     CHECK(traa_login(c, &(traa_login_opts){.card= "card-shield",
                                            .profile= &prof}) == 0 &&
           traa_authorized(c));
     for (int i= 0; i < 300; i++) {
-        if (traa_a32_load(&saw_profile_login) &&
-            traa_a32_load(&saw_attest_proof))
+        if (traa_a32_load(&saw_profile_login) && traa_a32_load(&saw_confirm))
             break;
         sleep_ms(10);
     }
-    CHECK(traa_a32_load(&saw_profile_login) &&
-          traa_a32_load(&saw_attest_proof));
+    CHECK(traa_a32_load(&saw_profile_login) && traa_a32_load(&saw_confirm));
     CHECK(traa_logout(c) == 0);
     traa_destroy(c);
 
@@ -371,9 +318,9 @@ static void test_attest_protocol(void) {
 int main(void) {
     test_primitives();
 #ifndef _WIN32
-    test_attest_protocol();
+    test_profile_protocol();
 #endif
-    puts("C11 shield: unmask/cleanse, HMAC-SHA256 RFC4231, device profile, "
-         "host_id and verify.attest -> confirm.attest_proof OK");
+    puts("C11 shield: cleanse, sha256, device profile, host_id and "
+         "device_factors -> verify/confirm OK");
     return 0;
 }

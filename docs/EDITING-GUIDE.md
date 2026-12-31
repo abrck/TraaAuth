@@ -18,7 +18,7 @@ server/resources/<软件 ID>/
 │   ├── licenses.lua           卡密管理、发卡与统计聚合
 │   ├── users.lua              终端账号认证（AuthN）、授权认领、同规格续期与身份管理
 │   ├── sessions.lua           在线会话生命周期与续验
-│   ├── shield.lua             加权模糊硬件指纹、环境风控与心跳完整性校验
+│   ├── shield.lua             抗漂移模糊硬件指纹与单 IP 认证防爆破冷却
 │   └── ...                    其他业务模块（均可通过 require("backend.xxx") 引用）
 ├── ui/
 │   ├── pages/                 每个 .tsx / .jsx 自动出现在左侧软件树中

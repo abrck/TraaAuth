@@ -1,4 +1,4 @@
--- 纯在线防破解模块：抗撞机/抗漂移模糊硬件指纹、强制环境风控信号、心跳远程完整性证明。
+-- 纯在线服务端安全原语：抗撞机/抗漂移模糊硬件指纹匹配 + 单 IP 认证防爆破冷却。
 local defaults = require("config").defaults
 
 local shield = {}
@@ -21,19 +21,7 @@ local ANCHOR_FACTORS = {
 
 -- 允许单台绑定设备在不变初始基线（baseline）附近最多发生 1 次硬件变更漂移，防止“忒修斯之船”逐步换机。
 local MAX_DRIFT_COUNT = 1
-
-local function ct_equal(a, b)
-    if type(a) ~= "string" or type(b) ~= "string" or #a ~= #b then
-        return false
-    end
-    local diff = 0
-    for i = 1, #a do
-        if a:byte(i) ~= b:byte(i) then
-            diff = diff + 1
-        end
-    end
-    return diff == 0
-end
+local IP_FAIL_PREFIX = "ip_fail:"
 
 local function factors_equal(a, b)
     for key in pairs(FACTOR_WEIGHTS) do
@@ -42,6 +30,76 @@ local function factors_equal(a, b)
         end
     end
     return true
+end
+
+local function ip_fail_key(ctx)
+    local ip = ctx.client and ctx.client.ip
+    if type(ip) ~= "string" or ip == "" then
+        return nil
+    end
+    return IP_FAIL_PREFIX .. ctx.sha256(ip)
+end
+
+local function ip_lock_policy(ctx)
+    local max_failures = ctx.settings.max_auth_failures
+    if max_failures == nil then
+        max_failures = defaults.max_auth_failures
+    end
+    local lock_seconds = ctx.settings.auth_lock_seconds or defaults.auth_lock_seconds
+    return max_failures, lock_seconds
+end
+
+-- 检查当前客户端 IP 是否处于认证防爆破冷却期。
+function shield.check_ip_lock(ctx)
+    local max_failures = ip_lock_policy(ctx)
+    if max_failures <= 0 then
+        return
+    end
+    local key = ip_fail_key(ctx)
+    if not key then
+        return
+    end
+    local rec = ctx.live.get(key)
+    if rec and rec.locked_until and rec.locked_until > ctx.now then
+        ctx.reject(429, "请求失败次数过多，请稍后再试")
+    end
+end
+
+-- 记录一次客观认证/卡密校验失败（persist_on_reject = true，事务回滚后仍保留计数），超限立即 429 冷却。
+function shield.record_ip_fail(ctx)
+    local max_failures, lock_seconds = ip_lock_policy(ctx)
+    if max_failures <= 0 then
+        return
+    end
+    local key = ip_fail_key(ctx)
+    if not key then
+        return
+    end
+    local rec = ctx.live.get(key)
+    local first = rec and rec.first or ctx.now
+    if first + lock_seconds <= ctx.now then
+        first = ctx.now
+        rec = nil
+    end
+    local count = (rec and rec.count or 0) + 1
+    if count >= max_failures then
+        ctx.live.set(key, {
+            count = count,
+            first = first,
+            locked_until = ctx.now + lock_seconds,
+        }, lock_seconds, true)
+        ctx.reject(429, "请求失败次数过多，请稍后再试")
+    end
+    local remaining = math.max(1, first + lock_seconds - ctx.now)
+    ctx.live.set(key, { count = count, first = first }, remaining, true)
+end
+
+-- 认证成功后清除该 IP 的失败计数，避免正常用户偶发输错累积误锁。
+function shield.clear_ip_fail(ctx)
+    local key = ip_fail_key(ctx)
+    if key then
+        ctx.live.delete(key)
+    end
 end
 
 -- 解析客户端上传的结构化硬件指纹因子，统一本地 SHA-256 归一化后比较与落盘。
@@ -176,93 +234,6 @@ function shield.merge_profile(card, dev_id, factors)
         current = next_current,
         drift_count = drift_count,
     }
-end
-
--- 校验客户端上报的环境风险信号（VM / 调试器 / 注入）：
--- 开启 block_vm 或 block_debugger 时，不允许缺省不传 env_signals 绕过校验。
-function shield.check_env(ctx)
-    local block_vm = ctx.settings.block_vm == true
-    local block_debugger = ctx.settings.block_debugger == true
-    local signals = ctx.input.env_signals
-    if signals == nil then
-        if block_vm then
-            ctx.reject(403, "当前软件要求客户端上报运行环境安全信号")
-        end
-        if block_debugger then
-            local action = ctx.settings.attestation_action or defaults.attestation_action
-            if action == "degrade" then
-                return { tainted = true, taint_reason = "env_missing", taint_at = ctx.now }
-            end
-            ctx.reject(403, "当前软件要求客户端上报运行环境安全信号")
-        end
-        return nil
-    end
-    if type(signals) ~= "table" then
-        ctx.reject(400, "环境风险信号格式无效")
-    end
-    for _, field in ipairs({ "vm", "debugger", "hooked" }) do
-        if signals[field] ~= nil and type(signals[field]) ~= "boolean" then
-            ctx.reject(400, "环境风险信号字段必须为布尔值")
-        end
-    end
-    if block_vm then
-        if signals.vm == nil then
-            ctx.reject(403, "当前软件要求客户端上报虚拟机检测信号")
-        end
-        if signals.vm == true then
-            ctx.reject(403, "当前软件禁止在虚拟机环境中运行")
-        end
-    end
-    if block_debugger then
-        local action = ctx.settings.attestation_action or defaults.attestation_action
-        if signals.debugger == true or signals.hooked == true then
-            if action == "degrade" then
-                return { tainted = true, taint_reason = "env_risk", taint_at = ctx.now }
-            end
-            ctx.reject(403, "检测到调试器或注入风险环境")
-        end
-        if signals.debugger == nil then
-            if action == "degrade" then
-                return { tainted = true, taint_reason = "env_missing", taint_at = ctx.now }
-            end
-            ctx.reject(403, "当前软件要求客户端上报调试器检测信号")
-        end
-    end
-    return nil
-end
-
--- 校验心跳远程完整性证明：支持随机区间抽检、摘要白名单与纯挑战。
-function shield.verify_attestation(ctx, nonce, proof, probe)
-    if type(nonce) ~= "string" or nonce == "" or type(proof) ~= "string" or #proof ~= 64 then
-        return false
-    end
-    local secret = ctx.settings.attest_secret or ""
-    if secret == "" then
-        return false
-    end
-    if type(probe) == "table" and type(probe.digest) == "string" and probe.digest ~= "" then
-        local payload = nonce
-            .. ":"
-            .. tostring(probe.offset)
-            .. ":"
-            .. tostring(probe.length)
-            .. ":"
-            .. probe.digest
-        return ct_equal(proof, ctx.hmac_sha256(secret, payload))
-    end
-    local digests = ctx.settings.attest_digests
-    if type(digests) == "table" and #digests > 0 then
-        for _, digest in ipairs(digests) do
-            if type(digest) == "string" and digest ~= "" then
-                local expected = ctx.hmac_sha256(secret, nonce .. ":" .. digest)
-                if ct_equal(proof, expected) then
-                    return true
-                end
-            end
-        end
-        return false
-    end
-    return ct_equal(proof, ctx.hmac_sha256(secret, nonce))
 end
 
 return shield

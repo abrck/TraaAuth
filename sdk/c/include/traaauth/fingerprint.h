@@ -1,13 +1,7 @@
 #ifndef TRAAAUTH_FINGERPRINT_H
 #define TRAAAUTH_FINGERPRINT_H
 
-#if defined(_WIN32)
-#if defined(_MSC_VER)
-#include <intrin.h>
-#elif defined(__x86_64__) || defined(__i386__)
-#include <cpuid.h>
-#endif
-#elif defined(__APPLE__)
+#if defined(__APPLE__)
 #include <sys/sysctl.h>
 #if !defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE
 #include <uuid/uuid.h>
@@ -17,38 +11,9 @@
 #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||   \
     defined(__DragonFly__)
 #include <sys/sysctl.h>
-#else
+#elif !defined(_WIN32)
 #include <sys/utsname.h>
 #endif
-
-static int traa_contains_ci(const char* hay, const char* needle) {
-    if (!hay || !needle || !*needle)
-        return 0;
-    size_t nlen= strlen(needle);
-    for (const char* p= hay; *p; p++) {
-        size_t i= 0;
-        while (i < nlen && p[i] &&
-               tolower((unsigned char)p[i]) ==
-                   tolower((unsigned char)needle[i]))
-            i++;
-        if (i == nlen)
-            return 1;
-    }
-    return 0;
-}
-
-static int traa_is_vm_vendor(const char* s) {
-    static const char* v[]= {"vmware",   "virtualbox", "vbox",    "qemu",
-                             "kvm",      "xen",        "bochs",   "parallels",
-                             "hyper-v",  "virtual",    "innotek", "openhvm",
-                             "goldfish", "ranchu"};
-    if (!s || !*s)
-        return 0;
-    for (size_t i= 0; i < sizeof(v) / sizeof(*v); i++)
-        if (traa_contains_ci(s, v[i]))
-            return 1;
-    return 0;
-}
 
 static int traa_hash_factor(const char* raw, char out[65]) {
     if (!raw)
@@ -96,7 +61,7 @@ static const char* traa_smbios_str(const unsigned char* base,
     return (p < end && *p) ? (const char*)p : NULL;
 }
 
-static void traa_win_smbios(char out_board[65], int* out_vm) {
+static void traa_win_smbios(char out_board[65]) {
     UINT need= GetSystemFirmwareTable(TRAA_SMBIOS_SIG, 0, NULL, 0);
     if (need < 16 || need > 262144)
         return;
@@ -120,9 +85,6 @@ static void traa_win_smbios(char out_board[65], int* out_vm) {
                 next++;
             const unsigned char* send= (next + 1 < end) ? next + 1 : end;
             if (type == 1 && slen >= 0x19) {
-                if (traa_is_vm_vendor(traa_smbios_str(strs, send, p[4])) ||
-                    traa_is_vm_vendor(traa_smbios_str(strs, send, p[5])))
-                    *out_vm= 1;
                 const unsigned char* u= p + 8;
                 int z= 1, f= 1;
                 for (int i= 0; i < 16; i++) {
@@ -138,9 +100,6 @@ static void traa_win_smbios(char out_board[65], int* out_vm) {
                              u[15]);
                 }
             } else if (type == 2 && slen >= 8) {
-                if (traa_is_vm_vendor(traa_smbios_str(strs, send, p[4])) ||
-                    traa_is_vm_vendor(traa_smbios_str(strs, send, p[5])))
-                    *out_vm= 1;
                 const char* s= traa_smbios_str(strs, send, p[7]);
                 if (s && *s && !ser[0])
                     traa_strcopy(ser, sizeof(ser), s);
@@ -204,15 +163,7 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
     if (traa_win_reg_str("SOFTWARE\\Microsoft\\Cryptography", "MachineGuid",
                          raw, sizeof(raw)))
         traa_hash_factor(raw, out->machine_guid);
-    traa_win_smbios(out->board, &out->vm);
-    if (traa_win_reg_str("HARDWARE\\DESCRIPTION\\System\\BIOS",
-                         "SystemManufacturer", raw, sizeof(raw)) &&
-        traa_is_vm_vendor(raw))
-        out->vm= 1;
-    if (traa_win_reg_str("HARDWARE\\DESCRIPTION\\System\\BIOS",
-                         "BaseBoardProduct", raw, sizeof(raw)) &&
-        traa_is_vm_vendor(raw))
-        out->vm= 1;
+    traa_win_smbios(out->board);
     if (traa_win_reg_str("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
                          "ProcessorNameString", raw, sizeof(raw)))
         traa_hash_factor(raw, out->cpu);
@@ -243,21 +194,6 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
         }
         RegCloseKey(tkey);
     }
-    BOOL remote_dbg= FALSE;
-    if (IsDebuggerPresent() ||
-        (CheckRemoteDebuggerPresent(GetCurrentProcess(), &remote_dbg) &&
-         remote_dbg))
-        out->debugger= 1;
-#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
-    int regs[4]= {0};
-    __cpuid(regs, 1);
-    if ((regs[2] & (1 << 31)) != 0)
-        out->vm= 1;
-#elif defined(__x86_64__) || defined(__i386__)
-    unsigned int eax= 0, ebx= 0, ecx= 0, edx= 0;
-    if (__get_cpuid(1, &eax, &ebx, &ecx, &edx) && (ecx & (1u << 31)) != 0)
-        out->vm= 1;
-#endif
 #elif defined(__APPLE__)
     size_t len= sizeof(raw) - 1;
 #if !defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE
@@ -268,17 +204,9 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
         crypto_wipe(host_uuid, sizeof(host_uuid));
     }
 #endif
-    if (sysctlbyname("hw.model", raw, &len, NULL, 0) == 0 && len > 0) {
-        raw[len]= '\0';
-        if (traa_is_vm_vendor(raw))
-            out->vm= 1;
-    }
-    len= sizeof(raw) - 1;
     if (sysctlbyname("machdep.cpu.brand_string", raw, &len, NULL, 0) == 0 &&
         len > 0) {
         raw[len]= '\0';
-        if (traa_is_vm_vendor(raw))
-            out->vm= 1;
         traa_hash_factor(raw, out->cpu);
     } else {
         len= sizeof(raw) - 1;
@@ -287,42 +215,10 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
             traa_hash_factor(raw, out->cpu);
         }
     }
-    int hv= 0;
-    len= sizeof(hv);
-    if (sysctlbyname("kern.hv_vmm_present", &hv, &len, NULL, 0) == 0 && hv)
-        out->vm= 1;
-    int mib[4]= {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
-    struct kinfo_proc kp;
-    memset(&kp, 0, sizeof(kp));
-    len= sizeof(kp);
-    if (sysctl(mib, 4, &kp, &len, NULL, 0) == 0 &&
-        (kp.kp_proc.p_flag & P_TRACED) != 0)
-        out->debugger= 1;
-    if (getenv("DYLD_INSERT_LIBRARIES") && *getenv("DYLD_INSERT_LIBRARIES"))
-        out->hooked= 1;
 #elif defined(__ANDROID__)
     char prop[PROP_VALUE_MAX + 1];
-    if (__system_property_get("ro.hardware", prop) > 0) {
-        if (traa_is_vm_vendor(prop))
-            out->vm= 1;
+    if (__system_property_get("ro.hardware", prop) > 0)
         traa_hash_factor(prop, out->cpu);
-    }
-    if (__system_property_get("ro.kernel.qemu", prop) > 0 && prop[0] == '1')
-        out->vm= 1;
-    FILE* fp= fopen("/proc/self/status", "r");
-    if (fp) {
-        char line[256];
-        while (fgets(line, (int)sizeof(line), fp)) {
-            if (!strncmp(line, "TracerPid:", 10)) {
-                if (strtol(line + 10, NULL, 10) > 0)
-                    out->debugger= 1;
-                break;
-            }
-        }
-        fclose(fp);
-    }
-    if (getenv("LD_PRELOAD") && *getenv("LD_PRELOAD"))
-        out->hooked= 1;
 #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||   \
     defined(__DragonFly__)
     size_t len= sizeof(raw) - 1;
@@ -335,16 +231,8 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
     len= sizeof(raw) - 1;
     if (sysctlbyname("hw.model", raw, &len, NULL, 0) == 0 && len > 0) {
         raw[len]= '\0';
-        if (traa_is_vm_vendor(raw))
-            out->vm= 1;
         traa_hash_factor(raw, out->cpu);
     }
-    int vmg= 0;
-    len= sizeof(vmg);
-    if (sysctlbyname("kern.vm_guest", &vmg, &len, NULL, 0) == 0 && vmg > 0)
-        out->vm= 1;
-    if (getenv("LD_PRELOAD") && *getenv("LD_PRELOAD"))
-        out->hooked= 1;
 #else
     if (traa_read_line("/etc/machine-id", raw, sizeof(raw)) ||
         traa_read_line("/var/lib/dbus/machine-id", raw, sizeof(raw)))
@@ -352,11 +240,6 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
     if (traa_read_line("/sys/class/dmi/id/board_serial", raw, sizeof(raw)) ||
         traa_read_line("/sys/class/dmi/id/product_uuid", raw, sizeof(raw)))
         traa_hash_factor(raw, out->board);
-    if ((traa_read_line("/sys/class/dmi/id/sys_vendor", raw, sizeof(raw)) &&
-         traa_is_vm_vendor(raw)) ||
-        (traa_read_line("/sys/class/dmi/id/product_name", raw, sizeof(raw)) &&
-         traa_is_vm_vendor(raw)))
-        out->vm= 1;
     FILE* fp= fopen("/proc/cpuinfo", "r");
     if (fp) {
         char line[512];
@@ -365,12 +248,11 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
                                  !strncmp(line, "Hardware", 8) ||
                                  !strncmp(line, "Processor", 9))) {
                 char* col= strchr(line, ':');
-                if (col)
+                if (col) {
                     traa_hash_factor(col + 1, out->cpu);
+                    break;
+                }
             }
-            if (!strncmp(line, "flags", 5) &&
-                traa_contains_ci(line, "hypervisor"))
-                out->vm= 1;
         }
         fclose(fp);
     }
@@ -388,20 +270,6 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
             traa_hash_factor(raw, out->cpu);
         }
     }
-    fp= fopen("/proc/self/status", "r");
-    if (fp) {
-        char line[256];
-        while (fgets(line, (int)sizeof(line), fp)) {
-            if (!strncmp(line, "TracerPid:", 10)) {
-                if (strtol(line + 10, NULL, 10) > 0)
-                    out->debugger= 1;
-                break;
-            }
-        }
-        fclose(fp);
-    }
-    if (getenv("LD_PRELOAD") && *getenv("LD_PRELOAD"))
-        out->hooked= 1;
 #endif
 
     if (host_id && *host_id) {
