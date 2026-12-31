@@ -76,13 +76,20 @@ function channel.bind(apps)
         global_limit,
         "TRAAUTH_LOGIN_GLOBAL_LIMIT 需为 <突发次数>/<每秒补充次数>，如 1000/100"
     )
+    local window_max_raw = os.getenv("TRAAUTH_LOGIN_WINDOW_MAX")
+    local window_max =
+        tonumber(window_max_raw and window_max_raw ~= "" and window_max_raw or "65536")
+    assert(
+        window_max and window_max >= 1024 and window_max <= 1000000 and window_max % 1 == 0,
+        "TRAAUTH_LOGIN_WINDOW_MAX 需为 1024–1000000 之间的整数"
+    )
     local global_bucket = throttle.new(global_limit.burst, global_limit.rate)
     local source_buckets, source_count = {}, 0
     local function admitted(client, now)
         local host = client and client.ip or "?"
         local bucket = source_buckets[host]
         if not bucket then
-            if source_count >= 4096 then
+            if source_count >= 65536 then
                 -- 来源表有界：超出时整体清空重新计数，内存不随来源数无限增长。
                 source_buckets, source_count = {}, 0
             end
@@ -110,7 +117,7 @@ function channel.bind(apps)
         if not admitted(client, clock.monotonic()) then
             return { refused = 429 }
         end
-        if slot.count >= 4096 then
+        if slot.count >= window_max then
             return { refused = 503 }
         end
         if slot.seen[enc] then
@@ -158,7 +165,7 @@ function channel.offer()
 end
 
 -- 限制未提交的登录事务，避免一批激活挤占 WAL 完成通知和会话续期。
-local logins = fiber.channel(48)
+local logins = fiber.channel(256)
 local function login(receiver, envelope, client)
     local message, codec = wire.receive(receiver, envelope)
     local reply =

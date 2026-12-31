@@ -13,7 +13,7 @@ local signals = require("core.signals")
 local channel = require("core.channel")
 local limited, limited_with, compile, reject =
     sandbox.limited, sandbox.limited_with, sandbox.compile, sandbox.reject
-local templates, resources, permissions_cache = {}, {}, {}
+local templates, resources, permissions_cache, scope_cache = {}, {}, {}, {}
 -- 终端业务输入 16 KiB；管理 invoke 最多 256 KiB JSON 信封。管理侧批量动作（概览、批量会话失效）
 -- 在同类 16 MiB 堆限制下允许最多 600 万条指令，并把 Tarantool 默认 1 秒的 fiber slice 错误时限
 -- 设为单次请求固定 4 秒（set_slice 重置而非 extend 累积）；两者都是有界预算，结果仍在 64 KiB 以内。
@@ -49,6 +49,7 @@ function runtime.index(id, files)
     local previous = resources[id]
     resources[id] = files
     permissions_cache[id] = nil
+    scope_cache[id] = nil
     if previous and previous["config.lua"] ~= files["config.lua"] then
         signals.wake(id)
     end
@@ -381,11 +382,37 @@ local function run_after_entry(entry, ctx, result, issue, env, app_id)
     return result
 end
 
-local function dispatch(app, scope, action, ctx, issue, env)
-    if scope == "manage" then
-        before_manage(env, app, action, ctx.input)
+local function load_scope(app, scope)
+    local per_app = scope_cache[app.id]
+    local entry = per_app and per_app[scope]
+    if entry then
+        return entry
     end
+    local env = environment(app.id, nil, scope)
+    local rules = scope == "manage" and policy(env) or nil
     local actions, scope_hooks = sandbox.handlers(cached(app), env, scope)
+    entry = { env = env, rules = rules, actions = actions, hooks = scope_hooks }
+    if not per_app then
+        per_app = {}
+        scope_cache[app.id] = per_app
+    end
+    per_app[scope] = entry
+    return entry
+end
+
+local function dispatch(app, scope, action, ctx, issue)
+    local entry = load_scope(app, scope)
+    local env = entry.env
+    if scope == "manage" then
+        entry.rules.before_manage({
+            action = action,
+            input = ctx.input,
+            settings = app.settings,
+            enabled = app.enabled,
+            reject = reject,
+        })
+    end
+    local actions, scope_hooks = entry.actions, entry.hooks
     local handler = actions and actions[action]
     if type(handler) ~= "function" or not action:match("^[%a_][%w_]*$") then
         reject(404, "接口不存在")
@@ -458,7 +485,6 @@ function runtime.invoke(app, scope, action, input, client, session, operator)
     local issue = scope ~= "manage" and {}
     local notifications = {}
     local reject_live = {}
-    local env = environment(app.id, nil, scope)
     -- 这里只绑定本次请求的宿主能力。所有业务代码和数据访问仍在受限事务内执行。
     local now = clock.time()
     local records, live = data.open(app.id, now)
@@ -563,12 +589,11 @@ function runtime.invoke(app, scope, action, input, client, session, operator)
             scope,
             action,
             ctx,
-            issue,
-            env
+            issue
         )
     else
         result, status, reason =
-            transaction(scope, limited, dispatch, app, scope, action, ctx, issue, env)
+            transaction(scope, limited, dispatch, app, scope, action, ctx, issue)
     end
     if result then
         for id, wait in pairs(notifications) do
@@ -595,6 +620,7 @@ end
 function runtime.remove(id)
     resources[id] = nil
     permissions_cache[id] = nil
+    scope_cache[id] = nil
     report.clear(id)
 end
 

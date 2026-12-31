@@ -29,6 +29,12 @@ services:
       TRAAUTH_TRUSTED_PROXY: "${TRAAUTH_TRUSTED_PROXY:-}"
       TRAAUTH_LOGIN_LIMIT: "${TRAAUTH_LOGIN_LIMIT:-}"
       TRAAUTH_LOGIN_GLOBAL_LIMIT: "${TRAAUTH_LOGIN_GLOBAL_LIMIT:-}"
+      # 可选：高并发容量调优（留空走内置默认）
+      TRAAUTH_APP_THREADS: "${TRAAUTH_APP_THREADS:-}"
+      TRAAUTH_NET_MSG_MAX: "${TRAAUTH_NET_MSG_MAX:-}"
+      TRAAUTH_MEMTX_MEMORY: "${TRAAUTH_MEMTX_MEMORY:-}"
+      TRAAUTH_WAL_MODE: "${TRAAUTH_WAL_MODE:-}"
+      TRAAUTH_LOGIN_WINDOW_MAX: "${TRAAUTH_LOGIN_WINDOW_MAX:-}"
     volumes:
       # 持久化数据库（Tarantool WAL/快照）与每款软件的可编辑项目源码
       - traaauth_data:/data

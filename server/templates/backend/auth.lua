@@ -1,7 +1,6 @@
 local sessions = require("backend.sessions")
 local entitlement = require("backend.entitlement")
 local devices = require("backend.devices")
-local users = require("backend.users")
 local validate = require("backend.validate")
 local shield = require("backend.shield")
 
@@ -111,6 +110,7 @@ local function login(ctx)
         return reply
     end
 
+    local users = require("backend.users")
     local uname, user
     if ctx.input.auth_token ~= nil then
         uname, user = users.verify_auth_token(ctx, ctx.input.auth_token)
@@ -151,6 +151,7 @@ end
 local function unbind(ctx)
     local id, card, target_device
     if ctx.input.auth_token ~= nil then
+        local users = require("backend.users")
         local uname = users.verify_auth_token(ctx, ctx.input.auth_token)
         id = ctx.input.license_id
         if not validate.hex_lower(id, 64) then

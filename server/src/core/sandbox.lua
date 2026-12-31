@@ -321,6 +321,7 @@ end
 
 -- 单次受限调用默认最多执行 20 万条指令。按范围的批量操作可显式传入更大的有界预算。
 local default_instructions = 200000
+local hook_step = 32
 local function limited_with(max_instructions, fn, ...)
     -- 指令钩子开启期间反复录制短 trace。仅在这段不让出执行权的业务调用内暂停编译。
     local running = jit.status()
@@ -343,7 +344,7 @@ local function limited_with(max_instructions, fn, ...)
         stdlib.string.gmatch = guarded_gmatch
         stdlib.table.concat = guarded_concat
     end
-    -- 字符串倍增每条指令都可能翻倍，计数钩子需要逐条指令检查。指令上限沿用同一钩子。
+    -- 大块单指令分配已由 guarded_* 预留拦截，钩子按固定步长采样同时执行内存与指令上限检查。
     local instructions = 0
     debug.sethook(function()
         if collectgarbage("count") > ceiling then
@@ -353,11 +354,11 @@ local function limited_with(max_instructions, fn, ...)
                 abort("main.lua 超出内存上限")
             end
         end
-        instructions = instructions + 1
+        instructions = instructions + hook_step
         if instructions > max_instructions then
             abort("main.lua 超出执行指令上限")
         end
-    end, "", 1)
+    end, "", hook_step)
     local ok, result = pcall(fn, ...)
     debug.sethook(previous, mask, count)
     if not outer then

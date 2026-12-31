@@ -310,102 +310,157 @@ local function dashboard(ctx)
     local floor = math.floor
     local license_status = entitlement.license_status
 
-    local created_buckets, activated_buckets, users_buckets = {}, {}, {}
-    for i = 1, span do
-        created_buckets[i] = 0
-        activated_buckets[i] = 0
-        users_buckets[i] = 0
+    -- 强一致边界缓存：前缀 stat: 严格位于十六进制卡密 ID 区间（0..f）之外，
+    -- 仅当持久数据版本号未变且未跨越任何卡密自然过期/7天预警时刻时命中。
+    local ver = ctx.data.version and ctx.data.version() or nil
+    local cache_key = "stat:dash:"
+        .. start_day
+        .. ":"
+        .. end_day
+        .. ":"
+        .. today_day
+        .. ":"
+        .. offset_sec
+    local agg = ver ~= nil and ctx.live.get(cache_key) or nil
+    if not (agg and agg.ver == ver and (not agg.next_boundary or now < agg.next_boundary)) then
+        local created_buckets, activated_buckets, users_buckets = {}, {}, {}
+        for i = 1, span do
+            created_buckets[i] = 0
+            activated_buckets[i] = 0
+            users_buckets[i] = 0
+        end
+
+        local total, activated_count, expiring_7d = 0, 0, 0
+        local period_created, period_activated, period_users = 0, 0, 0
+        local prev_created, prev_activated, prev_users = 0, 0, 0
+        local today_created, today_activated, today_users = 0, 0, 0
+        local next_boundary
+        local status = {
+            unused = 0,
+            active = 0,
+            expired = 0,
+            frozen = 0,
+            banned = 0,
+            renewed = 0,
+        }
+
+        local after
+        repeat
+            local rows
+            rows, after = ctx.data.page("license:", after)
+            for i = 1, #rows do
+                local card = rows[i].value
+                local st = license_status(card, now)
+                total = total + 1
+                status[st] = (status[st] or 0) + 1
+
+                local created = card.created
+                if created then
+                    local c_day = floor((created + offset_sec) / 86400)
+                    if c_day >= start_day and c_day <= end_day then
+                        period_created = period_created + 1
+                        local bi = c_day - start_day + 1
+                        created_buckets[bi] = created_buckets[bi] + 1
+                    elseif c_day >= prev_start_day and c_day < start_day then
+                        prev_created = prev_created + 1
+                    end
+                    if c_day == today_day then
+                        today_created = today_created + 1
+                    end
+                end
+
+                local activated = card.activated
+                if activated then
+                    activated_count = activated_count + 1
+                    local a_day = floor((activated + offset_sec) / 86400)
+                    if a_day >= start_day and a_day <= end_day then
+                        period_activated = period_activated + 1
+                        local bi = a_day - start_day + 1
+                        activated_buckets[bi] = activated_buckets[bi] + 1
+                    elseif a_day >= prev_start_day and a_day < start_day then
+                        prev_activated = prev_activated + 1
+                    end
+                    if a_day == today_day then
+                        today_activated = today_activated + 1
+                    end
+                end
+
+                if st == "active" and card.expires and card.expires > now then
+                    if card.expires <= expiring_cutoff then
+                        expiring_7d = expiring_7d + 1
+                        if not next_boundary or card.expires < next_boundary then
+                            next_boundary = card.expires
+                        end
+                    else
+                        local warn_at = card.expires - 7 * 86400
+                        if not next_boundary or warn_at < next_boundary then
+                            next_boundary = warn_at
+                        end
+                    end
+                end
+            end
+        until not after
+
+        local users_total = 0
+        local user_after
+        repeat
+            local rows
+            rows, user_after = ctx.data.page("user:", user_after)
+            for i = 1, #rows do
+                local user = rows[i].value
+                users_total = users_total + 1
+                local created = user.created
+                if created then
+                    local u_day = floor((created + offset_sec) / 86400)
+                    if u_day >= start_day and u_day <= end_day then
+                        period_users = period_users + 1
+                        local bi = u_day - start_day + 1
+                        users_buckets[bi] = users_buckets[bi] + 1
+                    elseif u_day >= prev_start_day and u_day < start_day then
+                        prev_users = prev_users + 1
+                    end
+                    if u_day == today_day then
+                        today_users = today_users + 1
+                    end
+                end
+            end
+        until not user_after
+
+        local series = {}
+        for i = 1, span do
+            series[i] = {
+                day = format_day(start_day + i - 1),
+                created = created_buckets[i],
+                activated = activated_buckets[i],
+                users = users_buckets[i],
+            }
+        end
+
+        agg = {
+            ver = ver,
+            next_boundary = next_boundary,
+            total = total,
+            activated_count = activated_count,
+            expiring_7d = expiring_7d,
+            users_total = users_total,
+            status = status,
+            period = {
+                created = period_created,
+                activated = period_activated,
+                users = period_users,
+                prev_created = prev_created,
+                prev_activated = prev_activated,
+                prev_users = prev_users,
+                today_created = today_created,
+                today_activated = today_activated,
+                today_users = today_users,
+            },
+            series = series,
+        }
+        if ver ~= nil then
+            ctx.live.set(cache_key, agg, 60)
+        end
     end
-
-    local total, activated_count, expiring_7d = 0, 0, 0
-    local period_created, period_activated, period_users = 0, 0, 0
-    local prev_created, prev_activated, prev_users = 0, 0, 0
-    local today_created, today_activated, today_users = 0, 0, 0
-    local status = {
-        unused = 0,
-        active = 0,
-        expired = 0,
-        frozen = 0,
-        banned = 0,
-        renewed = 0,
-    }
-
-    local after
-    repeat
-        local rows
-        rows, after = ctx.data.page("license:", after)
-        for i = 1, #rows do
-            local card = rows[i].value
-            local st = license_status(card, now)
-            total = total + 1
-            status[st] = (status[st] or 0) + 1
-
-            local created = card.created
-            if created then
-                local c_day = floor((created + offset_sec) / 86400)
-                if c_day >= start_day and c_day <= end_day then
-                    period_created = period_created + 1
-                    local bi = c_day - start_day + 1
-                    created_buckets[bi] = created_buckets[bi] + 1
-                elseif c_day >= prev_start_day and c_day < start_day then
-                    prev_created = prev_created + 1
-                end
-                if c_day == today_day then
-                    today_created = today_created + 1
-                end
-            end
-
-            local activated = card.activated
-            if activated then
-                activated_count = activated_count + 1
-                local a_day = floor((activated + offset_sec) / 86400)
-                if a_day >= start_day and a_day <= end_day then
-                    period_activated = period_activated + 1
-                    local bi = a_day - start_day + 1
-                    activated_buckets[bi] = activated_buckets[bi] + 1
-                elseif a_day >= prev_start_day and a_day < start_day then
-                    prev_activated = prev_activated + 1
-                end
-                if a_day == today_day then
-                    today_activated = today_activated + 1
-                end
-            end
-
-            if
-                st == "active"
-                and card.expires
-                and card.expires > now
-                and card.expires <= expiring_cutoff
-            then
-                expiring_7d = expiring_7d + 1
-            end
-        end
-    until not after
-
-    local users_total = 0
-    local user_after
-    repeat
-        local rows
-        rows, user_after = ctx.data.page("user:", user_after)
-        for i = 1, #rows do
-            local user = rows[i].value
-            users_total = users_total + 1
-            local created = user.created
-            if created then
-                local u_day = floor((created + offset_sec) / 86400)
-                if u_day >= start_day and u_day <= end_day then
-                    period_users = period_users + 1
-                    local bi = u_day - start_day + 1
-                    users_buckets[bi] = users_buckets[bi] + 1
-                elseif u_day >= prev_start_day and u_day < start_day then
-                    prev_users = prev_users + 1
-                end
-                if u_day == today_day then
-                    today_users = today_users + 1
-                end
-            end
-        end
-    until not user_after
 
     local sessions, online_licenses = 0, 0
     local counts = ctx.live.counts(string.rep("0", 64) .. ".", string.rep("f", 64) .. ".")
@@ -443,42 +498,22 @@ local function dashboard(ctx)
         end
     end
 
-    local series = {}
-    for i = 1, span do
-        series[i] = {
-            day = format_day(start_day + i - 1),
-            created = created_buckets[i],
-            activated = activated_buckets[i],
-            users = users_buckets[i],
-        }
-    end
-
     return {
-        total = total,
-        activated_count = activated_count,
+        total = agg.total,
+        activated_count = agg.activated_count,
         sessions = sessions,
         online_licenses = online_licenses,
-        expiring_7d = expiring_7d,
-        users_total = users_total,
-        status = status,
+        expiring_7d = agg.expiring_7d,
+        users_total = agg.users_total,
+        status = agg.status,
         range = {
             from = format_day(start_day),
             to = format_day(end_day),
             days = span,
             today = format_day(today_day),
         },
-        period = {
-            created = period_created,
-            activated = period_activated,
-            users = period_users,
-            prev_created = prev_created,
-            prev_activated = prev_activated,
-            prev_users = prev_users,
-            today_created = today_created,
-            today_activated = today_activated,
-            today_users = today_users,
-        },
-        series = series,
+        period = agg.period,
+        series = agg.series,
     }
 end
 

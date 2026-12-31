@@ -1,10 +1,10 @@
 local json = require("json")
-local msgpack = require("msgpack")
 local clock = require("clock")
 local fiber = require("fiber")
 local utf8 = require("utf8")
 local data = {}
 local records, live, indexes
+local data_versions = {}
 
 local index_format = {
     { name = "app_id", type = "string" },
@@ -220,75 +220,30 @@ local function finite_json(text)
     return true
 end
 
--- 按前缀使用主键范围查询，避免在业务指令计数钩子内逐个展开 Tarantool 元组。
-local function query(sql)
-    return function(params)
-        -- 编译计划由 Tarantool 共享，执行句柄只属于当前数据库会话。
-        local cache = box.session.storage
-        local statement = cache[sql]
-        if not statement then
-            statement = assert(box.prepare(sql))
-            cache[sql] = statement
-        end
-        local result, reason = statement:execute(params)
-        if not result then
-            error(reason)
-        end
-        -- 在指令计数钩子内逐字段访问 cdata 会反复进入 FFI，整批转成 Lua 行。
-        if result.rows and #result.rows > 0 then
-            return (msgpack.decode(msgpack.encode(result.rows)))
-        end
-        return result.rows
-    end
-end
-
-local get_record = query('SELECT "value" FROM "application_data" WHERE "app_id" = ? AND "key" = ?')
-local get_live = query(
-    'SELECT "value" FROM "application_live" WHERE "app_id" = ? AND "key" = ? AND "deadline" > ?'
-)
-local batch_records =
-    'SELECT "key", "value" FROM "application_data" WHERE "app_id" = ? AND "key" IN ('
-local batch_live =
-    'SELECT "key", "value" FROM "application_live" WHERE "app_id" = ? AND "deadline" > ? AND "key" IN ('
-local range = ' WHERE "app_id" = ? AND "key" BETWEEN ? AND ?'
-local page_record =
-    query('SELECT "key", "value" FROM "application_data"' .. range .. ' ORDER BY "key" LIMIT 21')
-local page_live = query(
-    'SELECT "key", "value" FROM "application_live"'
-        .. range
-        .. ' AND "deadline" > ? ORDER BY "key" LIMIT 21'
-)
-local count_live =
-    query('SELECT COUNT(*) FROM "application_live"' .. range .. ' AND "deadline" > ?')
-local grouped_live = query(
-    'SELECT SUBSTR("key", 1, :width), COUNT(*) FROM "application_live"'
-        .. range
-        .. ' AND "deadline" > ? GROUP BY 1'
-)
-local delete_live = query('DELETE FROM "application_live"' .. range)
-local delete_doc_indexes =
-    query('DELETE FROM "application_index" WHERE "app_id" = ? AND "doc_key" = ?')
-
 -- 主键按字节排序。用最大字节补齐到键长上限，包含前缀本身和所有后缀。
 local function last_key(prefix)
     return prefix .. string.rep("\255", 256 - #prefix)
 end
 
--- 软件 ID 由宿主绑定，脚本只能操作自己的键。
+local function bump_version(id)
+    data_versions[id] = (data_versions[id] or 0) + 1
+end
+
+-- 软件 ID 由宿主绑定，脚本只能操作自己的键。直接走 Tarantool Memtx 原生 B-Tree 索引，避免 SQL 往返开销。
 local function scoped(space, id, now)
     local api = {}
+    local is_live = space == live
 
     function api.get(key)
         check_key(key)
-        local rows
-        if space == live then
-            rows = get_live({ id, key, now })
-        else
-            rows = get_record({ id, key })
+        local row = space:get({ id, key })
+        if not row then
+            return nil
         end
-        if rows[1] then
-            return json.decode(rows[1][1])
+        if is_live and row[4] <= now then
+            return nil
         end
+        return json.decode(row[3])
     end
 
     function api.get_many(keys)
@@ -297,18 +252,15 @@ local function scoped(space, id, now)
         if #keys == 0 then
             return values
         end
-        local sql, params = batch_records, { id }
-        if space == live then
-            sql, params = batch_live, { id, now }
-        end
         for i = 1, #keys do
-            check_key(keys[i])
-            params[#params + 1] = keys[i]
-        end
-        -- 只有占位符数量随批次变化，软件 ID、截止时间和所有键均绑定为参数。
-        local select_many = query(sql .. string.rep("?,", #keys - 1) .. "?)")
-        for _, row in ipairs(select_many(params)) do
-            values[row[1]] = json.decode(row[2])
+            local key = keys[i]
+            check_key(key)
+            if values[key] == nil then
+                local row = space:get({ id, key })
+                if row and (not is_live or row[4] > now) then
+                    values[key] = json.decode(row[3])
+                end
+            end
         end
         return values
     end
@@ -320,19 +272,28 @@ local function scoped(space, id, now)
         assert(#raw <= 65536, "单条数据不能超过 64 KiB")
         assert(utf8.len(raw) and finite_json(raw), "单条数据必须是有限的 UTF-8 JSON")
         local row = { id, key, raw }
-        if space == live then
+        if is_live then
             assert(type(ttl) == "number" and ttl > 0 and ttl < math.huge, "请指定有效秒数")
             row[4] = now + ttl
+        else
+            bump_version(id)
         end
         space:replace(row)
     end
 
     function api.delete(key)
         check_key(key)
+        if not is_live then
+            bump_version(id)
+        end
         space:delete({ id, key })
     end
 
-    if space == records then
+    if not is_live then
+        function api.version()
+            return data_versions[id] or 0
+        end
+
         function api.index_put(index_name, index_key, doc_key)
             check_index_name(index_name)
             check_index_key(index_key)
@@ -349,7 +310,13 @@ local function scoped(space, id, now)
 
         function api.index_clear_doc(doc_key)
             check_key(doc_key)
-            delete_doc_indexes({ id, doc_key })
+            local to_delete = {}
+            for _, row in indexes.index.by_doc:pairs({ id, doc_key }) do
+                to_delete[#to_delete + 1] = { id, row[2], row[3], doc_key }
+            end
+            for i = 1, #to_delete do
+                indexes:delete(to_delete[i])
+            end
         end
 
         function api.index_count(index_name, index_key)
@@ -399,10 +366,10 @@ local function scoped(space, id, now)
             end
             local tuples =
                 indexes.index.primary:select(search_key, { iterator = iterator, limit = 21 })
-            local rows = #tuples > 0 and msgpack.decode(msgpack.encode(tuples)) or {}
             local items = setmetatable({}, { __serialize = "seq" })
             local prefix_len = #prefix
-            for _, row in ipairs(rows) do
+            for i = 1, #tuples do
+                local row = tuples[i]
                 if row[1] ~= id or row[2] ~= index_name then
                     break
                 end
@@ -423,10 +390,20 @@ local function scoped(space, id, now)
         end
     end
 
-    if space == live then
+    if is_live then
         function api.count(prefix)
             check_key(prefix)
-            return count_live({ id, prefix, last_key(prefix), now })[1][1]
+            local prefix_len = #prefix
+            local total = 0
+            for _, row in live:pairs({ id, prefix }, { iterator = "GE" }) do
+                if row[1] ~= id or row[2]:sub(1, prefix_len) ~= prefix then
+                    break
+                end
+                if row[4] > now then
+                    total = total + 1
+                end
+            end
+            return total
         end
 
         -- 按同一软件内的等长前缀分组，只统计未到期的记录。
@@ -435,41 +412,77 @@ local function scoped(space, id, now)
             check_key(last)
             local width = utf8.len(first)
             assert(width and width == utf8.len(last) and first <= last, "分组范围无效")
+            local ascii = #first == width and #last == width
+            local upper = last_key(last)
             local counts = setmetatable({}, { __serialize = "map" })
-            for _, row in
-                ipairs(grouped_live({ id, first, last_key(last), now, { [":width"] = width } }))
-            do
-                counts[row[1]] = row[2]
+            for _, row in live:pairs({ id, first }, { iterator = "GE" }) do
+                if row[1] ~= id then
+                    break
+                end
+                local k = row[2]
+                if k > upper then
+                    break
+                end
+                if row[4] > now then
+                    local group = ascii and k:sub(1, width) or utf8.sub(k, 1, width)
+                    counts[group] = (counts[group] or 0) + 1
+                end
             end
             return counts
         end
 
         function api.delete_prefix(prefix)
             check_key(prefix)
-            delete_live({ id, prefix, last_key(prefix) })
+            local prefix_len = #prefix
+            local keys = {}
+            for _, row in live:pairs({ id, prefix }, { iterator = "GE" }) do
+                if row[1] ~= id or row[2]:sub(1, prefix_len) ~= prefix then
+                    break
+                end
+                keys[#keys + 1] = row[2]
+            end
+            for i = 1, #keys do
+                live:delete({ id, keys[i] })
+            end
         end
     end
 
     function api.page(prefix, after)
         check_key(prefix)
+        local prefix_len = #prefix
         if after then
             check_key(after)
-            assert(after:sub(1, #prefix) == prefix, "分页位置无效")
+            assert(after:sub(1, prefix_len) == prefix, "分页位置无效")
         end
         -- 追加零字节得到严格大于游标的第一个键，保留以游标开头的记录。
         local start = after and after .. "\0" or prefix
-        local rows
-        if space == live then
-            rows = page_live({ id, start, last_key(prefix), now })
-        else
-            rows = page_record({ id, start, last_key(prefix) })
-        end
         local items = setmetatable({}, { __serialize = "seq" })
-        for i, row in ipairs(rows) do
-            if i == 21 then
-                return items, items[20].key
+        if not is_live then
+            local tuples = records:select({ id, start }, { iterator = "GE", limit = 21 })
+            for i = 1, #tuples do
+                local row = tuples[i]
+                local k = row[2]
+                if row[1] ~= id or k:sub(1, prefix_len) ~= prefix then
+                    break
+                end
+                if #items == 20 then
+                    return items, items[20].key
+                end
+                items[#items + 1] = { key = k, value = json.decode(row[3]) }
             end
-            items[i] = { key = row[1], value = json.decode(row[2]) }
+            return items
+        end
+        for _, row in live:pairs({ id, start }, { iterator = "GE" }) do
+            local k = row[2]
+            if row[1] ~= id or k:sub(1, prefix_len) ~= prefix then
+                break
+            end
+            if row[4] > now then
+                if #items == 20 then
+                    return items, items[20].key
+                end
+                items[#items + 1] = { key = k, value = json.decode(row[3]) }
+            end
         end
         return items
     end
@@ -516,6 +529,7 @@ function data.clear_indexes(id)
 end
 
 function data.clear_records(id)
+    data_versions[id] = nil
     while true do
         local keys = {}
         for _, row in records:pairs({ id }) do

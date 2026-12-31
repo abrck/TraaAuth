@@ -202,7 +202,7 @@ local function card_duration_sec(card)
     return card.hours and card.hours * 3600 or 0
 end
 
-local function is_card_usable(ctx, card, type_map)
+local function is_card_usable(ctx, card, type_map, owner_cache)
     local st = entitlement.license_status(card, ctx.now)
     if st ~= "active" and st ~= "unused" then
         return false, st
@@ -215,7 +215,16 @@ local function is_card_usable(ctx, card, type_map)
         end
     end
     if card.owner then
-        local owner = ctx.data.get("user:" .. card.owner)
+        local owner
+        if owner_cache then
+            owner = owner_cache[card.owner]
+            if owner == nil then
+                owner = ctx.data.get("user:" .. card.owner) or false
+                owner_cache[card.owner] = owner
+            end
+        else
+            owner = ctx.data.get("user:" .. card.owner)
+        end
         if owner and owner.banned then
             return false, "owner_banned"
         end
@@ -678,34 +687,86 @@ end
 
 -- === 管理端接口（纯身份管理 + 归属授权摘要） ===
 
-local function project_user(ctx, uname, user, type_map)
-    local accessible = load_accessible_licenses(ctx, uname)
-    local active_count, live_total = 0, 0
-    local best_id, best_card, best_st
-    local fallback_status = "none"
-    local status_order = { expired = 1, frozen = 2, banned = 3, renewed = 4 }
+local function project_user(ctx, uname, user, type_map, owner_cache)
+    local ver = ctx.data.version and ctx.data.version() or nil
+    local cache_key = "stat:user:" .. uname
+    local cached = ver ~= nil and ctx.live.get(cache_key) or nil
+    local summary
+    if
+        cached
+        and cached.ver == ver
+        and (not cached.next_expiry or ctx.now < cached.next_expiry)
+    then
+        summary = cached
+    else
+        owner_cache = owner_cache or {}
+        owner_cache[uname] = user
+        local accessible = load_accessible_licenses(ctx, uname)
+        local active_count = 0
+        local best_id, best_card, best_st
+        local fallback_status = "none"
+        local status_order = { expired = 1, frozen = 2, banned = 3, renewed = 4 }
+        local active_ids, first_id, last_id = {}, nil, nil
+        local next_expiry
 
-    for _, item in ipairs(accessible) do
-        local usable, st = is_card_usable(ctx, item.card, type_map)
-        if st == "active" then
-            live_total = live_total + ctx.live.count(item.id .. ".")
+        for _, item in ipairs(accessible) do
+            local usable, st = is_card_usable(ctx, item.card, type_map, owner_cache)
+            if st == "active" then
+                local id = item.id
+                active_ids[#active_ids + 1] = id
+                if not first_id or id < first_id then
+                    first_id = id
+                end
+                if not last_id or id > last_id then
+                    last_id = id
+                end
+                local exp = item.card.expires
+                if exp and exp > ctx.now and (not next_expiry or exp < next_expiry) then
+                    next_expiry = exp
+                end
+            end
+            if usable then
+                active_count = active_count + 1
+                if
+                    not best_id
+                    or license_rank_better(item.id, item.card, st, best_id, best_card, best_st)
+                then
+                    best_id, best_card, best_st = item.id, item.card, st
+                end
+            else
+                local raw_st = entitlement.license_status(item.card, ctx.now)
+                if
+                    fallback_status == "none"
+                    or (status_order[raw_st] or 9) < (status_order[fallback_status] or 9)
+                then
+                    fallback_status = raw_st
+                end
+            end
         end
-        if usable then
-            active_count = active_count + 1
-            if
-                not best_id
-                or license_rank_better(item.id, item.card, st, best_id, best_card, best_st)
-            then
-                best_id, best_card, best_st = item.id, item.card, st
-            end
-        else
-            local raw_st = entitlement.license_status(item.card, ctx.now)
-            if
-                fallback_status == "none"
-                or (status_order[raw_st] or 9) < (status_order[fallback_status] or 9)
-            then
-                fallback_status = raw_st
-            end
+
+        summary = {
+            ver = ver,
+            next_expiry = next_expiry,
+            license_count = #accessible,
+            active_license_count = active_count,
+            best_status = best_st or fallback_status,
+            best_expires = best_card and best_card.expires or nil,
+            best_permanent = best_card and is_permanent(best_card) or false,
+            active_ids = active_ids,
+            first_id = first_id,
+            last_id = last_id,
+        }
+        if ver ~= nil then
+            ctx.live.set(cache_key, summary, 60)
+        end
+    end
+
+    local live_total = 0
+    if summary.first_id then
+        local counts = ctx.live.counts(summary.first_id .. ".", summary.last_id .. ".")
+        local ids = summary.active_ids
+        for i = 1, #ids do
+            live_total = live_total + (counts[ids[i] .. "."] or 0)
         end
     end
 
@@ -717,11 +778,11 @@ local function project_user(ctx, uname, user, type_map)
         last_login = user.last_login,
         last_ip = user.last_ip,
         note = user.note or "",
-        license_count = #accessible,
-        active_license_count = active_count,
-        best_status = best_st or fallback_status,
-        best_expires = best_card and best_card.expires or nil,
-        best_permanent = best_card and is_permanent(best_card) or false,
+        license_count = summary.license_count,
+        active_license_count = summary.active_license_count,
+        best_status = summary.best_status,
+        best_expires = summary.best_expires,
+        best_permanent = summary.best_permanent,
         sessions = live_total,
         online = live_total > 0,
     }
@@ -742,12 +803,13 @@ function users.list(ctx)
         ctx.reject(400, "分页位置无效")
     end
     local type_map = card_types.map(ctx)
+    local owner_cache = {}
 
     -- 精确用户名 O(1) 直查
     if search ~= "" and after == nil then
         local direct = ctx.data.get(USER_PREFIX .. search)
         if direct then
-            local projected = project_user(ctx, search, direct, type_map)
+            local projected = project_user(ctx, search, direct, type_map, owner_cache)
             if not status or projected.status == status then
                 return { items = { projected } }
             end
@@ -759,7 +821,7 @@ function users.list(ctx)
         local rows, next_cursor = ctx.data.page(USER_PREFIX, cursor)
         for _, row in ipairs(rows) do
             local uname = row.key:sub(#USER_PREFIX + 1)
-            local projected = project_user(ctx, uname, row.value, type_map)
+            local projected = project_user(ctx, uname, row.value, type_map, owner_cache)
             local ok_status = not status or projected.status == status
             local ok_search = search == ""
                 or uname:find(search, 1, true)

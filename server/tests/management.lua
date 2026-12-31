@@ -601,7 +601,7 @@ do
     local main_path = "/resources/" .. app.id .. "/backend/main.lua"
     local old_main = assert(projects.read_file(app.id, main_path)).text
     local new_main, rep = old_main:gsub(
-        "    manage.vars_delete = vars.delete\n",
+        '    manage%.vars_delete = lazy%("backend%.vars", "delete"%)\n',
         [[%0    manage.script_read_vars = function(ctx)
         return {
             internal = ctx.var("SECRET_TOKEN"),

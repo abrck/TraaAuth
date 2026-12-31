@@ -25,12 +25,12 @@ local spin = [[
         end
         return { total = total }
 ]]
-local updated = replace_once(source, '    manage.integration = require("backend.integration")\n', [[
+local updated = replace_once(source, '    manage.integration = lazy("backend.integration")\n', [[
     manage.spin = function(ctx)
 ]] .. spin .. [[
     end
 ]])
-updated = replace_once(updated, "        login = auth.login,\n", [[
+updated = replace_once(updated, '        login = lazy("backend.auth", "login"),\n', [[
         spin = function(ctx)
 ]] .. spin .. [[
         end,
