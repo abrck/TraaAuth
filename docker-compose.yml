@@ -3,13 +3,13 @@ services:
     build:
       context: .
       dockerfile: server/Dockerfile
-    image: ${TRAAUTH_IMAGE:-traaauth:local}
+    image: ${TRAAUTH_IMAGE:-ghcr.io/abrck/traaauth:latest}
     container_name: ${TRAAUTH_CONTAINER:-traaauth}
     restart: unless-stopped
     working_dir: /work
     entrypoint: ["env", "-u", "TT_INSTANCE_NAME", "-u", "TT_CONFIG", "tarantool", "init.lua"]
     ports:
-      # 管理端 API 与托管 WebUI（默认仅监听本机回环；公网请通过反代 TLS 暴露）
+      # 管理端 API 与同源 WebUI（默认仅监听本机回环；公网请通过反代 TLS 暴露）
       - "${TRAAUTH_BIND:-127.0.0.1}:${TRAAUTH_PORT:-8080}:8080"
       # 终端公开授权与实时信道（/api/realtime）
       - "${TRAAUTH_PUBLIC_BIND:-0.0.0.0}:${TRAAUTH_PUBLIC_PORT:-8081}:8081"
@@ -21,9 +21,10 @@ services:
       TRAAUTH_DATA: "/data"
       LUA_PATH: "/work/.rocks/share/tarantool/?.lua;;"
       LUA_CPATH: "/work/.rocks/lib/tarantool/?.so;;"
-      # 首次启动可选自动创建超级管理员（留空则由 WebUI/客户端首次访问引导创建）
+      # 首次启动可选自动创建超级管理员（推荐用 TRAAUTH_ADMIN_PASS_FILE 或使用启动日志中的一次性 Setup Token）
       TRAAUTH_ADMIN_USER: "${TRAAUTH_ADMIN_USER:-}"
       TRAAUTH_ADMIN_PASS: "${TRAAUTH_ADMIN_PASS:-}"
+      TRAAUTH_ADMIN_PASS_FILE: "${TRAAUTH_ADMIN_PASS_FILE:-}"
       # 可选：反向代理可信 IP 与公开登录握手限速（格式：突发/每秒补充）
       TRAAUTH_TRUSTED_PROXY: "${TRAAUTH_TRUSTED_PROXY:-}"
       TRAAUTH_LOGIN_LIMIT: "${TRAAUTH_LOGIN_LIMIT:-}"
@@ -32,10 +33,9 @@ services:
       # 持久化数据库（Tarantool WAL/快照）与每款软件的可编辑项目源码
       - traaauth_data:/data
       - traaauth_resources:/work/resources
-      # 新建软件所使用的初始模板（只读）
-      - ./server/templates:/work/templates:ro
-      # 同源静态 WebUI 产物目录（由 client 的 npm run build:web 输出，只读）
-      - ./server/web:/work/web:ro
+      # 本地源码开发时可取消下方注释以热覆盖镜像内置模板与 WebUI：
+      # - ./server/templates:/work/templates:ro
+      # - ./server/web:/work/web:ro
     ulimits:
       nofile:
         soft: 65536

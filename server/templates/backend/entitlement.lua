@@ -51,11 +51,36 @@ function entitlement.check_license(ctx, id)
     return card
 end
 
+function entitlement.has_member(card, uname)
+    if not card or not uname or type(card.members) ~= "table" then
+        return false
+    end
+    for _, m in ipairs(card.members) do
+        if m == uname then
+            return true
+        end
+    end
+    return false
+end
+
+function entitlement.user_role(card, uname)
+    if not card or not uname then
+        return nil
+    end
+    if card.owner == uname then
+        return "owner"
+    end
+    if entitlement.has_member(card, uname) then
+        return "member"
+    end
+    return nil
+end
+
 function entitlement.resolve_entitlements(ctx, card, type_map)
     if not card or not card.card_type_id then
         return nil
     end
-    local ct = type_map and type_map[card.card_type_id]
+    local ct = (type_map and type_map[card.card_type_id])
         or ctx.data.get("card_type:" .. card.card_type_id)
     return ct and ct.entitlements or nil
 end

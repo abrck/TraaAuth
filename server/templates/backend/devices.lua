@@ -5,10 +5,10 @@ local MAX_DEVICES = 200
 
 local function device_limit(ctx, card)
     local _ = ctx
-    if card.max_devices == 0 then
+    if card.seat_mode == "unlimited" then
         return nil
     end
-    local limit = card.max_devices or 1
+    local limit = card.max_devices
     return limit > MAX_DEVICES and MAX_DEVICES or limit
 end
 

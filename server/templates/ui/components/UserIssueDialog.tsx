@@ -6,7 +6,6 @@ import {
   Button,
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -156,9 +155,6 @@ export function IssueForUserDialog({
       <DialogContent className="sm:max-w-[460px]">
         <DialogHeader>
           <DialogTitle>给用户发卡 · {user?.username}</DialogTitle>
-          <DialogDescription>
-            按所选卡种签发一张新卡密并直接归属至账号「{user?.username}」。
-          </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <FieldGroup className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">

@@ -9,17 +9,12 @@ import {
   Button,
   Empty,
   EmptyContent,
-  EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
   useTraa
 } from '@traa/ui'
-import {
-  isPasswordAuthEnabled,
-  type CardTypeRecord,
-  type LicenseRecord
-} from '../lib/format'
+import type { CardTypeRecord, LicenseRecord } from '../lib/format'
 import { ConfirmActionDialog, ErrorAlert, TableSkeleton } from '../components/FormFields'
 import { CardTypesTab } from '../components/CardTypesTab'
 import {
@@ -29,7 +24,6 @@ import {
   type BatchConfirmSpec,
   type LicenseExportFormat
 } from '../components/LicenseBatchBar'
-import { LicenseDetailDrawer } from '../components/LicenseDetailDrawer'
 import { CardTypeDialog } from '../components/CardTypeDialog'
 import { EditLicenseModal } from '../components/EditLicenseDialog'
 import { IssueLicenseModal, IssuedResultModal } from '../components/IssueLicenseDialog'
@@ -37,11 +31,11 @@ import { LicenseTable } from '../components/LicenseTable'
 
 export default function LicensesPage() {
   const traa = useTraa()
-  const showOwner = isPasswordAuthEnabled(traa.software?.settings)
   const tab = traa.filters.tab === 'types' ? 'types' : 'list'
   const search = traa.filters.search || ''
-  const ownerFilter = showOwner ? traa.filters.owner || '' : ''
+  const ownerFilter = traa.filters.owner || ''
   const statusFilter = traa.filters.status || ''
+  const seatModeFilter = traa.filters.seat_mode || ''
   const cardTypeFilter = traa.filters.card_type_id || ''
 
   const [items, setItems] = useState<LicenseRecord[]>([])
@@ -59,8 +53,7 @@ export default function LicensesPage() {
   const [deleteTypeTarget, setDeleteTypeTarget] = useState<CardTypeRecord | null>(null)
 
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
-  const [revealedIds, setRevealedIds] = useState<Set<string>>(new Set())
-  const [detailCard, setDetailCard] = useState<LicenseRecord | null>(null)
+  const [expandedIds, setExpandedIds] = useState<Set<string>>(new Set())
   const [issueOpen, setIssueOpen] = useState(false)
   const [issueCardTypeId, setIssueCardTypeId] = useState<string | undefined>(undefined)
   const [issuedResult, setIssuedResult] = useState<LicenseRecord[] | null>(null)
@@ -92,9 +85,10 @@ export default function LicensesPage() {
     if (search.trim()) req.search = search.trim()
     if (ownerFilter.trim()) req.owner = ownerFilter.trim()
     if (statusFilter) req.status = statusFilter
+    if (seatModeFilter) req.seat_mode = seatModeFilter
     if (cardTypeFilter) req.card_type_id = cardTypeFilter
     return req
-  }, [search, ownerFilter, statusFilter, cardTypeFilter])
+  }, [search, ownerFilter, statusFilter, seatModeFilter, cardTypeFilter])
 
   const load = useCallback(
     async (nextCursor?: string | null, append = false) => {
@@ -139,7 +133,23 @@ export default function LicensesPage() {
   }, [tab, load])
 
   const selectedArray = useMemo(() => Array.from(selectedIds), [selectedIds])
-  const hasFilters = Boolean(search.trim() || ownerFilter.trim() || statusFilter || cardTypeFilter)
+  const selectedCanUnbind = useMemo(
+    () => items.some((c) => selectedIds.has(c.id) && c.seat_mode === 'node_locked'),
+    [items, selectedIds]
+  )
+  const hasFilters = Boolean(
+    search.trim() || ownerFilter.trim() || statusFilter || seatModeFilter || cardTypeFilter
+  )
+
+  const handleDisconnectSessions = async (card: LicenseRecord) => {
+    try {
+      const res = await traa.invoke<{ count?: number }>('disconnect', { license: card.id })
+      void traa.toast(`已断开 ${res.count ?? 0} 个在线会话`, 'success')
+      await load(null, false)
+    } catch (err) {
+      void traa.toast(err instanceof Error ? err.message : '断开会话失败', 'error')
+    }
+  }
 
   const toggleIdInSet = (setter: React.Dispatch<React.SetStateAction<Set<string>>>, id: string) => {
     setter((prev) => {
@@ -210,7 +220,7 @@ export default function LicensesPage() {
       }
       const saved = await traa.saveFile(
         `${traa.software?.name || 'software'}-licenses.${format}`,
-        formatLicensesExport(target, format, showOwner)
+        formatLicensesExport(target, format)
       )
       if (!saved.canceled && !saved.error) {
         void traa.toast(`已导出 ${target.length} 张卡密（${format.toUpperCase()}）`, 'success')
@@ -225,13 +235,13 @@ export default function LicensesPage() {
   }
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-4">
+    <div className="flex w-full flex-col gap-4">
       <LicenseToolbar
         tab={tab}
-        showOwner={showOwner}
         search={search}
         ownerFilter={ownerFilter}
         statusFilter={statusFilter}
+        seatModeFilter={seatModeFilter}
         cardTypeFilter={cardTypeFilter}
         typeSearch={typeSearch}
         cardTypes={cardTypes}
@@ -242,6 +252,7 @@ export default function LicensesPage() {
         onSearchChange={(v) => traa.setFilter('search', v)}
         onOwnerChange={(v) => traa.setFilter('owner', v)}
         onStatusChange={(v) => traa.setFilter('status', v)}
+        onSeatModeChange={(v) => traa.setFilter('seat_mode', v)}
         onCardTypeChange={(v) => traa.setFilter('card_type_id', v)}
         onTypeSearchChange={setTypeSearch}
         onExport={(scope, format) => void exportLicenses(scope, format)}
@@ -276,12 +287,17 @@ export default function LicensesPage() {
             setIssueCardTypeId(ct.id)
             setIssueOpen(true)
           }}
+          onViewLicenses={(ct) => {
+            traa.setFilter('card_type_id', ct.id)
+            traa.setFilter('tab', 'list')
+          }}
           onChanged={() => void loadCardTypes()}
         />
       ) : (
         <>
           <LicenseBatchBar
             selectedIds={selectedArray}
+            canUnbind={selectedCanUnbind}
             onBatchEdit={() => setEditCards(items.filter((c) => selectedIds.has(c.id)))}
             onRunImmediate={(action, ids, msg) => void runChunkedBatch(action, ids, msg)}
             onRequestConfirm={setConfirmBatch}
@@ -290,15 +306,12 @@ export default function LicensesPage() {
           {error && <ErrorAlert message={error} onRetry={() => void load(null, false)} />}
           {!error && loading && items.length === 0 && <TableSkeleton rows={6} />}
           {!error && !loading && items.length === 0 && (
-            <Empty className="py-16">
+            <Empty className="rounded-lg border py-14">
               <EmptyHeader>
                 <EmptyMedia variant="icon">
                   <KeyRound />
                 </EmptyMedia>
                 <EmptyTitle>{hasFilters ? '无匹配卡密' : '还没有卡密'}</EmptyTitle>
-                <EmptyDescription>
-                  {hasFilters ? '尝试调整搜索关键词或状态筛选' : '按卡种生成第一批授权卡密后即可分发使用'}
-                </EmptyDescription>
               </EmptyHeader>
               <EmptyContent>
                 {hasFilters ? (
@@ -309,6 +322,7 @@ export default function LicensesPage() {
                       traa.setFilter('search', '')
                       traa.setFilter('owner', '')
                       traa.setFilter('status', '')
+                      traa.setFilter('seat_mode', '')
                       traa.setFilter('card_type_id', '')
                     }}
                   >
@@ -326,9 +340,8 @@ export default function LicensesPage() {
           {!error && items.length > 0 && (
             <LicenseTable
               items={items}
-              showOwner={showOwner}
               selectedIds={selectedIds}
-              revealedIds={revealedIds}
+              expandedIds={expandedIds}
               cursor={cursor}
               loadingMore={loadingMore}
               onToggleAll={() => {
@@ -336,9 +349,19 @@ export default function LicensesPage() {
                 setSelectedIds(all ? new Set() : new Set(items.map((c) => c.id)))
               }}
               onToggleSelect={(id) => toggleIdInSet(setSelectedIds, id)}
-              onToggleReveal={(id) => toggleIdInSet(setRevealedIds, id)}
-              onSelectDetail={setDetailCard}
+              onToggleExpand={(id) => toggleIdInSet(setExpandedIds, id)}
               onEdit={(card) => setEditCards([card])}
+              onDisconnectSessions={(card) => void handleDisconnectSessions(card)}
+              onMembersChanged={(licenseId, members) => {
+                setItems((prev) =>
+                  prev.map((c) =>
+                    c.id === licenseId
+                      ? { ...c, members: members.length > 0 ? members : undefined }
+                      : c
+                  )
+                )
+                void load(null, false)
+              }}
               onRunImmediate={(action, ids, msg) => void runChunkedBatch(action, ids, msg)}
               onRequestConfirm={setConfirmBatch}
               onLoadMore={() => void load(cursor, true)}
@@ -357,25 +380,6 @@ export default function LicensesPage() {
         }}
       />
 
-      <LicenseDetailDrawer
-        card={detailCard}
-        onClose={() => setDetailCard(null)}
-        onEdit={(card) => setEditCards([card])}
-        onQuickAction={(action, card) => {
-          if (action === 'thaw' || action === 'unban') {
-            void runChunkedBatch(action, [card.id], action === 'thaw' ? '已解冻' : '已解封')
-          } else {
-            setConfirmBatch({
-              action,
-              label: action === 'freeze' ? '冻结' : '封禁',
-              ids: [card.id],
-              danger: action === 'ban',
-              description: action === 'freeze' ? '冻结这张卡密？' : '封禁这张卡密并断开会话？'
-            })
-          }
-        }}
-      />
-
       <IssueLicenseModal
         open={issueOpen}
         cardTypes={cardTypes}
@@ -383,6 +387,7 @@ export default function LicensesPage() {
         onClose={() => setIssueOpen(false)}
         onIssued={(cards) => {
           setIssuedResult(cards)
+          void loadCardTypes()
           if (tab === 'list') void load(null, false)
         }}
       />

@@ -90,7 +90,7 @@ describe('v2 REST API 协议映射', () => {
     await fetchServerLogs(opts, { after: 10 })
     await fetchSigningKey(opts)
     await updateAdmin(opts, 'alice', { enabled: false })
-    await editSoftware(opts, app, 'Demo', { auth_mode: 'key' })
+    await editSoftware(opts, app, 'Demo', { register_policy: 'open' })
     await deleteSoftware(opts, app)
     await fetchAppFiles(opts, 'app-1', { index_only: true })
     await readResourceFile(opts, 'app-1', '/resources/app-1/config.lua')
@@ -209,8 +209,7 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
       'licenses',
       'users',
       'devices',
-      'vars',
-      'settings'
+      'vars'
     ].map((slug) =>
       parseSoftwarePageMeta(
         id,
@@ -219,26 +218,14 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
       )
     )
     const usersPage = templatePages.find((p) => p.slug === 'users')!
-    expect(usersPage.requires).toBe('password')
     const owner = { id: 'u1', username: 'admin', role: 'owner' as const, enabled: true }
+    expect(canSeeSoftwarePage(owner, usersPage.perm)).toBe(true)
     expect(
-      canSeeSoftwarePage(owner, usersPage.perm, usersPage.requires, {
-        id,
-        name: 'KeyOnly',
-        enabled: true,
-        revision: 1,
-        settings: { auth_mode: 'key' }
-      })
+      canSeeSoftwarePage(
+        { id: 'u2', username: 'guest', role: 'admin', enabled: true },
+        usersPage.perm
+      )
     ).toBe(false)
-    expect(
-      canSeeSoftwarePage(owner, usersPage.perm, usersPage.requires, {
-        id,
-        name: 'MixedApp',
-        enabled: true,
-        revision: 1,
-        settings: { auth_mode: 'mixed' }
-      })
-    ).toBe(true)
 
     const customPage = parseSoftwarePageMeta(
       id,
@@ -254,12 +241,11 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
       'page:vars',
       'page:custom',
       'resources',
-      'diagnostics',
-      'page:settings'
+      'diagnostics'
     ])
   })
 
-  it('真实编译 server/templates/ui/ 全部 6 个业务页面，且兄弟文件错误不牵连其他页面', () => {
+  it('真实编译 server/templates/ui/ 全部 5 个业务页面，且兄弟文件错误不牵连其他页面', () => {
     const uiRoot = path.resolve(__dirname, '../../../../../server/templates/ui')
     const filesMap: Record<string, string> = {}
     const walk = (dir: string) => {
@@ -283,8 +269,7 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
       'ui/pages/licenses.tsx',
       'ui/pages/users.tsx',
       'ui/pages/devices.tsx',
-      'ui/pages/vars.tsx',
-      'ui/pages/settings.tsx'
+      'ui/pages/vars.tsx'
     ]) {
       const res = compileUiBundle(page, filesMap, 1)
       expect(res.compileError, `${page} 编译失败`).toBeUndefined()
@@ -307,15 +292,17 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
   })
 })
 
-describe('工作台前进/后退导航历史', () => {
-  it('支持后退、前进、分支截断与删除软件时清理历史', () => {
+describe('工作台前进/后退导航历史与侧栏手风琴', () => {
+  it('支持手风琴单软件展开、系统视图历史、后退前进与删除软件清理', () => {
     const store = useAppStore.getState()
     useAppStore.setState({
+      currentUser: { id: 'u1', username: 'admin', role: 'owner', enabled: true },
       apps: [
         { id: 'sw-1', name: 'A', enabled: true, revision: 1, settings: {} },
         { id: 'sw-2', name: 'B', enabled: true, revision: 1, settings: {} }
       ],
       activeSoftwareId: 'sw-1',
+      expandedSoftwareIds: ['sw-1'],
       softwarePage: 'page:overview',
       navHistory: [{ activeSoftwareId: 'sw-1', softwarePage: 'page:overview' }],
       navIndex: 0
@@ -324,11 +311,20 @@ describe('工作台前进/后退导航历史', () => {
     store.setSoftwarePage('page:licenses')
     store.setSoftwarePage('resources')
     store.enterSoftware('sw-2', 'page:devices')
+    expect(useAppStore.getState().expandedSoftwareIds).toEqual(['sw-2'])
 
-    expect(useAppStore.getState().navIndex).toBe(3)
+    store.setSoftwarePage('system:logs')
+    expect(useAppStore.getState().softwarePage).toBe('system:logs')
+    expect(useAppStore.getState().navIndex).toBe(4)
+
+    store.navigateBack()
+    expect(useAppStore.getState().activeSoftwareId).toBe('sw-2')
+    expect(useAppStore.getState().softwarePage).toBe('page:devices')
+
     store.navigateBack()
     expect(useAppStore.getState().activeSoftwareId).toBe('sw-1')
     expect(useAppStore.getState().softwarePage).toBe('resources')
+    expect(useAppStore.getState().expandedSoftwareIds).toEqual(['sw-1'])
 
     store.navigateBack()
     expect(useAppStore.getState().softwarePage).toBe('page:licenses')
@@ -340,7 +336,16 @@ describe('工作台前进/后退导航历史', () => {
     expect(useAppStore.getState().navHistory).toHaveLength(4)
     expect(useAppStore.getState().navIndex).toBe(3)
 
+    store.toggleSoftwareExpanded('sw-2')
+    expect(useAppStore.getState().expandedSoftwareIds).toEqual(['sw-2'])
+    store.toggleSoftwareExpanded('sw-2')
+    expect(useAppStore.getState().expandedSoftwareIds).toEqual([])
+
+    store.openSoftwareSettings('sw-1')
+    expect(useAppStore.getState().softwareSettingsTargetId).toBe('sw-1')
+
     store.removeAppSummary('sw-1')
+    expect(useAppStore.getState().softwareSettingsTargetId).toBeNull()
     expect(useAppStore.getState().navHistory.every((e) => e.activeSoftwareId !== 'sw-1')).toBe(true)
   })
 })

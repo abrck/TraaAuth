@@ -3,6 +3,7 @@ local sessions = require("backend.sessions")
 local calls = require("backend.calls")
 local vars = require("backend.vars")
 local users = require("backend.users")
+local hooks = require("backend.hooks")
 
 local manage
 local scope = require("traaauth").scope
@@ -23,6 +24,8 @@ if not scope or scope == "manage" then
     manage.user_ban = users.ban
     manage.user_unban = users.unban
     manage.delete_user = users.delete
+    manage.assign_member = users.manage_assign_member
+    manage.remove_member = users.manage_remove_member
 end
 
 local permissions = {
@@ -31,6 +34,8 @@ local permissions = {
     issue = "licenses",
     issue_many = "licenses",
     edit_license = "licenses",
+    assign_member = "licenses",
+    remove_member = "licenses",
     freeze = "licenses",
     thaw = "licenses",
     ban = "licenses",
@@ -62,6 +67,7 @@ local permissions = {
 return {
     manage = manage,
     permissions = permissions,
+    hooks = hooks,
     internal = { push = calls.push, close = sessions.close },
     public = {
         authenticate = users.authenticate,
@@ -69,6 +75,8 @@ return {
         register = users.register,
         claim_license = users.claim_license,
         renew_license = users.renew_license,
+        assign_member = users.public_assign_member,
+        remove_member = users.public_remove_member,
         change_password = users.change_password,
         unbind = auth.unbind,
         confirm = calls.confirm,

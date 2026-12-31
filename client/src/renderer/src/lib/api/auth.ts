@@ -20,14 +20,19 @@ export async function fetchLoginDescriptor(serverUrl: string): Promise<LoginDesc
 export async function authSetup(
   serverUrl: string,
   username: string,
-  password: string
+  password: string,
+  setupToken?: string
 ): Promise<AuthSessionResult> {
   return apiRequest<AuthSessionResult>(
     { serverUrl, timeoutMs: 15000 },
     {
       method: 'POST',
       path: '/api/auth/setup',
-      body: { username, password },
+      body: {
+        username,
+        password,
+        ...(setupToken?.trim() ? { setup_token: setupToken.trim() } : {})
+      },
       skipAuth: true
     }
   )

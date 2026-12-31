@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import {
+  Activity,
   ChevronRight,
   Folder,
   FolderOpen,
@@ -8,6 +9,7 @@ import {
   Plus,
   Search,
   Settings,
+  Shield,
   User
 } from 'lucide-react'
 import { toast } from 'sonner'
@@ -50,7 +52,8 @@ import { cn } from '@/lib/utils'
 import { ApiError, toggleSoftwareEnabled } from '@/lib/api'
 import { copyText } from '@/lib/format'
 import { buildSoftwareNavItems } from '@/lib/sandbox'
-import { canSeeSoftwarePage, useAppStore } from '@/store/useAppStore'
+import { canSeeSoftwarePage, isOwnerUser, useAppStore } from '@/store/useAppStore'
+import { isSystemPage } from '@/store/types'
 import type { SoftwareSummary } from '@shared/types'
 
 export function SoftwareSidebar({
@@ -84,11 +87,16 @@ export function SoftwareSidebar({
     getCallOptions,
     updateAppSummary,
     enterSoftware,
+    setSoftwarePage,
     toggleSoftwareExpanded,
     toggleSoftwarePin,
     openSettings,
+    openSoftwareSettings,
     runWithDraftGuard
   } = useAppStore()
+
+  const owner = isOwnerUser(currentUser)
+  const inSystemView = isSystemPage(softwarePage)
 
   const [showFilter, setShowFilter] = useState(false)
   const [filterText, setFilterText] = useState('')
@@ -106,10 +114,10 @@ export function SoftwareSidebar({
 
   const renderSoftwareTreeNode = (sw: SoftwareSummary) => {
     const isExpanded = expandedSoftwareIds.includes(sw.id)
-    const isActiveSw = activeSoftwareId === sw.id
+    const isActiveSw = !inSystemView && activeSoftwareId === sw.id
     const isPinned = pinnedIds.includes(sw.id)
     const swPages = (softwarePagesBySoftware[sw.id] || []).filter((p) =>
-      canSeeSoftwarePage(currentUser, p.perm, p.requires, sw)
+      canSeeSoftwarePage(currentUser, p.perm)
     )
     const swLoaded = Boolean(softwarePagesLoaded[sw.id])
 
@@ -191,6 +199,11 @@ export function SoftwareSidebar({
               >
                 打开软件
               </ContextMenuItem>
+              {canEditSettings && (
+                <ContextMenuItem onSelect={() => openSoftwareSettings(sw.id)}>
+                  软件设置
+                </ContextMenuItem>
+              )}
               {canUseResources && (
                 <ContextMenuItem
                   onSelect={() =>
@@ -314,37 +327,88 @@ export function SoftwareSidebar({
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
+
+          {owner && (
+            <SidebarGroup>
+              <SidebarGroupLabel>系统</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      isActive={softwarePage === 'system:members'}
+                      onClick={() => {
+                        if (softwarePage === 'system:members') return
+                        runWithDraftGuard('切换到成员与权限', () =>
+                          setSoftwarePage('system:members')
+                        )
+                      }}
+                    >
+                      <Shield />
+                      <span>成员与权限</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                  <SidebarMenuItem>
+                    <SidebarMenuButton
+                      isActive={softwarePage === 'system:logs'}
+                      onClick={() => {
+                        if (softwarePage === 'system:logs') return
+                        runWithDraftGuard('切换到运行日志', () => setSoftwarePage('system:logs'))
+                      }}
+                    >
+                      <Activity />
+                      <span>运行日志</span>
+                    </SidebarMenuButton>
+                  </SidebarMenuItem>
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          )}
         </ScrollArea>
       </SidebarContent>
 
       <SidebarFooter className="p-2">
-        <SidebarMenu>
-          <SidebarMenuItem>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <SidebarMenuButton tooltip={currentUser?.username || '账户'}>
-                  <User />
-                  <span className="truncate">{currentUser?.username || '账户'}</span>
-                </SidebarMenuButton>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent side="top" align="start" className="w-44">
-                <DropdownMenuGroup>
-                  <DropdownMenuItem onSelect={() => openSettings('general')}>
-                    <Settings />
-                    设置
-                  </DropdownMenuItem>
-                </DropdownMenuGroup>
-                <DropdownMenuSeparator />
-                <DropdownMenuGroup>
-                  <DropdownMenuItem variant="destructive" onSelect={onRequestDisconnect}>
-                    <LogOut />
-                    退出登录
-                  </DropdownMenuItem>
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </SidebarMenuItem>
-        </SidebarMenu>
+        <div className="flex items-center gap-1">
+          <SidebarMenu className="min-w-0 flex-1">
+            <SidebarMenuItem>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <SidebarMenuButton tooltip={currentUser?.username || '账户'}>
+                    <User />
+                    <span className="truncate">{currentUser?.username || '账户'}</span>
+                  </SidebarMenuButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent side="top" align="start" className="w-44">
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem onSelect={() => openSettings('account')}>
+                      <User />
+                      我的账户
+                    </DropdownMenuItem>
+                    <DropdownMenuItem onSelect={() => openSettings('general')}>
+                      <Settings />
+                      偏好设置
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                  <DropdownMenuSeparator />
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem variant="destructive" onSelect={onRequestDisconnect}>
+                      <LogOut />
+                      退出登录
+                    </DropdownMenuItem>
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </SidebarMenuItem>
+          </SidebarMenu>
+          <Button
+            variant="ghost"
+            size="icon-sm"
+            aria-label="设置"
+            title="设置 (Ctrl+,)"
+            onClick={() => openSettings('general')}
+          >
+            <Settings className="size-4 text-muted-foreground" />
+          </Button>
+        </div>
       </SidebarFooter>
     </Sidebar>
   )

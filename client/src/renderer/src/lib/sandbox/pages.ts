@@ -12,8 +12,6 @@ const VALID_PERMS = new Set<string>([
   'licenses_or_sessions'
 ])
 
-const VALID_REQUIRES = new Set<string>(['password', 'key'])
-
 /**
  * 发现软件项目中 ui/pages/ 下的所有可运行页面文件：
  * - 顶层文件：ui/pages/<name>.{tsx,jsx}
@@ -78,7 +76,7 @@ export function parseSoftwarePageMeta(
   const lines = source.split(/\r?\n/).slice(0, 24)
   for (const line of lines) {
     const match = line.match(
-      /^\s*(?:\/\/|\/\*|\*)?\s*@(title|icon|order|perm|requires|description)\s+(.+?)(?:\s*\*\/)?\s*$/i
+      /^\s*(?:\/\/|\/\*|\*)?\s*@(title|icon|order|perm|description)\s+(.+?)(?:\s*\*\/)?\s*$/i
     )
     if (match) {
       meta[match[1].toLowerCase()] = match[2].trim()
@@ -91,10 +89,6 @@ export function parseSoftwarePageMeta(
     meta.perm && VALID_PERMS.has(meta.perm)
       ? (meta.perm as PermissionCapability | 'licenses_or_sessions')
       : undefined
-  const requires =
-    meta.requires && VALID_REQUIRES.has(meta.requires)
-      ? (meta.requires as 'password' | 'key')
-      : undefined
 
   return {
     id: `page:${slug}`,
@@ -104,7 +98,6 @@ export function parseSoftwarePageMeta(
     icon: meta.icon || 'file-code',
     order,
     perm,
-    requires,
     description: meta.description
   }
 }
@@ -139,14 +132,16 @@ export function buildSoftwareNavItems(
   pages: SoftwarePageMeta[],
   includeHostTools: boolean
 ): SoftwareNavItem[] {
-  const items: SoftwareNavItem[] = pages.map((page) => ({
-    id: page.id as `page:${string}`,
-    label: page.title,
-    icon: page.icon,
-    order: page.order,
-    kind: 'page',
-    page
-  }))
+  const items: SoftwareNavItem[] = pages
+    .filter((page) => page.slug !== 'settings')
+    .map((page) => ({
+      id: page.id as `page:${string}`,
+      label: page.title,
+      icon: page.icon,
+      order: page.order,
+      kind: 'page',
+      page
+    }))
   if (includeHostTools) {
     for (const tool of HOST_TOOL_SPECS) {
       items.push({

@@ -30,6 +30,7 @@ export interface SandboxRpcContext {
   setSoftwarePage: (page: SoftwarePageId, filters?: Record<string, string>) => void
   setPageFilter: (page: string, key: string, value: string) => void
   openResourceAt: (path: string, line?: number) => void
+  openSoftwareSettings: (softwareId: string) => void
 }
 
 export async function handleSandboxRpc(
@@ -145,6 +146,13 @@ export async function handleSandboxRpc(
         params.filters && typeof params.filters === 'object'
           ? (params.filters as Record<string, string>)
           : undefined
+      if (rawPage === 'settings' || rawPage === 'page:settings') {
+        if (!hasPermission(currentUser, 'settings')) {
+          return { error: '当前账号没有修改软件设置权限' }
+        }
+        ctx.openSoftwareSettings(app.id)
+        return { result: true }
+      }
       if (rawPage === 'resources' || rawPage === 'diagnostics') {
         if (!hasPermission(currentUser, 'resources')) {
           return { error: '当前账号没有资源管理权限' }

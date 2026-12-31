@@ -1,11 +1,15 @@
 local digest = require("digest")
 local clock = require("clock")
+local fio = require("fio")
+local log = require("log")
 local events = require("core.events")
 
 local auth = {}
 
 local users_space
 local sessions_space
+local setup_token
+local setup_token_strict = false
 
 local SESSION_TTL = 7 * 86400
 local PBKDF2_ITERATIONS = 100000
@@ -38,6 +42,23 @@ end
 
 local function hash_password(password, salt)
     return hex_encode(digest.pbkdf2(password, salt, PBKDF2_ITERATIONS, 32))
+end
+
+local function is_loopback(ip)
+    return ip == "127.0.0.1" or ip == "::1" or ip == "::ffff:127.0.0.1"
+end
+
+local function read_secret_env(value_env, file_env)
+    local path = os.getenv(file_env)
+    if path and path ~= "" then
+        local fh, err = fio.open(path, { "O_RDONLY" })
+        assert(fh, file_env .. " 无法读取：" .. tostring(err))
+        local raw = fh:read(256)
+        fh:close()
+        assert(type(raw) == "string", file_env .. " 读取失败")
+        return raw:gsub("[\r\n]+$", "")
+    end
+    return os.getenv(value_env)
 end
 
 local function constant_equal(left, right)
@@ -273,10 +294,12 @@ function auth.initialize()
 
     prune_expired_sessions()
 
-    -- 若尚无管理员且提供了环境变量，自动初始化首个超级管理员。
+    -- 若尚无管理员且提供了环境变量/秘钥文件，自动初始化首个超级管理员。
+    setup_token = nil
+    setup_token_strict = false
     if users_space:len() == 0 then
         local env_user = os.getenv("TRAAUTH_ADMIN_USER")
-        local env_pass = os.getenv("TRAAUTH_ADMIN_PASS")
+        local env_pass = read_secret_env("TRAAUTH_ADMIN_PASS", "TRAAUTH_ADMIN_PASS_FILE")
         if env_user and env_user ~= "" and env_pass and env_pass ~= "" then
             local username, uerr = validate_username(env_user)
             assert(username, "TRAAUTH_ADMIN_USER 无效：" .. tostring(uerr))
@@ -295,8 +318,52 @@ function auth.initialize()
                 now,
                 full_permissions(),
             })
+        else
+            local env_token = read_secret_env("TRAAUTH_SETUP_TOKEN", "TRAAUTH_SETUP_TOKEN_FILE")
+            if env_token and env_token ~= "" then
+                setup_token = env_token
+                setup_token_strict = true
+            else
+                setup_token = random_hex(16)
+                setup_token_strict = false
+            end
+            log.info("TraaAuth 尚未初始化管理员，一次性初始化令牌（Setup Token）：%s", setup_token)
         end
     end
+end
+
+function auth.reset_password_cli(username_raw, password_raw)
+    local password, perr = validate_password(password_raw)
+    assert(password, "新密码无效：" .. tostring(perr))
+    local row
+    if username_raw and username_raw ~= "" then
+        local username, uerr = validate_username(username_raw)
+        assert(username, "用户名无效：" .. tostring(uerr))
+        row = users_space.index.username:get(username)
+        assert(row, "找不到管理员账号：" .. username)
+    else
+        local owners = {}
+        for _, item in users_space:pairs() do
+            if item.role == "owner" then
+                owners[#owners + 1] = item
+            end
+        end
+        assert(#owners == 1, "请指定要重置密码的管理员用户名")
+        row = owners[1]
+    end
+    local now = now_sec()
+    local salt = random_hex(16)
+    local pwhash = hash_password(password, salt)
+    box.atomic(function()
+        users_space:update(row.id, {
+            { "=", 3, pwhash },
+            { "=", 4, salt },
+            { "=", 8, now },
+        })
+        revoke_user_sessions(row.id)
+    end)
+    events.add("警告", "认证", "通过本机 CLI 重置了管理员密码：" .. row.username, "cli")
+    return row.username
 end
 
 function auth.needs_setup()
@@ -319,9 +386,14 @@ local function create_session(user_row)
     return raw_token, expires_at
 end
 
-function auth.setup(username_raw, password_raw, ip)
+function auth.setup(username_raw, password_raw, ip, provided_token)
     if users_space:len() > 0 then
         return nil, 409, "管理员已初始化，请直接登录"
+    end
+    if setup_token and (setup_token_strict or not is_loopback(ip)) then
+        if type(provided_token) ~= "string" or not constant_equal(provided_token, setup_token) then
+            return nil, 403, "请提供服务端启动日志中的初始化令牌"
+        end
     end
     local username, uerr = validate_username(username_raw)
     if not username then
@@ -355,6 +427,8 @@ function auth.setup(username_raw, password_raw, ip)
     if not row then
         return nil, 409, "管理员已初始化，请直接登录"
     end
+    setup_token = nil
+    setup_token_strict = false
     events.add("信息", "认证", "首个超级管理员已初始化")
     events.audit("auth", "setup", {
         actor = username,

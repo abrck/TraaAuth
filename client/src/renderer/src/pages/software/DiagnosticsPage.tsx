@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, Code2, Search, Trash2, TriangleAlert } from 'lucide-react'
+import { AlertCircle, Code2, Copy, Search, Trash2, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
@@ -17,7 +17,6 @@ import { Button } from '@/components/ui/button'
 import {
   Empty,
   EmptyContent,
-  EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle
@@ -26,7 +25,7 @@ import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/in
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { ApiError, clearDiagnostics, listDiagnostics } from '@/lib/api'
-import { formatUnixTime } from '@/lib/format'
+import { copyText, formatUnixTime } from '@/lib/format'
 import { useLatestRequest } from '@/lib/useLatestRequest'
 import { useAppStore } from '@/store/useAppStore'
 import type { DiagnosticRecord, SoftwareSummary } from '@shared/types'
@@ -93,9 +92,9 @@ export function DiagnosticsPage({
   }
 
   return (
-    <div className="mx-auto flex max-w-5xl flex-col gap-4">
+    <div className="flex w-full flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <InputGroup className="w-64">
+        <InputGroup className="w-60">
           <InputGroupAddon>
             <Search />
           </InputGroupAddon>
@@ -109,7 +108,7 @@ export function DiagnosticsPage({
 
         {items.length > 0 && (
           <Button
-            size="xs"
+            size="sm"
             variant="outline"
             disabled={clearing}
             onClick={() => setClearConfirm(true)}
@@ -131,29 +130,27 @@ export function DiagnosticsPage({
           </AlertDescription>
         </Alert>
       ) : loading && items.length === 0 ? (
-        <div className="flex flex-col gap-2 rounded-2xl border p-3">
+        <div className="flex flex-col gap-2 rounded-lg border p-3">
           {Array.from({ length: 4 }).map((_, i) => (
             <Skeleton key={i} className="h-14 w-full" />
           ))}
         </div>
       ) : items.length === 0 ? (
-        <Empty>
+        <Empty className="rounded-lg border py-14">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <TriangleAlert />
             </EmptyMedia>
             <EmptyTitle>运行正常，无异常诊断</EmptyTitle>
-            <EmptyDescription>Lua 业务脚本发生异常时将记录堆栈与源码行号</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : filtered.length === 0 ? (
-        <Empty>
+        <Empty className="rounded-lg border py-14">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <Search />
             </EmptyMedia>
             <EmptyTitle>无匹配诊断</EmptyTitle>
-            <EmptyDescription>尝试清空搜索关键词查看全部诊断记录</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <Button
@@ -166,13 +163,13 @@ export function DiagnosticsPage({
           </EmptyContent>
         </Empty>
       ) : (
-        <div className="flex flex-col divide-y overflow-hidden rounded-2xl border">
+        <div className="flex flex-col divide-y overflow-hidden rounded-lg border">
           {filtered.map((item, idx) => (
             <div
               key={item.serial ?? idx}
               className="flex flex-wrap items-start justify-between gap-3 p-4"
             >
-              <div className="flex min-w-0 flex-col gap-1">
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
                 <div className="flex flex-wrap items-center gap-2">
                   <Badge variant="destructive">{item.action || '异常'}</Badge>
                   {item.count && item.count > 1 && (
@@ -182,7 +179,9 @@ export function DiagnosticsPage({
                     {formatUnixTime(item.time, true)}
                   </span>
                 </div>
-                <p className="break-all font-mono text-xs">{item.message}</p>
+                <pre className="whitespace-pre-wrap break-words font-mono text-xs leading-relaxed text-foreground">
+                  {item.message}
+                </pre>
                 {item.path && (
                   <p className="font-mono text-xs text-muted-foreground">
                     {item.path}
@@ -190,16 +189,35 @@ export function DiagnosticsPage({
                   </p>
                 )}
               </div>
-              {item.path && (
+              <div className="flex shrink-0 items-center gap-1.5">
                 <Button
                   size="xs"
-                  variant="outline"
-                  onClick={() => openResourceAt(item.path!, item.line)}
+                  variant="ghost"
+                  onClick={async () => {
+                    const summary = [
+                      `[${item.action || '异常'}] ${formatUnixTime(item.time, true)}`,
+                      item.path ? `${item.path}${item.line ? `:${item.line}` : ''}` : '',
+                      item.message
+                    ]
+                      .filter(Boolean)
+                      .join('\n')
+                    if (await copyText(summary)) toast.success('已复制诊断信息')
+                  }}
                 >
-                  <Code2 data-icon="inline-start" />
-                  定位源码
+                  <Copy data-icon="inline-start" />
+                  复制
                 </Button>
-              )}
+                {item.path && (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => openResourceAt(item.path!, item.line)}
+                  >
+                    <Code2 data-icon="inline-start" />
+                    定位源码
+                  </Button>
+                )}
+              </div>
             </div>
           ))}
         </div>

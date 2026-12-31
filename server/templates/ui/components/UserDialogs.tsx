@@ -10,7 +10,6 @@ import {
   DialogTitle,
   Field,
   FieldContent,
-  FieldDescription,
   FieldGroup,
   FieldLabel,
   FieldTitle,
@@ -99,9 +98,6 @@ export function CreateUserDialog({
       <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle>新建用户</DialogTitle>
-          <DialogDescription>
-            用户账号仅表示身份，授权时长与设备限额由名下归属卡密决定。
-          </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <FieldGroup className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
@@ -140,9 +136,6 @@ export function CreateUserDialog({
             >
               <FieldContent>
                 <FieldTitle className="text-xs">同时签发一张归属卡密</FieldTitle>
-                <FieldDescription className="text-xs">
-                  开启后在创建账号的同时按所选卡种生成一张归属卡密
-                </FieldDescription>
               </FieldContent>
               <Switch checked={issueCard} onCheckedChange={(v) => setIssueCard(Boolean(v))} />
             </Field>
@@ -220,9 +213,6 @@ export function EditUserDialog({
       <DialogContent className="sm:max-w-[460px]">
         <DialogHeader>
           <DialogTitle>编辑账号 · {user?.username}</DialogTitle>
-          <DialogDescription>
-            重置密码会立即断开该账号的在线会话。如需封禁账号或调整授权时长、设备限额，请使用对应操作。
-          </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <FieldGroup className="gap-3.5">
@@ -327,14 +317,9 @@ export function DeleteUserDialog({
             />
             <FieldLabel
               htmlFor="du-revoke"
-              className="flex flex-col items-start gap-0.5 font-normal"
+              className="text-xs font-medium"
             >
-              <span className="text-xs font-medium">
-                同时删除名下归属卡密（当前 {user?.license_count ?? 0} 张）
-              </span>
-              <span className="text-xs text-muted-foreground">
-                不勾选时仅解除归属关系，卡密本身予以保留。
-              </span>
+              同时删除名下归属卡密（当前 {user?.license_count ?? 0} 张）
             </FieldLabel>
           </Field>
           {error && <ErrorAlert message={error} />}

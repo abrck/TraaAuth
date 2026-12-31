@@ -25,11 +25,12 @@ interface AuthenticatedAccountWithApps extends AuthenticatedAccount {
 export async function authenticateAccount(
   serverUrl: string,
   username: string,
-  password: string
+  password: string,
+  setupToken?: string
 ): Promise<AuthenticatedAccount> {
   const desc = await fetchLoginDescriptor(serverUrl)
   const session = desc.needs_setup
-    ? await authSetup(serverUrl, username, password)
+    ? await authSetup(serverUrl, username, password, setupToken)
     : await authLogin(serverUrl, username, password)
   return { desc, session }
 }
@@ -37,9 +38,10 @@ export async function authenticateAccount(
 export async function authenticateAndListSoftware(
   serverUrl: string,
   username: string,
-  password: string
+  password: string,
+  setupToken?: string
 ): Promise<AuthenticatedAccountWithApps> {
-  const { desc, session } = await authenticateAccount(serverUrl, username, password)
+  const { desc, session } = await authenticateAccount(serverUrl, username, password, setupToken)
   const apps = await listSoftware({ serverUrl, token: session.token })
   return { desc, session, apps }
 }

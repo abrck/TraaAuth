@@ -1,6 +1,5 @@
 -- 软件默认配置、选项校验与管理操作前置策略。
 local DEFAULTS = {
-    auth_mode = "key",
     register_policy = "open",
     verify_interval = 10,
     session_timeout = 30,
@@ -17,7 +16,6 @@ local DEFAULTS = {
     attest_probes = {},
 }
 
-local VALID_AUTH_MODES = { key = true, password = true, mixed = true }
 local VALID_REGISTER_POLICIES = { open = true, disabled = true, require_key = true }
 local VALID_UNBIND_POLICIES = { clear = true, reset = true, add = true, subtract = true }
 local VALID_ATTEST_ACTIONS = { disconnect = true, degrade = true }
@@ -180,7 +178,6 @@ local function settings(value, previous)
     if description_raw == nil then
         description_raw = previous and previous.description or ""
     end
-    local auth_mode_raw = nonnull(value.auth_mode)
     local unbind_policy = nonnull(value.unbind_policy)
     local unbind_hours = nonnull(value.unbind_hours)
     local unbind_cooldown_hours = nonnull(value.unbind_cooldown_hours)
@@ -196,7 +193,6 @@ local function settings(value, previous)
 
     if
         type(description_raw) ~= "string"
-        or (auth_mode_raw ~= nil and type(auth_mode_raw) ~= "string")
         or (unbind_policy ~= nil and type(unbind_policy) ~= "string")
         or (unbind_hours ~= nil and type(unbind_hours) ~= "number")
         or (unbind_cooldown_hours ~= nil and type(unbind_cooldown_hours) ~= "number")
@@ -209,11 +205,6 @@ local function settings(value, previous)
         or (attest_secret_raw ~= nil and type(attest_secret_raw) ~= "string")
     then
         return nil, "软件选项无效"
-    end
-
-    local auth_mode = auth_mode_raw or (previous and previous.auth_mode) or DEFAULTS.auth_mode
-    if not VALID_AUTH_MODES[auth_mode] then
-        return nil, "认证方式仅支持 key、password 或 mixed"
     end
 
     local register_policy = register_policy_raw
@@ -304,7 +295,6 @@ local function settings(value, previous)
 
     local options = {
         description = description,
-        auth_mode = auth_mode,
         register_policy = register_policy,
         session_timeout = timeout,
         verify_interval = interval,
@@ -321,7 +311,6 @@ local function settings(value, previous)
         attest_probes = attest_probes,
     }
 
-    local prev_mode = previous and previous.auth_mode or DEFAULTS.auth_mode
     local prev_attest_action = previous and previous.attestation_action
         or DEFAULTS.attestation_action
     local prev_attest_secret = previous and previous.attest_secret or DEFAULTS.attest_secret
@@ -329,8 +318,7 @@ local function settings(value, previous)
     local prev_attest_probes = previous and previous.attest_probes or DEFAULTS.attest_probes
     local reset = previous
         and (
-            options.auth_mode ~= prev_mode
-            or options.session_timeout ~= previous.session_timeout
+            options.session_timeout ~= previous.session_timeout
             or options.verify_interval ~= previous.verify_interval
             or options.require_attestation ~= (previous.require_attestation == true)
             or options.attestation_action ~= prev_attest_action

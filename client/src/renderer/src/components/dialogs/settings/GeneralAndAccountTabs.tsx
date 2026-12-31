@@ -8,7 +8,6 @@ import { Button } from '@/components/ui/button'
 import {
   Field,
   FieldContent,
-  FieldDescription,
   FieldError,
   FieldGroup,
   FieldLabel,
@@ -19,7 +18,6 @@ import {
   Item,
   ItemActions,
   ItemContent,
-  ItemDescription,
   ItemMedia,
   ItemTitle
 } from '@/components/ui/item'
@@ -73,17 +71,13 @@ export function GeneralTab() {
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex flex-col gap-0.5">
-        <h2 className="text-sm font-semibold">通用</h2>
-        <p className="text-xs text-muted-foreground">外观与偏好设置</p>
-      </div>
+      <h2 className="text-sm font-semibold">通用</h2>
 
       <Item variant="outline">
         <ItemContent>
           <Field orientation="horizontal">
             <FieldContent>
               <FieldTitle id="theme-setting-label">颜色主题</FieldTitle>
-              <FieldDescription>默认跟随系统，也可手动固定浅色或深色</FieldDescription>
             </FieldContent>
             <ToggleGroup
               type="single"
@@ -114,7 +108,6 @@ export function GeneralTab() {
             <form onSubmit={handleSaveBrand} className="flex flex-col gap-3">
               <Field data-invalid={Boolean(brandError)}>
                 <FieldLabel htmlFor="sys-brand">服务器品牌名称</FieldLabel>
-                <FieldDescription>显示于登录页与关于信息，修改后立即生效</FieldDescription>
                 <div className="flex items-center gap-2">
                   <Input
                     id="sys-brand"
@@ -200,10 +193,7 @@ export function AccountTab({ onRequestDisconnect }: { onRequestDisconnect: () =>
   return (
     <div className="flex flex-col gap-6">
       <div className="flex items-center justify-between gap-3">
-        <div className="flex flex-col gap-0.5">
-          <h2 className="text-sm font-semibold">我的账户</h2>
-          <p className="text-xs text-muted-foreground">当前登录身份与密码安全</p>
-        </div>
+        <h2 className="text-sm font-semibold">我的账户</h2>
         <Button
           size="xs"
           variant="destructive"
@@ -225,9 +215,6 @@ export function AccountTab({ onRequestDisconnect }: { onRequestDisconnect: () =>
         </ItemMedia>
         <ItemContent>
           <ItemTitle>{currentUser?.username || '—'}</ItemTitle>
-          <ItemDescription>
-            {currentUser?.role === 'owner' ? '超级管理员 · 拥有全部权限' : '成员账号 · 受限权限'}
-          </ItemDescription>
         </ItemContent>
         <ItemActions>
           <Badge variant={currentUser?.role === 'owner' ? 'default' : 'secondary'}>
@@ -308,16 +295,13 @@ export function AboutTab() {
     <div className="flex flex-col gap-6">
       <div className="flex items-center gap-3">
         <img src={logoUrl} alt="" className="size-10" />
-        <div className="flex flex-col gap-0.5">
-          <div className="flex items-baseline gap-2">
-            <h2 className="text-base font-semibold">{brand || 'TraaAuth'}</h2>
-            <span className="font-mono text-xs text-muted-foreground">v{appVersion}</span>
-          </div>
-          <p className="text-xs text-muted-foreground">可编辑、动态生效的在线软件授权系统</p>
+        <div className="flex items-baseline gap-2">
+          <h2 className="text-base font-semibold">{brand || 'TraaAuth'}</h2>
+          <span className="font-mono text-xs text-muted-foreground">v{appVersion}</span>
         </div>
       </div>
 
-      <div className="flex flex-col divide-y rounded-2xl border text-xs">
+      <div className="flex flex-col divide-y rounded-lg border text-xs">
         {rows.map(([k, v]) => (
           <div key={k} className="flex items-center justify-between gap-4 px-4 py-3">
             <span className="text-muted-foreground">{k}</span>

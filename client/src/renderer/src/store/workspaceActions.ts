@@ -2,6 +2,8 @@ import { listSoftware } from '@/lib/api'
 import {
   canSeeSoftwarePage,
   DEFAULT_SOFTWARE_PAGE,
+  isOwnerUser,
+  isSystemPage,
   pruneNavHistory,
   pushNavEntry,
   serverScopeKey,
@@ -56,17 +58,8 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
     updateAppSummary: (app) => {
       set((state) => {
         const nextApps = state.apps.map((item) => (item.id === app.id ? app : item))
-        let nextPage = state.softwarePage
-        if (state.activeSoftwareId === app.id && state.softwarePage.startsWith('page:')) {
-          const pages = state.softwarePagesBySoftware[app.id] || []
-          const cur = pages.find((p) => p.id === state.softwarePage)
-          if (cur && !canSeeSoftwarePage(state.currentUser, cur.perm, cur.requires, app)) {
-            nextPage = DEFAULT_SOFTWARE_PAGE
-          }
-        }
         return {
-          apps: nextApps,
-          softwarePage: nextPage
+          apps: nextApps
         }
       })
     },
@@ -89,6 +82,8 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
           apps: nextApps,
           expandedSoftwareIds: state.expandedSoftwareIds.filter((x) => x !== id),
           activeSoftwareId: nextActiveId,
+          softwareSettingsTargetId:
+            state.softwareSettingsTargetId === id ? null : state.softwareSettingsTargetId,
           softwarePage: state.activeSoftwareId === id ? DEFAULT_SOFTWARE_PAGE : state.softwarePage,
           softwarePagesBySoftware: Object.fromEntries(
             Object.entries(state.softwarePagesBySoftware).filter(([key]) => key !== id)
@@ -103,18 +98,15 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
 
     enterSoftware: (id, page) => {
       const state = get()
-      const sw = state.apps.find((a) => a.id === id) || null
       const cachedPages = state.softwarePagesBySoftware[id] || []
-      const visiblePages = cachedPages.filter((p) =>
-        canSeeSoftwarePage(state.currentUser, p.perm, p.requires, sw)
-      )
+      const visiblePages = cachedPages.filter((p) => canSeeSoftwarePage(state.currentUser, p.perm))
       let defaultTarget: SoftwarePageId = visiblePages[0]?.id || DEFAULT_SOFTWARE_PAGE
       if (page) {
         if (!page.startsWith('page:')) {
           defaultTarget = page
         } else {
           const matched = cachedPages.find((p) => p.id === page)
-          if (!matched || canSeeSoftwarePage(state.currentUser, matched.perm, matched.requires, sw)) {
+          if (!matched || canSeeSoftwarePage(state.currentUser, matched.perm)) {
             defaultTarget = page
           }
         }
@@ -122,9 +114,7 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
       set((s) => ({
         activeSoftwareId: id,
         softwarePage: defaultTarget,
-        expandedSoftwareIds: s.expandedSoftwareIds.includes(id)
-          ? s.expandedSoftwareIds
-          : [...s.expandedSoftwareIds, id],
+        expandedSoftwareIds: [id],
         pageFilters: {},
         ...pushNavEntry(s.navHistory, s.navIndex, {
           activeSoftwareId: id,
@@ -136,9 +126,7 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
 
     toggleSoftwareExpanded: (id) => {
       set((state) => ({
-        expandedSoftwareIds: state.expandedSoftwareIds.includes(id)
-          ? state.expandedSoftwareIds.filter((x) => x !== id)
-          : [...state.expandedSoftwareIds, id]
+        expandedSoftwareIds: state.expandedSoftwareIds.includes(id) ? [] : [id]
       }))
     },
 
@@ -158,16 +146,16 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
       })),
 
     navigateBack: () => {
-      const { navHistory, navIndex, apps, softwarePagesBySoftware, currentUser } = get()
+      const { navHistory, navIndex, softwarePagesBySoftware, currentUser } = get()
       for (let i = navIndex - 1; i >= 0; i--) {
         const target = navHistory[i]
         if (!target) continue
-        if (target.activeSoftwareId && target.softwarePage.startsWith('page:')) {
-          const sw = apps.find((a) => a.id === target.activeSoftwareId) || null
+        if (isSystemPage(target.softwarePage) && !isOwnerUser(currentUser)) continue
+        if (!isSystemPage(target.softwarePage) && target.activeSoftwareId && target.softwarePage.startsWith('page:')) {
           const meta = (softwarePagesBySoftware[target.activeSoftwareId] || []).find(
             (p) => p.id === target.softwarePage
           )
-          if (meta && !canSeeSoftwarePage(currentUser, meta.perm, meta.requires, sw)) {
+          if (meta && !canSeeSoftwarePage(currentUser, meta.perm)) {
             continue
           }
         }
@@ -176,8 +164,8 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
           activeSoftwareId: target.activeSoftwareId,
           softwarePage: target.softwarePage,
           expandedSoftwareIds:
-            target.activeSoftwareId && !state.expandedSoftwareIds.includes(target.activeSoftwareId)
-              ? [...state.expandedSoftwareIds, target.activeSoftwareId]
+            !isSystemPage(target.softwarePage) && target.activeSoftwareId
+              ? [target.activeSoftwareId]
               : state.expandedSoftwareIds
         }))
         return
@@ -185,16 +173,16 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
     },
 
     navigateForward: () => {
-      const { navHistory, navIndex, apps, softwarePagesBySoftware, currentUser } = get()
+      const { navHistory, navIndex, softwarePagesBySoftware, currentUser } = get()
       for (let i = navIndex + 1; i < navHistory.length; i++) {
         const target = navHistory[i]
         if (!target) continue
-        if (target.activeSoftwareId && target.softwarePage.startsWith('page:')) {
-          const sw = apps.find((a) => a.id === target.activeSoftwareId) || null
+        if (isSystemPage(target.softwarePage) && !isOwnerUser(currentUser)) continue
+        if (!isSystemPage(target.softwarePage) && target.activeSoftwareId && target.softwarePage.startsWith('page:')) {
           const meta = (softwarePagesBySoftware[target.activeSoftwareId] || []).find(
             (p) => p.id === target.softwarePage
           )
-          if (meta && !canSeeSoftwarePage(currentUser, meta.perm, meta.requires, sw)) {
+          if (meta && !canSeeSoftwarePage(currentUser, meta.perm)) {
             continue
           }
         }
@@ -203,8 +191,8 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
           activeSoftwareId: target.activeSoftwareId,
           softwarePage: target.softwarePage,
           expandedSoftwareIds:
-            target.activeSoftwareId && !state.expandedSoftwareIds.includes(target.activeSoftwareId)
-              ? [...state.expandedSoftwareIds, target.activeSoftwareId]
+            !isSystemPage(target.softwarePage) && target.activeSoftwareId
+              ? [target.activeSoftwareId]
               : state.expandedSoftwareIds
         }))
         return
@@ -222,6 +210,7 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
     openResourceAt: (path, line) =>
       set((state) => ({
         softwarePage: 'resources',
+        softwareSettingsTargetId: null,
         pendingResourceTarget: { path, line, nonce: Date.now() },
         ...pushNavEntry(state.navHistory, state.navIndex, {
           activeSoftwareId: state.activeSoftwareId,
@@ -234,6 +223,10 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
     openSettings: (tab = 'general') => set({ settingsDialogOpen: true, settingsTab: tab }),
 
     closeSettings: () => set({ settingsDialogOpen: false }),
+
+    openSoftwareSettings: (softwareId) => set({ softwareSettingsTargetId: softwareId }),
+
+    closeSoftwareSettings: () => set({ softwareSettingsTargetId: null }),
 
     setSoftwarePages: (softwareId, pages) =>
       set((state) => ({

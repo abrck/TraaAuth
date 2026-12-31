@@ -218,14 +218,13 @@ api("DELETE", "/api/apps/" .. other.id .. "?revision=" .. other.revision)
 login(app, input, 404)
 print("live custom routes, transactional rollback, error isolation and deletion: OK")
 
-local settings = { description = "测试说明", auth_mode = "key", verify_interval = 1 }
+local settings = { description = "测试说明", verify_interval = 1 }
 local software = api("POST", "/api/apps", { name = uuid.str(), settings = settings })
 assert(api("GET", "/api/apps/" .. software.id).settings.description == settings.description)
 local ct_unlim = invoke(software, "save_card_type", {
     name = "小时不限设备",
     hours = 1,
-    max_devices = 0,
-    note = "试用",
+    seat_mode = "unlimited",
 }).item
 local ct_week2 = invoke(software, "save_card_type", {
     name = "周卡2设备",
@@ -287,7 +286,7 @@ logout(locked)
 login(software, { key = single_dev.key, device = "B" }, 403)
 invoke(software, "unbind", { ids = { single_dev.id } })
 locked = login(software, { key = single_dev.key, device = "B" })
-settings.auth_mode = "mixed"
+settings.verify_interval = 2
 software = api(
     "PUT",
     "/api/apps/" .. software.id,

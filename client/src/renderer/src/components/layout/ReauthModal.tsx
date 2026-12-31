@@ -6,7 +6,6 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle
@@ -74,9 +73,6 @@ export function ReauthModal() {
       <DialogContent className="sm:max-w-[400px]">
         <DialogHeader>
           <DialogTitle>登录已失效</DialogTitle>
-          <DialogDescription>
-            {isWebMode ? '请重新验证管理员身份以继续。' : `${serverUrl} 的会话已失效，请重新登录。`}
-          </DialogDescription>
         </DialogHeader>
 
         <form onSubmit={handleSubmit} className="flex flex-col gap-5">

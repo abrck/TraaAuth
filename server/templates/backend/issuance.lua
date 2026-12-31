@@ -4,31 +4,6 @@ local validate = require("backend.validate")
 
 local DEFAULT_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
 
-local function canonical(value)
-    local kind = type(value)
-    if kind == "string" then
-        return "s" .. #value .. ":" .. value
-    elseif kind == "number" then
-        return "n" .. tostring(value)
-    elseif kind == "boolean" then
-        return value and "T" or "F"
-    elseif kind ~= "table" then
-        return "?"
-    end
-    local keys = {}
-    for key in pairs(value) do
-        keys[#keys + 1] = key
-    end
-    table.sort(keys, function(a, b)
-        return tostring(a) < tostring(b)
-    end)
-    local parts = {}
-    for _, key in ipairs(keys) do
-        parts[#parts + 1] = canonical(key) .. "=" .. canonical(value[key]) .. ";"
-    end
-    return "{" .. table.concat(parts) .. "}"
-end
-
 local function conversion(alphabet)
     local bytes, limit = {}, 256 - 256 % #alphabet
     for i = 0, 255 do
@@ -50,7 +25,7 @@ end
 
 local card_prop_opts = {
     card_type = true,
-    metadata_size_msg = "单张卡密元数据不能超过 2 KiB",
+    is_license = true,
 }
 
 local function properties(ctx, card, input)
@@ -92,17 +67,27 @@ local function apply_card_type_defaults(ctx, input)
     if ct.enabled == false then
         ctx.reject(403, "该卡种已停用，无法发卡")
     end
+    local require_user = ct.require_user == true
+    if input.require_user ~= nil then
+        if type(input.require_user) ~= "boolean" then
+            ctx.reject(400, "账号要求设置无效")
+        end
+        require_user = require_user or input.require_user
+    end
+    local default_unbinds = ct.seat_mode == "node_locked" and 1 or 0
     return {
         card_type_id = ct.id,
         hours = ct.hours,
-        length = ct.length or 16,
-        prefix = ct.prefix or "",
-        max_devices = ct.max_devices ~= nil and ct.max_devices or 1,
-        unbinds = ct.unbinds ~= nil and ct.unbinds or 1,
+        length = input.length ~= nil and input.length or 16,
+        prefix = input.prefix ~= nil and input.prefix or "",
+        seat_mode = ct.seat_mode,
+        max_devices = ct.max_devices,
+        max_users = input.max_users ~= nil and input.max_users or 1,
+        unbinds = input.unbinds ~= nil and input.unbinds or default_unbinds,
+        require_user = require_user,
         note = (input.note ~= nil and input.note ~= "") and input.note or nil,
         owner = input.owner,
         key = input.key,
-        metadata = input.metadata,
     }
 end
 
@@ -111,8 +96,8 @@ local function generate(ctx, count, spec_override)
     validate.integer(ctx, count, 1, 100, "单次提交数量")
     local effective = apply_card_type_defaults(ctx, input)
     local owner = resolve_owner(ctx, effective.owner)
-    local length = validate.integer(ctx, effective.length or 16, 8, 64, "卡密长度")
-    local prefix = effective.prefix or ""
+    local length = validate.integer(ctx, effective.length, 8, 64, "卡密长度")
+    local prefix = effective.prefix
     if type(prefix) ~= "string" or prefix:find("[^%w_%-]") or #prefix > length - 6 then
         ctx.reject(400, "前缀限字母、数字、横线或下划线，请至少留出 6 位随机字符")
     end
@@ -126,7 +111,11 @@ local function generate(ctx, count, spec_override)
         local card = {
             created = ctx.now,
             hours = effective.hours,
-            unbinds = 1,
+            seat_mode = effective.seat_mode,
+            max_devices = effective.max_devices,
+            max_users = effective.max_users,
+            unbinds = effective.unbinds,
+            require_user = effective.require_user,
             owner = owner,
         }
         properties(ctx, card, effective)
@@ -165,9 +154,11 @@ end
 
 local function edit(ctx, card)
     local input = ctx.input
-    local limit, unbinds, note = card.max_devices, card.unbinds or 0, card.note or ""
+    local old_mode = card.seat_mode
+    local limit, unbinds, note = card.max_devices, card.unbinds, card.note or ""
+    local old_max_users = card.max_users
+    local old_require_user = card.require_user == true
     local old_card_type, old_owner = card.card_type_id or "", card.owner or ""
-    local old_meta = canonical(card.metadata or {})
     local hours, expires = card.hours, card.expires
     properties(ctx, card, input)
     if input.owner ~= nil then
@@ -179,16 +170,28 @@ local function edit(ctx, card)
         end
         local trimmed = validate.trim(input.owner)
         card.owner = trimmed ~= "" and resolve_owner(ctx, trimmed) or nil
+        if card.owner and type(card.members) == "table" then
+            for i = #card.members, 1, -1 do
+                if card.members[i] == card.owner then
+                    table.remove(card.members, i)
+                end
+            end
+            if #card.members == 0 then
+                card.members = nil
+            end
+        end
+        local used_u = (card.owner and 1 or 0) + (card.members and #card.members or 0)
+        if card.max_users > 0 and used_u > card.max_users then
+            ctx.reject(409, "关联成员数已达上限，请先调高成员上限或移出成员")
+        end
     end
-    if not limit and card.max_devices == 1 then
-        card.max_devices = nil
-    end
-    local had_devices = card.devices and #card.devices > 0 or false
-    if card.max_devices == 0 and had_devices then
+    if card.seat_mode ~= "node_locked" then
         card.devices, card.usage, card.device_profiles = nil, nil, nil
     end
     local adjust = input.adjust or "keep"
-    if adjust ~= "keep" then
+    if adjust == "permanent" then
+        card.hours, card.expires = nil, nil
+    elseif adjust ~= "keep" then
         local amount = validate.integer(ctx, input.amount, 1, 876000, "调整小时数")
         local original = hours or 0
         local duration = original
@@ -206,7 +209,11 @@ local function edit(ctx, card)
             end
             local delta = adjust == "add" and amount or -amount
             if expires then
-                card.expires = expires + delta * 3600
+                if adjust == "add" and not card.frozen then
+                    card.expires = math.max(expires, ctx.now) + amount * 3600
+                else
+                    card.expires = expires + delta * 3600
+                end
             else
                 duration = duration + delta
             end
@@ -218,13 +225,15 @@ local function edit(ctx, card)
             card.hours = duration
         end
     end
-    local policy_changed = limit ~= card.max_devices
-        or unbinds ~= (card.unbinds or 0)
+    local policy_changed = old_mode ~= card.seat_mode
+        or limit ~= card.max_devices
+        or old_max_users ~= card.max_users
+        or old_require_user ~= (card.require_user == true)
+        or unbinds ~= card.unbinds
         or old_card_type ~= (card.card_type_id or "")
         or old_owner ~= (card.owner or "")
     local changed = policy_changed
         or note ~= (card.note or "")
-        or old_meta ~= canonical(card.metadata or {})
         or hours ~= card.hours
         or expires ~= card.expires
     local invalidate = changed

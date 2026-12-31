@@ -3,7 +3,7 @@ import { ArrowRight, Edit3, Plus, Server, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import {
   Item,
   ItemActions,
@@ -78,13 +78,8 @@ export function ServersTab() {
 
   return (
     <div className="flex flex-col gap-4">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex flex-col gap-0.5">
-          <h2 className="text-sm font-semibold">服务器账户</h2>
-          <p className="text-xs text-muted-foreground">
-            管理本地加密保存的多台服务器与管理员账户
-          </p>
-        </div>
+      <div className="flex items-center justify-between gap-3 pr-10">
+        <h2 className="text-sm font-semibold">服务器账户</h2>
         <Button
           size="xs"
           onClick={() => {
@@ -104,7 +99,6 @@ export function ServersTab() {
               <Server />
             </EmptyMedia>
             <EmptyTitle>暂无已保存账户</EmptyTitle>
-            <EmptyDescription>添加服务器账户后可在此快速切换连接</EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : (

@@ -1,19 +1,33 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { Activity, AlertCircle, Download, RefreshCw, Search, ShieldCheck } from 'lucide-react'
+import { Activity, AlertCircle, Download, Search, ShieldCheck } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
+import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { ScrollArea } from '@/components/ui/scroll-area'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue
+} from '@/components/ui/select'
 import { Skeleton } from '@/components/ui/skeleton'
-import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getHost } from '@/host'
 import { ApiError, fetchServerLogs, listSecurityAudit } from '@/lib/api'
 import { buildCsv, formatLogMillis } from '@/lib/format'
 import { useLatestRequest } from '@/lib/useLatestRequest'
-import { cn } from '@/lib/utils'
 import { useAppStore } from '@/store/useAppStore'
 import type { SecurityAuditItem, ServerLogItem } from '@shared/types'
 
@@ -51,7 +65,7 @@ function auditResultVariant(result: string): 'destructive' | 'secondary' | 'outl
   return 'outline'
 }
 
-export function LogsTab() {
+export function LogsTab({ refreshKey = 0 }: { refreshKey?: number }) {
   const { getCallOptions } = useAppStore()
   const [view, setView] = useState<'logs' | 'audit'>('logs')
   const [items, setItems] = useState<ServerLogItem[]>([])
@@ -92,7 +106,7 @@ export function LogsTab() {
 
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, refreshKey])
 
   const filteredLogs = useMemo(() => {
     const q = query.trim().toLowerCase()
@@ -165,122 +179,94 @@ export function LogsTab() {
   const activeRawCount = view === 'logs' ? items.length : auditItems.length
 
   return (
-    <div className="flex h-full flex-col gap-3">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="flex h-full min-h-0 w-full flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <ToggleGroup
-            type="single"
-            size="sm"
-            variant="outline"
-            value={view}
-            onValueChange={(v) => {
-              if (v === 'logs' || v === 'audit') setView(v)
-            }}
-          >
-            <ToggleGroupItem value="logs" className="text-xs">
-              运行日志
-            </ToggleGroupItem>
-            <ToggleGroupItem value="audit" className="text-xs">
-              安全审计
-            </ToggleGroupItem>
-          </ToggleGroup>
-          <InputGroup className="w-48">
+          <Tabs value={view} onValueChange={(v) => setView(v as 'logs' | 'audit')}>
+            <TabsList>
+              <TabsTrigger value="logs">运行日志</TabsTrigger>
+              <TabsTrigger value="audit">安全审计</TabsTrigger>
+            </TabsList>
+          </Tabs>
+          <InputGroup className="w-60">
             <InputGroupAddon>
               <Search />
             </InputGroupAddon>
             <InputGroupInput
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder={view === 'logs' ? '筛选来源或内容…' : '筛选动作、操作人或 IP…'}
+              placeholder={view === 'logs' ? '搜索来源、操作人或内容…' : '搜索动作、操作人、IP 或目标…'}
               className="text-xs"
             />
           </InputGroup>
           {view === 'logs' ? (
-            <ToggleGroup
-              type="single"
-              size="sm"
-              variant="outline"
-              value={levelFilter}
-              onValueChange={(v) => v && setLevelFilter(v)}
-            >
-              <ToggleGroupItem value="all" className="text-xs">
-                全部
-              </ToggleGroupItem>
-              <ToggleGroupItem value="信息" className="text-xs">
-                信息
-              </ToggleGroupItem>
-              <ToggleGroupItem value="警告" className="text-xs">
-                警告
-              </ToggleGroupItem>
-              <ToggleGroupItem value="错误" className="text-xs">
-                错误
-              </ToggleGroupItem>
-            </ToggleGroup>
+            <Select value={levelFilter} onValueChange={setLevelFilter}>
+              <SelectTrigger className="w-28" aria-label="日志级别">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position="popper">
+                <SelectGroup>
+                  <SelectItem value="all">全部级别</SelectItem>
+                  <SelectItem value="信息">信息</SelectItem>
+                  <SelectItem value="警告">警告</SelectItem>
+                  <SelectItem value="错误">错误</SelectItem>
+                </SelectGroup>
+              </SelectContent>
+            </Select>
           ) : (
             <>
-              <ToggleGroup
-                type="single"
-                size="sm"
-                variant="outline"
-                value={auditCategory}
-                onValueChange={(v) => v && setAuditCategory(v)}
-              >
-                {AUDIT_CATEGORY_OPTIONS.map((opt) => (
-                  <ToggleGroupItem key={opt.value} value={opt.value} className="text-xs">
-                    {opt.label}
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
-              <ToggleGroup
-                type="single"
-                size="sm"
-                variant="outline"
-                value={auditRange}
-                onValueChange={(v) => v && setAuditRange(v)}
-              >
-                {AUDIT_RANGE_OPTIONS.map((opt) => (
-                  <ToggleGroupItem key={opt.value} value={opt.value} className="text-xs">
-                    {opt.label}
-                  </ToggleGroupItem>
-                ))}
-              </ToggleGroup>
+              <Select value={auditCategory} onValueChange={setAuditCategory}>
+                <SelectTrigger className="w-28" aria-label="审计分类">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper">
+                  <SelectGroup>
+                    {AUDIT_CATEGORY_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+              <Select value={auditRange} onValueChange={setAuditRange}>
+                <SelectTrigger className="w-32" aria-label="时间范围">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent position="popper">
+                  <SelectGroup>
+                    {AUDIT_RANGE_OPTIONS.map((opt) => (
+                      <SelectItem key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
             </>
           )}
         </div>
 
-        <div className="flex items-center gap-1">
-          {view === 'audit' && (
-            <>
-              <Button
-                variant="outline"
-                size="xs"
-                disabled={loading || filteredAudit.length === 0}
-                onClick={() => void exportAudit('csv')}
-              >
-                <Download className="size-3" />
-                CSV
+        {view === 'audit' && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="outline" size="sm" disabled={loading || filteredAudit.length === 0}>
+                <Download data-icon="inline-start" />
+                导出
               </Button>
-              <Button
-                variant="outline"
-                size="xs"
-                disabled={loading || filteredAudit.length === 0}
-                onClick={() => void exportAudit('json')}
-              >
-                <Download className="size-3" />
-                JSON
-              </Button>
-            </>
-          )}
-          <Button
-            variant="ghost"
-            size="icon-xs"
-            aria-label="刷新"
-            disabled={loading}
-            onClick={() => void load()}
-          >
-            <RefreshCw className={cn(loading && 'animate-spin')} />
-          </Button>
-        </div>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end" className="w-32">
+              <DropdownMenuGroup>
+                <DropdownMenuItem onSelect={() => void exportAudit('csv')}>
+                  导出 CSV
+                </DropdownMenuItem>
+                <DropdownMenuItem onSelect={() => void exportAudit('json')}>
+                  导出 JSON
+                </DropdownMenuItem>
+              </DropdownMenuGroup>
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
 
       {error ? (
@@ -295,21 +281,16 @@ export function LogsTab() {
           ))}
         </div>
       ) : activeEmpty ? (
-        <Empty className="border">
+        <Empty className="rounded-lg border">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               {view === 'logs' ? <Activity /> : <ShieldCheck />}
             </EmptyMedia>
             <EmptyTitle>{view === 'logs' ? '暂无匹配日志' : '暂无匹配安全审计记录'}</EmptyTitle>
-            <EmptyDescription>
-              {view === 'logs'
-                ? '尝试清空搜索关键词或切换日志级别'
-                : '尝试清空搜索关键词、时间范围或审计分类'}
-            </EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : view === 'logs' ? (
-        <ScrollArea className="min-h-0 flex-1 rounded-2xl border">
+        <ScrollArea className="min-h-0 flex-1 rounded-lg border">
           <div className="flex flex-col divide-y font-mono text-xs">
             {filteredLogs.map((row, idx) => (
               <div
@@ -335,7 +316,7 @@ export function LogsTab() {
           </div>
         </ScrollArea>
       ) : (
-        <ScrollArea className="min-h-0 flex-1 rounded-2xl border">
+        <ScrollArea className="min-h-0 flex-1 rounded-lg border">
           <div className="flex flex-col divide-y font-mono text-xs">
             {filteredAudit.map((row) => (
               <div

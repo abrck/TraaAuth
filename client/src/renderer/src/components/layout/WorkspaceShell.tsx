@@ -12,6 +12,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle
 } from '@/components/ui/alert-dialog'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
@@ -28,12 +29,13 @@ import { loadSoftwareUiTree } from '@/lib/sandbox/sourceCache'
 import {
   canSeeSoftwarePage,
   hasPermission,
+  isOwnerUser,
   serverScopeKey,
   useAppStore
 } from '@/store/useAppStore'
+import { isSystemPage } from '@/store/types'
 import type { SoftwareSummary } from '@shared/types'
 import { SoftwareSidebar } from './SoftwareSidebar'
-import { WorkspaceBreadcrumb } from './WorkspaceBreadcrumb'
 import { WorkspaceContent } from './WorkspaceContent'
 import { WorkspaceHeader } from './WorkspaceHeader'
 
@@ -45,6 +47,11 @@ const CreateSoftwareDialog = lazy(() =>
 const SettingsDialog = lazy(() =>
   import('@/components/dialogs/SettingsDialog').then((m) => ({
     default: m.SettingsDialog
+  }))
+)
+const SoftwareSettingsDialog = lazy(() =>
+  import('@/components/dialogs/SoftwareSettingsDialog').then((m) => ({
+    default: m.SoftwareSettingsDialog
   }))
 )
 
@@ -63,6 +70,7 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
     softwarePagesLoaded,
     uiSourcesRevision,
     settingsDialogOpen,
+    softwareSettingsTargetId,
     getCallOptions,
     removeAppSummary,
     enterSoftware,
@@ -87,6 +95,7 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
   const [createOpen, setCreateOpen] = useState(false)
   const [createMounted, setCreateMounted] = useState(false)
   const [settingsMounted, setSettingsMounted] = useState(settingsDialogOpen)
+  const [swSettingsMounted, setSwSettingsMounted] = useState(Boolean(softwareSettingsTargetId))
   const [deleteTarget, setDeleteTarget] = useState<SoftwareSummary | null>(null)
   const [deleting, setDeleting] = useState(false)
   const [pageRefreshKey, setPageRefreshKey] = useState(0)
@@ -103,6 +112,10 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
   useEffect(() => {
     if (settingsDialogOpen) setSettingsMounted(true)
   }, [settingsDialogOpen])
+
+  useEffect(() => {
+    if (softwareSettingsTargetId) setSwSettingsMounted(true)
+  }, [softwareSettingsTargetId])
 
   useLayoutEffect(() => {
     const panel = sidebarPanelRef.current
@@ -142,6 +155,7 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
   useEffect(() => {
     const targets = new Set<string>(expandedSoftwareIds)
     if (activeSoftwareId) targets.add(activeSoftwareId)
+    if (softwareSettingsTargetId) targets.add(softwareSettingsTargetId)
     for (const id of targets) {
       const sw = apps.find((a) => a.id === id)
       if (!sw) continue
@@ -150,19 +164,33 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
       scannedSigRef.current[id] = sig
       void scanSoftwarePages(sw)
     }
-  }, [apps, activeSoftwareId, expandedSoftwareIds, uiSourcesRevision, scanSoftwarePages])
+  }, [
+    apps,
+    activeSoftwareId,
+    expandedSoftwareIds,
+    softwareSettingsTargetId,
+    uiSourcesRevision,
+    scanSoftwarePages
+  ])
 
   const activeVisiblePages = useMemo(() => {
     if (!activeSoftware) return []
-    return (softwarePagesBySoftware[activeSoftware.id] || []).filter((p) =>
-      canSeeSoftwarePage(currentUser, p.perm, p.requires, activeSoftware)
+    return (softwarePagesBySoftware[activeSoftware.id] || []).filter(
+      (p) => p.slug !== 'settings' && canSeeSoftwarePage(currentUser, p.perm)
     )
   }, [activeSoftware, softwarePagesBySoftware, currentUser])
 
   const activePagesLoaded = Boolean(activeSoftware && softwarePagesLoaded[activeSoftware.id])
 
+  const owner = isOwnerUser(currentUser)
+  const inSystemView = isSystemPage(softwarePage)
+
   useEffect(() => {
-    if (!activeSoftware || !activePagesLoaded) return
+    if (inSystemView && !owner) {
+      setSoftwarePage(activeVisiblePages[0]?.id || 'page:overview')
+      return
+    }
+    if (inSystemView || !activeSoftware || !activePagesLoaded) return
     const pageHidden =
       softwarePage.startsWith('page:') && !activeVisiblePages.some((p) => p.id === softwarePage)
     const toolBlocked =
@@ -171,6 +199,8 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
       setSoftwarePage(activeVisiblePages[0].id)
     }
   }, [
+    owner,
+    inSystemView,
     activeSoftware,
     activePagesLoaded,
     activeVisiblePages,
@@ -224,28 +254,33 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
   )
 
   const activePageMeta = useMemo(() => {
-    if (!activeSoftware || !softwarePage.startsWith('page:')) return null
+    if (inSystemView || !activeSoftware || !softwarePage.startsWith('page:')) return null
     return activeVisiblePages.find((p) => p.id === softwarePage) || null
-  }, [activeSoftware, softwarePage, activeVisiblePages])
+  }, [inSystemView, activeSoftware, softwarePage, activeVisiblePages])
 
-  const activeContextLabel = useMemo(() => {
+  const pageTitle = useMemo(() => {
+    if (softwarePage === 'system:members') return '成员与权限'
+    if (softwarePage === 'system:logs') return '运行日志'
     if (activePageMeta) return activePageMeta.title
     if (softwarePage === 'resources') return '资源管理器'
     if (softwarePage === 'diagnostics') return '运行诊断'
     return ''
   }, [activePageMeta, softwarePage])
 
-  const showShellContextBar = Boolean(activeSoftware && softwarePage !== 'resources')
+  const showPageHeader = Boolean(inSystemView || activeSoftware)
 
-  const breadcrumbNode = activeSoftware ? (
-    <WorkspaceBreadcrumb
-      activeSoftware={activeSoftware}
-      sortedApps={sortedApps}
-      activeVisiblePages={activeVisiblePages}
-      activeContextLabel={activeContextLabel}
-      canUseResources={canUseResources}
-    />
-  ) : null
+  const handleRefresh = useCallback(() => {
+    setPageRefreshKey((k) => k + 1)
+    if (
+      !inSystemView &&
+      activeSoftware &&
+      !activePageMeta &&
+      softwarePage !== 'diagnostics' &&
+      softwarePage !== 'resources'
+    ) {
+      void scanSoftwarePages(activeSoftware)
+    }
+  }, [inSystemView, activeSoftware, activePageMeta, softwarePage, scanSoftwarePages])
 
   return (
     <SidebarProvider
@@ -253,13 +288,7 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
       onOpenChange={(open) => void updatePreferences({ sidebarCollapsed: !open })}
       className="flex h-full min-h-0 flex-col overflow-hidden bg-sidebar"
     >
-      <WorkspaceHeader
-        canManageSoftware={canManageSoftware}
-        canGoBack={canGoBack}
-        canGoForward={canGoForward}
-        onCreateSoftware={() => setCreateOpen(true)}
-        onRequestDisconnect={onRequestDisconnect}
-      />
+      <WorkspaceHeader canGoBack={canGoBack} canGoForward={canGoForward} />
 
       <ResizablePanelGroup
         orientation="horizontal"
@@ -302,22 +331,24 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
 
         <ResizablePanel minSize="40%" className="min-h-0">
           <div className={cn('h-full min-h-0 p-2 pt-0', !preferences.sidebarCollapsed && 'pl-0')}>
-            <SidebarInset className="h-full min-h-0 overflow-hidden rounded-2xl border border-border/50 shadow-sm">
+            <SidebarInset className="h-full min-h-0 overflow-hidden rounded-xl border border-border/50 shadow-sm">
               <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                {showShellContextBar && activeSoftware && (
-                  <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-5">
-                    {breadcrumbNode}
+                {showPageHeader && (
+                  <div className="flex h-11 shrink-0 items-center justify-between gap-3 border-b border-border/60 px-5">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <h1 className="truncate text-sm font-semibold tracking-tight text-foreground">
+                        {pageTitle}
+                      </h1>
+                      {!inSystemView && activeSoftware && !activeSoftware.enabled && (
+                        <Badge variant="secondary">已停用</Badge>
+                      )}
+                    </div>
                     <Button
                       size="icon-xs"
                       variant="ghost"
-                      aria-label="刷新"
-                      title="刷新"
-                      onClick={() => {
-                        setPageRefreshKey((k) => k + 1)
-                        if (!activePageMeta && softwarePage !== 'diagnostics') {
-                          void scanSoftwarePages(activeSoftware)
-                        }
-                      }}
+                      aria-label="刷新当前页"
+                      title="刷新当前页"
+                      onClick={handleRefresh}
                     >
                       <RefreshCw />
                     </Button>
@@ -334,7 +365,7 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
                     pageRefreshKey={pageRefreshKey}
                     canManageSoftware={canManageSoftware}
                     canUseResources={canUseResources}
-                    breadcrumb={breadcrumbNode}
+                    isOwner={owner}
                     onCreateSoftware={() => setCreateOpen(true)}
                     onOpenResources={() => setSoftwarePage('resources')}
                   />
@@ -358,6 +389,12 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
       {(settingsMounted || settingsDialogOpen) && (
         <Suspense fallback={null}>
           <SettingsDialog onRequestDisconnect={onRequestDisconnect} />
+        </Suspense>
+      )}
+
+      {(swSettingsMounted || Boolean(softwareSettingsTargetId)) && (
+        <Suspense fallback={null}>
+          <SoftwareSettingsDialog />
         </Suspense>
       )}
 

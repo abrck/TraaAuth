@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import logoUrl from '@assets/traaauth.svg'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
+import { Card, CardContent } from '@/components/ui/card'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
@@ -57,6 +58,8 @@ export function LoginPage() {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
+  const [setupToken, setSetupToken] = useState('')
+  const [requireSetupToken, setRequireSetupToken] = useState(false)
   const [detectedBrand, setDetectedBrand] = useState(initialBrand || 'TraaAuth')
   const [needsSetup, setNeedsSetup] = useState(webNeedsSetup)
   const [error, setError] = useState<string | null>(autoLoginError)
@@ -233,7 +236,8 @@ export function LoginPage() {
       const { desc, session, apps } = await authenticateAndListSoftware(
         normalized,
         username.trim(),
-        password
+        password,
+        setupToken
       )
       const nextBrand = desc.brand || brand
       const isSetup = Boolean(desc.needs_setup)
@@ -259,6 +263,9 @@ export function LoginPage() {
       })
       toast.success(isSetup ? '管理员已初始化' : `欢迎回来，${session.user.username}`)
     } catch (err) {
+      if (err instanceof ApiError && err.status === 403 && err.message.includes('初始化令牌')) {
+        setRequireSetupToken(true)
+      }
       setError(err instanceof ApiError ? err.message : '操作失败')
     } finally {
       setSubmitting(false)
@@ -272,11 +279,10 @@ export function LoginPage() {
 
   return (
     <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 pb-8 pt-2">
-      <div className="flex w-full max-w-sm flex-col gap-6">
-        <div className="flex flex-col items-center gap-1.5 text-center">
-          <img src={logoUrl} alt="" className="mb-3 size-14 select-none" />
-          <h1 className="text-2xl font-semibold tracking-tight">{heading}</h1>
-          {view === 'picker' && <p className="text-sm text-muted-foreground">选择账户</p>}
+      <div className="flex w-full max-w-sm flex-col gap-5">
+        <div className="flex flex-col items-center gap-2 text-center">
+          <img src={logoUrl} alt="" className="size-12 select-none" />
+          <h1 className="text-xl font-semibold tracking-tight">{heading}</h1>
         </div>
 
         {error && (
@@ -297,104 +303,127 @@ export function LoginPage() {
             onUseOther={() => openNewLoginView()}
           />
         ) : (
-          <form onSubmit={handleSubmit}>
-            <FieldGroup className="gap-4">
-              {!isWebMode && (
-                <>
-                  <Field className="gap-1.5">
-                    <FieldLabel htmlFor="login-name">名称</FieldLabel>
-                    <Input
-                      id="login-name"
-                      autoFocus={view === 'edit'}
-                      value={name}
-                      onChange={(e) => setName(e.target.value)}
-                    />
-                  </Field>
+          <Card>
+            <CardContent className="pt-6">
+              <form onSubmit={handleSubmit}>
+                <FieldGroup className="gap-4">
+                  {!isWebMode && (
+                    <Field className="gap-1.5">
+                      <FieldLabel htmlFor="login-url">服务器地址</FieldLabel>
+                      <Input
+                        id="login-url"
+                        autoFocus={view === 'login' && !url}
+                        value={url}
+                        placeholder="https://auth.example.com"
+                        onChange={(e) => {
+                          setUrl(e.target.value)
+                          setError(null)
+                          clearAutoLoginError()
+                        }}
+                        autoComplete="url"
+                        className="font-mono"
+                      />
+                    </Field>
+                  )}
 
                   <Field className="gap-1.5">
-                    <FieldLabel htmlFor="login-url">地址</FieldLabel>
+                    <FieldLabel htmlFor="login-user">账号</FieldLabel>
                     <Input
-                      id="login-url"
-                      autoFocus={view === 'login' && !url}
-                      value={url}
+                      id="login-user"
+                      autoFocus={isWebMode || (view === 'login' && Boolean(url))}
+                      value={username}
                       onChange={(e) => {
-                        setUrl(e.target.value)
+                        setUsername(e.target.value)
                         setError(null)
                         clearAutoLoginError()
                       }}
-                      autoComplete="url"
-                      className="font-mono"
+                      autoComplete="username"
                     />
                   </Field>
-                </>
-              )}
 
-              <Field className="gap-1.5">
-                <FieldLabel htmlFor="login-user">账号</FieldLabel>
-                <Input
-                  id="login-user"
-                  autoFocus={isWebMode || (view === 'login' && Boolean(url))}
-                  value={username}
-                  onChange={(e) => {
-                    setUsername(e.target.value)
-                    setError(null)
-                    clearAutoLoginError()
-                  }}
-                  autoComplete="username"
-                />
-              </Field>
+                  <Field className="gap-1.5">
+                    <FieldLabel htmlFor="login-pass">密码</FieldLabel>
+                    <Input
+                      id="login-pass"
+                      type="password"
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value)
+                        setError(null)
+                        clearAutoLoginError()
+                      }}
+                      autoComplete={needsSetup ? 'new-password' : 'current-password'}
+                    />
+                  </Field>
 
-              <Field className="gap-1.5">
-                <FieldLabel htmlFor="login-pass">密码</FieldLabel>
-                <Input
-                  id="login-pass"
-                  type="password"
-                  value={password}
-                  onChange={(e) => {
-                    setPassword(e.target.value)
-                    setError(null)
-                    clearAutoLoginError()
-                  }}
-                  autoComplete={needsSetup ? 'new-password' : 'current-password'}
-                />
-              </Field>
+                  {view === 'login' && needsSetup && (
+                    <>
+                      <Field className="gap-1.5">
+                        <FieldLabel htmlFor="login-confirm">确认密码</FieldLabel>
+                        <Input
+                          id="login-confirm"
+                          type="password"
+                          value={confirmPassword}
+                          onChange={(e) => {
+                            setConfirmPassword(e.target.value)
+                            setError(null)
+                          }}
+                          autoComplete="new-password"
+                        />
+                      </Field>
+                      {requireSetupToken && (
+                        <Field className="gap-1.5">
+                          <FieldLabel htmlFor="login-setup-token">初始化令牌</FieldLabel>
+                          <Input
+                            id="login-setup-token"
+                            value={setupToken}
+                            placeholder="查看服务端启动日志获取 Setup Token"
+                            className="font-mono text-xs"
+                            onChange={(e) => {
+                              setSetupToken(e.target.value)
+                              setError(null)
+                            }}
+                          />
+                        </Field>
+                      )}
+                    </>
+                  )}
 
-              {view === 'login' && needsSetup && (
-                <Field className="gap-1.5">
-                  <FieldLabel htmlFor="login-confirm">确认密码</FieldLabel>
-                  <Input
-                    id="login-confirm"
-                    type="password"
-                    value={confirmPassword}
-                    onChange={(e) => {
-                      setConfirmPassword(e.target.value)
-                      setError(null)
-                    }}
-                    autoComplete="new-password"
-                  />
-                </Field>
-              )}
+                  {!isWebMode && (
+                    <Field className="gap-1.5">
+                      <FieldLabel htmlFor="login-name">备注名称（可选）</FieldLabel>
+                      <Input
+                        id="login-name"
+                        autoFocus={view === 'edit'}
+                        value={name}
+                        placeholder={detectedBrand || 'TraaAuth'}
+                        onChange={(e) => setName(e.target.value)}
+                      />
+                    </Field>
+                  )}
 
-              <Button type="submit" size="lg" className="mt-1 w-full" disabled={submitting}>
-                {submitting && <Spinner data-icon="inline-start" />}
-                {view === 'edit' ? '保存' : needsSetup ? '初始化并登录' : '继续'}
-              </Button>
+                  <Button type="submit" size="lg" className="mt-1 w-full" disabled={submitting}>
+                    {submitting && <Spinner data-icon="inline-start" />}
+                    {view === 'edit' ? '保存' : needsSetup ? '初始化并登录' : '登录'}
+                  </Button>
 
-              {!isWebMode && sortedAccounts.length > 0 && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  disabled={submitting}
-                  onClick={backToPicker}
-                  className="w-full text-muted-foreground"
-                >
-                  <ArrowLeft data-icon="inline-start" />
-                  返回账户列表
-                </Button>
-              )}
-            </FieldGroup>
-          </form>
+                  {!isWebMode && sortedAccounts.length > 0 && (
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      disabled={submitting}
+                      onClick={backToPicker}
+                      className="w-full text-muted-foreground"
+                    >
+                      <ArrowLeft data-icon="inline-start" />
+                      返回账户列表
+                    </Button>
+                  )}
+                </FieldGroup>
+              </form>
+            </CardContent>
+          </Card>
         )}
       </div>
     </div>

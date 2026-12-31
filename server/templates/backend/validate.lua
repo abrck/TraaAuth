@@ -54,16 +54,6 @@ function validate.normalize_username(ctx, raw)
     return trimmed, trimmed:lower()
 end
 
-function validate.supports_key(ctx)
-    local mode = ctx.settings.auth_mode
-    return mode == "key" or mode == "mixed"
-end
-
-function validate.supports_password(ctx)
-    local mode = ctx.settings.auth_mode
-    return mode == "password" or mode == "mixed"
-end
-
 function validate.entitlements(ctx, raw, max_message)
     if type(raw) ~= "table" then
         ctx.reject(400, "功能权益须为字符串数组")
@@ -84,48 +74,72 @@ function validate.entitlements(ctx, raw, max_message)
     return list
 end
 
-function validate.metadata(ctx, raw, size_message)
-    if type(raw) ~= "table" then
-        ctx.reject(400, "元数据须为 JSON 对象")
+local VALID_SEAT_MODES = {
+    node_locked = true,
+    floating = true,
+    unlimited = true,
+}
+
+function validate.seat_mode(ctx, value)
+    if not VALID_SEAT_MODES[value] then
+        ctx.reject(400, "席位模式须为 node_locked、floating 或 unlimited")
     end
-    local count = 0
-    for k in pairs(raw) do
-        if type(k) ~= "string" then
-            ctx.reject(400, "元数据键必须为字符串")
-        end
-        count = count + 1
-    end
-    if count == 0 then
-        return nil
-    end
-    if ctx.json_size(raw) > 2048 then
-        ctx.reject(400, size_message or "元数据不能超过 2 KiB")
-    end
-    return raw
+    return value
 end
 
 function validate.apply_common_props(ctx, target, input, max_devices, opts)
     opts = opts or {}
-    if input.max_devices ~= nil then
-        -- 0 表示不限设备（不绑定设备指纹）；1..max_devices 表示绑定设备上限。
-        target.max_devices = validate.integer(ctx, input.max_devices, 0, max_devices, "设备上限")
-        if target.max_devices > 0 and target.devices and #target.devices > target.max_devices then
-            ctx.reject(409, "请先解绑超出上限的设备")
+    local is_license = opts.is_license == true
+    if input.seat_mode ~= nil then
+        target.seat_mode = validate.seat_mode(ctx, input.seat_mode)
+    end
+    local mode = target.seat_mode
+    if mode == "unlimited" then
+        if input.max_devices ~= nil and input.max_devices ~= 0 then
+            ctx.reject(400, "不限席位模式无需设置上限")
+        end
+        target.max_devices = 0
+        if is_license then
+            target.unbinds = 0
+        end
+    else
+        if input.max_devices ~= nil then
+            target.max_devices = validate.integer(ctx, input.max_devices, 1, max_devices, "设备/席位上限")
+        elseif not target.max_devices or target.max_devices < 1 then
+            target.max_devices = 1
+        end
+        if is_license then
+            if mode == "node_locked" and target.devices and #target.devices > target.max_devices then
+                ctx.reject(409, "请先解绑超出上限的设备")
+            end
+            if mode == "floating" then
+                target.unbinds = 0
+            elseif input.unbinds ~= nil then
+                target.unbinds = validate.integer(ctx, input.unbinds, 0, 99, "解绑次数")
+            end
         end
     end
-    if input.unbinds ~= nil then
-        target.unbinds = validate.integer(ctx, input.unbinds, 0, 99, "解绑次数")
+    if is_license and input.max_users ~= nil then
+        -- 0 表示不限团队成员数；1 表示个人独享；2..500 表示团队共享成员上限（含主所有者）。
+        target.max_users = validate.integer(ctx, input.max_users, 0, 500, "成员上限")
+        local used_users = (target.owner and 1 or 0) + (target.members and #target.members or 0)
+        if target.max_users > 0 and used_users > target.max_users then
+            ctx.reject(409, "请先移出超出上限的共享成员")
+        end
     end
-    if input.note ~= nil and (not opts.skip_empty_note or input.note ~= "") then
+    if input.require_user ~= nil then
+        if type(input.require_user) ~= "boolean" then
+            ctx.reject(400, "账号要求设置无效")
+        end
+        target.require_user = input.require_user
+    end
+    if is_license and input.note ~= nil then
         validate.utf8_text(ctx, input.note, 512, "备注须为 512 字节以内的 UTF-8 文本")
         target.note = input.note
     end
     if opts.allow_entitlements and input.entitlements ~= nil then
         local list = validate.entitlements(ctx, input.entitlements, opts.entitlements_max_msg)
         target.entitlements = #list > 0 and list or nil
-    end
-    if opts.metadata ~= false and input.metadata ~= nil then
-        target.metadata = validate.metadata(ctx, input.metadata, opts.metadata_size_msg)
     end
     if opts.card_type and input.card_type_id ~= nil then
         if type(input.card_type_id) ~= "string" or input.card_type_id == "" then

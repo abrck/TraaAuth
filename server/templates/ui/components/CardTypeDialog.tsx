@@ -1,40 +1,60 @@
 import React, { useEffect, useState } from 'react'
+import { X } from 'lucide-react'
 import {
+  Badge,
   Button,
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
   Field,
-  FieldContent,
-  FieldDescription,
   FieldGroup,
   FieldLabel,
-  FieldTitle,
   Input,
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+  Separator,
   Spinner,
   Switch,
   useTraa
 } from '@traa/ui'
 import {
   assignOptionalNumber,
+  DURATION_UNIT_OPTIONS,
+  durationToHours,
   parseEntitlements,
-  type CardTypeRecord
+  splitHoursToDuration,
+  type CardTypeRecord,
+  type DurationUnit,
+  type SeatMode
 } from '../lib/format'
 import { ErrorAlert } from './FormFields'
 
-const EMPTY_FORM = {
+type CardDurationUnit = DurationUnit | 'permanent'
+
+interface CardTypeFormState {
+  name: string
+  durationValue: string
+  durationUnit: CardDurationUnit
+  seat_mode: SeatMode
+  max_devices: string
+  require_user: boolean
+  entitlements: string[]
+}
+
+const EMPTY_FORM: CardTypeFormState = {
   name: '',
-  enabled: true,
-  hours: '',
-  prefix: '',
-  length: '16',
+  durationValue: '1',
+  durationUnit: 'month',
+  seat_mode: 'node_locked',
   max_devices: '1',
-  unbinds: '1',
-  entitlements: '',
-  note: ''
+  require_user: false,
+  entitlements: []
 }
 
 export function CardTypeDialog({
@@ -49,29 +69,52 @@ export function CardTypeDialog({
   onSaved: () => void
 }) {
   const traa = useTraa()
-  const [form, setForm] = useState(EMPTY_FORM)
+  const [form, setForm] = useState<CardTypeFormState>(EMPTY_FORM)
+  const [entInput, setEntInput] = useState('')
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
 
   useEffect(() => {
     if (!open) return
     setSubmitError(null)
+    setEntInput('')
     if (!editing) {
       setForm(EMPTY_FORM)
       return
     }
+    const dur = splitHoursToDuration(editing.hours)
     setForm({
       name: editing.name || '',
-      enabled: editing.enabled !== false,
-      hours: editing.hours !== undefined ? String(editing.hours) : '',
-      prefix: editing.prefix || '',
-      length: editing.length !== undefined ? String(editing.length) : '16',
-      max_devices: editing.max_devices !== undefined ? String(editing.max_devices) : '1',
-      unbinds: editing.unbinds !== undefined ? String(editing.unbinds) : '1',
-      entitlements: Array.isArray(editing.entitlements) ? editing.entitlements.join(', ') : '',
-      note: editing.note || ''
+      durationValue: dur.value,
+      durationUnit: dur.unit,
+      seat_mode: editing.seat_mode,
+      max_devices: editing.seat_mode === 'unlimited' ? '0' : String(editing.max_devices),
+      require_user: Boolean(editing.require_user),
+      entitlements: Array.isArray(editing.entitlements) ? [...editing.entitlements] : []
     })
   }, [open, editing])
+
+  const commitEntitlements = (raw: string, base: string[]): string[] => {
+    const tokens = parseEntitlements(raw)
+    if (tokens.length === 0) return base
+    const next = [...base]
+    for (const token of tokens) {
+      if (!next.includes(token)) next.push(token)
+    }
+    return next
+  }
+
+  const addEntitlementInput = () => {
+    const next = commitEntitlements(entInput, form.entitlements)
+    if (next !== form.entitlements) {
+      setForm((f) => ({ ...f, entitlements: next }))
+    }
+    setEntInput('')
+  }
+
+  const removeEntitlement = (tag: string) => {
+    setForm((f) => ({ ...f, entitlements: f.entitlements.filter((item) => item !== tag) }))
+  }
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -80,21 +123,35 @@ export function CardTypeDialog({
       setSubmitError('请填写卡种名称')
       return
     }
+
+    let computedHours: number | undefined
+    if (form.durationUnit !== 'permanent') {
+      const hours = durationToHours(form.durationValue, form.durationUnit)
+      if (hours === null) {
+        setSubmitError('请填写有效的正整数时长（总计不超过 876,000 小时）')
+        return
+      }
+      computedHours = hours
+    }
+
+    const finalEntitlements = commitEntitlements(entInput, form.entitlements)
     setSaving(true)
     setSubmitError(null)
     try {
       const payload: Record<string, unknown> = {
         name: trimmed,
-        enabled: form.enabled,
-        note: form.note.trim(),
-        entitlements: parseEntitlements(form.entitlements)
+        enabled: editing ? editing.enabled !== false : true,
+        seat_mode: form.seat_mode,
+        require_user: form.require_user,
+        entitlements: finalEntitlements
       }
       if (editing) payload.id = editing.id
-      assignOptionalNumber(payload, 'hours', form.hours)
-      assignOptionalNumber(payload, 'length', form.length)
-      assignOptionalNumber(payload, 'max_devices', form.max_devices)
-      assignOptionalNumber(payload, 'unbinds', form.unbinds)
-      if (form.prefix.trim()) payload.prefix = form.prefix.trim()
+      if (computedHours !== undefined) payload.hours = computedHours
+      if (form.seat_mode === 'unlimited') {
+        payload.max_devices = 0
+      } else {
+        assignOptionalNumber(payload, 'max_devices', form.max_devices)
+      }
 
       await traa.invoke('save_card_type', payload)
       void traa.toast(editing ? '卡种已更新' : '卡种已创建', 'success')
@@ -107,17 +164,16 @@ export function CardTypeDialog({
     }
   }
 
+  const isPermanent = form.durationUnit === 'permanent'
+
   return (
     <Dialog open={open} onOpenChange={(o) => !o && onClose()}>
-      <DialogContent className="sm:max-w-[580px]">
+      <DialogContent className="sm:max-w-[500px]">
         <DialogHeader>
           <DialogTitle>{editing ? `编辑卡种 · ${editing.name}` : '新建卡种'}</DialogTitle>
-          <DialogDescription>
-            启用状态与功能权益会实时生效于所有已有卡密；时长、设备上限、解绑次数、前缀与长度仅作用于后续新发卡密。
-          </DialogDescription>
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
-          <FieldGroup className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+          <FieldGroup className="gap-3.5">
             <Field>
               <FieldLabel htmlFor="ct-name">卡种名称</FieldLabel>
               <Input
@@ -132,103 +188,182 @@ export function CardTypeDialog({
               />
             </Field>
 
-            <Field
-              orientation="horizontal"
-              className="items-center justify-between rounded-lg border px-3 py-2"
+            <Field>
+              <FieldLabel htmlFor="ct-duration-value">有效时长</FieldLabel>
+              <div className="flex items-center gap-2">
+                {!isPermanent && (
+                  <Input
+                    id="ct-duration-value"
+                    type="number"
+                    min={1}
+                    className="flex-1 font-mono tabular-nums"
+                    value={form.durationValue}
+                    onChange={(e) => {
+                      setForm((f) => ({ ...f, durationValue: e.target.value }))
+                      setSubmitError(null)
+                    }}
+                    placeholder="1"
+                  />
+                )}
+                <Select
+                  value={form.durationUnit}
+                  onValueChange={(v) => {
+                    const nextUnit = v as CardDurationUnit
+                    setForm((f) => ({
+                      ...f,
+                      durationUnit: nextUnit,
+                      durationValue:
+                        nextUnit === 'permanent' ? '' : f.durationValue || '1'
+                    }))
+                    setSubmitError(null)
+                  }}
+                >
+                  <SelectTrigger
+                    id={isPermanent ? 'ct-duration-value' : 'ct-duration-unit'}
+                    aria-label="时间单位"
+                    className={isPermanent ? 'w-full' : 'w-28 shrink-0'}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectGroup>
+                      {DURATION_UNIT_OPTIONS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                      <SelectItem value="permanent">永久</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </div>
+            </Field>
+          </FieldGroup>
+
+          <Separator />
+
+          <FieldGroup className="gap-3.5">
+            <div
+              className={
+                form.seat_mode === 'unlimited'
+                  ? 'grid grid-cols-1 gap-3.5'
+                  : 'grid grid-cols-1 gap-3.5 sm:grid-cols-2'
+              }
             >
-              <FieldContent>
-                <FieldTitle className="text-xs">启用状态</FieldTitle>
-                <FieldDescription className="text-xs">停用后禁止发卡并暂停登录</FieldDescription>
-              </FieldContent>
+              <Field>
+                <FieldLabel htmlFor="ct-seat-mode">席位模式</FieldLabel>
+                <Select
+                  value={form.seat_mode}
+                  onValueChange={(v) => {
+                    const next = v as SeatMode
+                    setForm((f) => ({
+                      ...f,
+                      seat_mode: next,
+                      max_devices:
+                        next === 'unlimited'
+                          ? '0'
+                          : f.max_devices === '0' || !f.max_devices
+                            ? '1'
+                            : f.max_devices
+                    }))
+                  }}
+                >
+                  <SelectTrigger id="ct-seat-mode" className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent position="popper">
+                    <SelectGroup>
+                      <SelectItem value="node_locked">设备锁定</SelectItem>
+                      <SelectItem value="floating">浮动席位</SelectItem>
+                      <SelectItem value="unlimited">不限席位</SelectItem>
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+              </Field>
+
+              {form.seat_mode !== 'unlimited' && (
+                <Field>
+                  <FieldLabel htmlFor="ct-devices">
+                    {form.seat_mode === 'floating' ? '并发席位上限' : '绑定设备上限'}
+                  </FieldLabel>
+                  <Input
+                    id="ct-devices"
+                    type="number"
+                    min={1}
+                    max={200}
+                    className="font-mono tabular-nums"
+                    value={form.max_devices}
+                    onChange={(e) => setForm((f) => ({ ...f, max_devices: e.target.value }))}
+                    placeholder="1"
+                  />
+                </Field>
+              )}
+            </div>
+
+            <label
+              htmlFor="ct-require-user"
+              className="flex cursor-pointer items-center justify-between gap-4 py-0.5 text-sm"
+            >
+              <span>仅限账号使用（禁止卡密直登）</span>
               <Switch
-                checked={form.enabled}
-                onCheckedChange={(v) => setForm((f) => ({ ...f, enabled: Boolean(v) }))}
+                id="ct-require-user"
+                checked={form.require_user}
+                onCheckedChange={(v) => setForm((f) => ({ ...f, require_user: Boolean(v) }))}
               />
-            </Field>
+            </label>
+          </FieldGroup>
 
-            <Field>
-              <FieldLabel htmlFor="ct-hours">有效时长（小时）</FieldLabel>
-              <Input
-                id="ct-hours"
-                type="number"
-                min={1}
-                value={form.hours}
-                onChange={(e) => setForm((f) => ({ ...f, hours: e.target.value }))}
-                placeholder="留空为永久卡"
-              />
-              <FieldDescription>限时卡从首次激活起计。</FieldDescription>
-            </Field>
+          <Separator />
 
-            <Field>
-              <FieldLabel htmlFor="ct-devices">设备上限</FieldLabel>
-              <Input
-                id="ct-devices"
-                type="number"
-                min={0}
-                max={200}
-                value={form.max_devices}
-                onChange={(e) => setForm((f) => ({ ...f, max_devices: e.target.value }))}
-                placeholder="1"
-              />
-              <FieldDescription>填 0 表示不限设备。</FieldDescription>
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="ct-prefix">前缀</FieldLabel>
-              <Input
-                id="ct-prefix"
-                value={form.prefix}
-                onChange={(e) => setForm((f) => ({ ...f, prefix: e.target.value }))}
-                placeholder="可选，如 PRO-"
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="ct-length">含前缀总长度</FieldLabel>
-              <Input
-                id="ct-length"
-                type="number"
-                min={8}
-                max={64}
-                value={form.length}
-                onChange={(e) => setForm((f) => ({ ...f, length: e.target.value }))}
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="ct-unbinds">自助解绑次数</FieldLabel>
-              <Input
-                id="ct-unbinds"
-                type="number"
-                min={0}
-                max={99}
-                value={form.unbinds}
-                onChange={(e) => setForm((f) => ({ ...f, unbinds: e.target.value }))}
-                placeholder="1"
-              />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="ct-note">备注</FieldLabel>
-              <Input
-                id="ct-note"
-                value={form.note}
-                onChange={(e) => setForm((f) => ({ ...f, note: e.target.value }))}
-                placeholder="可选"
-              />
-            </Field>
-
-            <Field className="sm:col-span-2">
-              <FieldLabel htmlFor="ct-entitlements">功能权益（逗号分隔）</FieldLabel>
+          <Field>
+            <FieldLabel htmlFor="ct-entitlements">功能权益</FieldLabel>
+            <div className="flex flex-col gap-2">
               <Input
                 id="ct-entitlements"
                 className="font-mono text-xs"
-                value={form.entitlements}
-                onChange={(e) => setForm((f) => ({ ...f, entitlements: e.target.value }))}
-                placeholder="可选，如 export_4k, ai_assist（归属该卡种的卡密自动继承）"
+                value={entInput}
+                onChange={(e) => {
+                  const val = e.target.value
+                  if (val.includes(',')) {
+                    const next = commitEntitlements(val, form.entitlements)
+                    setForm((f) => ({ ...f, entitlements: next }))
+                    setEntInput('')
+                  } else {
+                    setEntInput(val)
+                  }
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && entInput.trim()) {
+                    e.preventDefault()
+                    addEntitlementInput()
+                  } else if (e.key === 'Backspace' && !entInput && form.entitlements.length > 0) {
+                    setForm((f) => ({ ...f, entitlements: f.entitlements.slice(0, -1) }))
+                  }
+                }}
+                onBlur={() => {
+                  if (entInput.trim()) addEntitlementInput()
+                }}
+                placeholder="输入标识后按回车添加，如 pro、export_4k"
               />
-            </Field>
-          </FieldGroup>
+              {form.entitlements.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {form.entitlements.map((tag) => (
+                    <Badge key={tag} variant="secondary" className="gap-1 font-mono text-xs">
+                      {tag}
+                      <button
+                        type="button"
+                        aria-label={`移除 ${tag}`}
+                        onClick={() => removeEntitlement(tag)}
+                        className="rounded-xs hover:text-foreground"
+                      >
+                        <X className="size-3" />
+                      </button>
+                    </Badge>
+                  ))}
+                </div>
+              )}
+            </div>
+          </Field>
 
           {submitError && <ErrorAlert message={submitError} />}
 

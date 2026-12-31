@@ -4,32 +4,24 @@
 // @perm sessions
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { Cpu, MoreHorizontal, PlugZap, Search, Unlink, Users } from 'lucide-react'
+import { Cpu, PlugZap, Search, Unlink, Users, X } from 'lucide-react'
 import {
   Badge,
   Button,
-  DropdownMenu,
-  DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
-  DropdownMenuTrigger,
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
   Empty,
   EmptyContent,
-  EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-  Input,
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
   ScrollArea,
-  Sheet,
-  SheetContent,
-  SheetDescription,
-  SheetHeader,
-  SheetTitle,
   Spinner,
   Table,
   TableBody,
@@ -44,8 +36,6 @@ import {
 } from '@traa/ui'
 import {
   formatUnixTime,
-  isPasswordAuthEnabled,
-  maskSecret,
   SESSION_STATUS_META
 } from '../lib/format'
 import { ConfirmActionDialog, ErrorAlert, TableSkeleton } from '../components/FormFields'
@@ -87,14 +77,11 @@ function formatTaintReason(reason?: string): string {
 }
 
 function formatSessionSubject(s: SessionRecord): string {
-  if (s.license) return s.license
-  if (s.owner) return `账号：${s.owner}`
-  return '—'
+  return s.license || '—'
 }
 
 export default function DevicesPage() {
   const traa = useTraa()
-  const showOwner = isPasswordAuthEnabled(traa.software?.settings)
   const licenseFilter = traa.filters.license || ''
   const query = traa.filters.q || ''
   const tab = traa.filters.tab === 'devices' ? 'devices' : 'sessions'
@@ -111,6 +98,10 @@ export default function DevicesPage() {
   const [unbindTarget, setUnbindTarget] = useState<DeviceRecord | null>(null)
   const seqRef = useRef(0)
 
+  const queryTrimmed = query.trim()
+  const queryIsLicenseId = /^[0-9a-f]{64}$/i.test(queryTrimmed)
+  const effectiveLicenseFilter = licenseFilter.trim() || (queryIsLicenseId ? queryTrimmed.toLowerCase() : '')
+
   const loadSessions = useCallback(
     async (after?: string | null, append = false) => {
       const seq = ++seqRef.current
@@ -119,7 +110,7 @@ export default function DevicesPage() {
       setError(null)
       try {
         const input: Record<string, unknown> = {}
-        if (licenseFilter.trim()) input.license = licenseFilter.trim()
+        if (effectiveLicenseFilter) input.license = effectiveLicenseFilter
         if (after) input.after = after
         const res = await traa.invoke<{ items?: SessionRecord[]; after?: string }>('sessions', input)
         if (seq !== seqRef.current) return
@@ -136,7 +127,7 @@ export default function DevicesPage() {
         }
       }
     },
-    [licenseFilter]
+    [effectiveLicenseFilter]
   )
 
   const loadDevices = useCallback(
@@ -147,7 +138,7 @@ export default function DevicesPage() {
       setError(null)
       try {
         const input: Record<string, unknown> = {}
-        if (licenseFilter.trim()) input.license = licenseFilter.trim()
+        if (effectiveLicenseFilter) input.license = effectiveLicenseFilter
         if (after) input.after = after
         const res = await traa.invoke<{ items?: DeviceRecord[]; after?: string }>('devices', input)
         if (seq !== seqRef.current) return
@@ -164,7 +155,7 @@ export default function DevicesPage() {
         }
       }
     },
-    [licenseFilter]
+    [effectiveLicenseFilter]
   )
 
   const reload = useCallback(
@@ -181,8 +172,8 @@ export default function DevicesPage() {
   }, [reload])
 
   const filteredSessions = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return sessions
+    const q = queryTrimmed.toLowerCase()
+    if (!q || queryIsLicenseId) return sessions
     return sessions.filter(
       (s) =>
         s.id.toLowerCase().includes(q) ||
@@ -191,11 +182,11 @@ export default function DevicesPage() {
         (s.key || '').toLowerCase().includes(q) ||
         (s.owner || '').toLowerCase().includes(q)
     )
-  }, [sessions, query])
+  }, [sessions, queryTrimmed, queryIsLicenseId])
 
   const filteredDevices = useMemo(() => {
-    const q = query.trim().toLowerCase()
-    if (!q) return devices
+    const q = queryTrimmed.toLowerCase()
+    if (!q || queryIsLicenseId) return devices
     return devices.filter(
       (d) =>
         d.device.toLowerCase().includes(q) ||
@@ -203,106 +194,97 @@ export default function DevicesPage() {
         (d.key || '').toLowerCase().includes(q) ||
         (d.owner || '').toLowerCase().includes(q)
     )
-  }, [devices, query])
+  }, [devices, queryTrimmed, queryIsLicenseId])
 
   const renderSubject = (s: SessionRecord) => {
-    const ownerName = s.owner
-    if (s.license) {
-      return (
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button
-            variant="link"
-            size="xs"
-            className="h-auto p-0 font-mono text-foreground"
-            onClick={() => void traa.navigate('licenses', { search: s.license! })}
-          >
-            {maskSecret(s.key)}
-          </Button>
-          {showOwner && ownerName && (
-            <Badge
-              variant="secondary"
-              className="cursor-pointer font-mono text-[11px]"
-              onClick={() => void traa.navigate('users', { search: ownerName })}
-            >
-              {ownerName}
-            </Badge>
-          )}
-        </div>
-      )
-    }
-    if (showOwner && ownerName) {
-      return (
+    if (!s.license) return <span className="text-muted-foreground">—</span>
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
         <Button
           variant="link"
           size="xs"
           className="h-auto p-0 font-mono text-foreground"
-          onClick={() => void traa.navigate('users', { search: ownerName })}
+          onClick={() => void traa.navigate('licenses', { search: s.license! })}
         >
-          账号 · {ownerName}
+          {s.key || '—'}
         </Button>
-      )
-    }
-    return <span className="text-muted-foreground">—</span>
+        {s.owner && (
+          <Badge
+            variant="secondary"
+            className="cursor-pointer font-mono text-[11px]"
+            onClick={() => void traa.navigate('users', { search: s.owner! })}
+          >
+            {s.owner}
+          </Badge>
+        )}
+      </div>
+    )
   }
 
-  const activeItems = tab === 'devices' ? filteredDevices : filteredSessions
+  const rawItems = tab === 'devices' ? devices : sessions
+  const filteredItems = tab === 'devices' ? filteredDevices : filteredSessions
   const cursor = tab === 'devices' ? devicesCursor : sessionsCursor
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="flex w-full flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
           <Tabs value={tab} onValueChange={(v) => traa.setFilter('tab', v)}>
             <TabsList>
-              <TabsTrigger value="sessions">在线会话</TabsTrigger>
-              <TabsTrigger value="devices">绑定设备</TabsTrigger>
+              <TabsTrigger value="sessions">
+                在线会话{sessions.length > 0 ? ` (${sessions.length})` : ''}
+              </TabsTrigger>
+              <TabsTrigger value="devices">
+                绑定设备{devices.length > 0 ? ` (${devices.length})` : ''}
+              </TabsTrigger>
             </TabsList>
           </Tabs>
 
-          <InputGroup className="w-56">
+          <InputGroup className="w-60">
             <InputGroupAddon align="inline-start">
               <Search />
             </InputGroupAddon>
             <InputGroupInput
               value={query}
               onChange={(e) => traa.setFilter('q', e.target.value)}
-              placeholder={showOwner ? '设备、IP、账号或会话 ID' : '设备、IP 或会话 ID'}
+              placeholder="搜索设备、IP、账号或卡密 ID"
             />
           </InputGroup>
-          <Input
-            value={licenseFilter}
-            onChange={(e) => traa.setFilter('license', e.target.value)}
-            placeholder="卡密 ID"
-            className="w-56 font-mono text-xs"
-          />
+          {licenseFilter && (
+            <Badge variant="secondary" className="gap-1 font-mono text-xs font-normal">
+              卡密: {licenseFilter.slice(0, 10)}…
+              <button
+                type="button"
+                aria-label="清除卡密筛选"
+                onClick={() => traa.setFilter('license', '')}
+                className="ml-0.5 rounded-xs hover:text-foreground"
+              >
+                <X className="size-3" />
+              </button>
+            </Badge>
+          )}
         </div>
       </div>
 
       {error && <ErrorAlert message={error} onRetry={() => void reload(null, false)} />}
-      {!error && loading && activeItems.length === 0 && <TableSkeleton rows={5} />}
-      {!error && !loading && activeItems.length === 0 && (
-        <Empty className="py-16">
+      {!error && loading && rawItems.length === 0 && <TableSkeleton rows={5} />}
+      {!error && !loading && rawItems.length === 0 && (
+        <Empty className="rounded-lg border py-14">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               {tab === 'devices' ? <Cpu /> : <Users />}
             </EmptyMedia>
             <EmptyTitle>{tab === 'devices' ? '暂无绑定设备' : '暂无会话记录'}</EmptyTitle>
-            <EmptyDescription>
-              {tab === 'devices'
-                ? '卡密首次激活校验设备后将在此列出'
-                : '客户端连接授权后将在此展示活跃与历史会话'}
-            </EmptyDescription>
           </EmptyHeader>
         </Empty>
       )}
-      {!error && activeItems.length > 0 && (tab === 'devices' ? filteredDevices : filteredSessions).length === 0 && (
-        <Empty className="py-16">
+      {!error && !loading && rawItems.length > 0 && filteredItems.length === 0 && (
+        <Empty className="rounded-lg border py-14">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <Search />
             </EmptyMedia>
             <EmptyTitle>{tab === 'devices' ? '无匹配设备' : '无匹配会话'}</EmptyTitle>
-            <EmptyDescription>调整筛选条件后重试</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <Button variant="outline" size="xs" onClick={() => traa.setFilter('q', '')}>
@@ -312,7 +294,7 @@ export default function DevicesPage() {
         </Empty>
       )}
 
-      {!error && activeItems.length > 0 && tab === 'sessions' && filteredSessions.length > 0 && (
+      {!error && tab === 'sessions' && filteredSessions.length > 0 && (
         <div className="flex flex-col gap-3">
           <div className="overflow-hidden rounded-lg border">
             <Table>
@@ -323,7 +305,7 @@ export default function DevicesPage() {
                   <TableHead>设备</TableHead>
                   <TableHead>IP</TableHead>
                   <TableHead>最近活动</TableHead>
-                  <TableHead className="w-12 text-right" />
+                  <TableHead className="text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -347,7 +329,7 @@ export default function DevicesPage() {
                       <TableCell className="font-mono text-xs" onClick={(e) => e.stopPropagation()}>
                         {renderSubject(s)}
                       </TableCell>
-                      <TableCell className="max-w-[160px] truncate font-mono text-xs">
+                      <TableCell className="max-w-[200px] truncate font-mono text-xs">
                         {s.device || '—'}
                       </TableCell>
                       <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
@@ -357,30 +339,15 @@ export default function DevicesPage() {
                         {formatUnixTime(s.touched)}
                       </TableCell>
                       <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon-xs" aria-label="更多操作">
-                              <MoreHorizontal />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-36">
-                            <DropdownMenuGroup>
-                              <DropdownMenuItem onSelect={() => setDetail(s)}>
-                                查看详情
-                              </DropdownMenuItem>
-                            </DropdownMenuGroup>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuGroup>
-                              <DropdownMenuItem
-                                variant="destructive"
-                                onSelect={() => setDisconnectTarget(s)}
-                              >
-                                <PlugZap />
-                                断开会话
-                              </DropdownMenuItem>
-                            </DropdownMenuGroup>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          className="text-destructive hover:text-destructive"
+                          onClick={() => setDisconnectTarget(s)}
+                        >
+                          <PlugZap data-icon="inline-start" />
+                          断开
+                        </Button>
                       </TableCell>
                     </TableRow>
                   )
@@ -392,7 +359,7 @@ export default function DevicesPage() {
             <div className="flex justify-center">
               <Button
                 variant="outline"
-                size="xs"
+                size="sm"
                 disabled={loadingMore}
                 onClick={() => void reload(cursor, true)}
               >
@@ -404,7 +371,7 @@ export default function DevicesPage() {
         </div>
       )}
 
-      {!error && activeItems.length > 0 && tab === 'devices' && filteredDevices.length > 0 && (
+      {!error && tab === 'devices' && filteredDevices.length > 0 && (
         <div className="flex flex-col gap-3">
           <div className="overflow-hidden rounded-lg border">
             <Table>
@@ -436,9 +403,9 @@ export default function DevicesPage() {
                           className="h-auto p-0 font-mono text-foreground"
                           onClick={() => void traa.navigate('licenses', { search: d.license })}
                         >
-                          {maskSecret(d.key)}
+                          {d.key || '—'}
                         </Button>
-                        {showOwner && d.owner && (
+                        {d.owner && (
                           <Badge
                             variant="secondary"
                             className="cursor-pointer font-mono text-[11px]"
@@ -473,10 +440,10 @@ export default function DevicesPage() {
             </Table>
           </div>
           {cursor && (
-            <div className="flex justify-center pt-1">
+            <div className="flex justify-center">
               <Button
                 variant="outline"
-                size="xs"
+                size="sm"
                 disabled={loadingMore}
                 onClick={() => void reload(cursor, true)}
               >
@@ -488,15 +455,15 @@ export default function DevicesPage() {
         </div>
       )}
 
-      <Sheet open={Boolean(detail)} onOpenChange={(o) => !o && setDetail(null)}>
-        <SheetContent className="sm:max-w-[420px]">
-          <SheetHeader>
-            <SheetTitle>会话详情</SheetTitle>
-            {detail && <SheetDescription className="font-mono text-xs">{detail.id}</SheetDescription>}
-          </SheetHeader>
+      <Dialog open={Boolean(detail)} onOpenChange={(o) => !o && setDetail(null)}>
+        <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-[460px]">
+          <DialogHeader>
+            <DialogTitle>会话详情</DialogTitle>
+            {detail && <DialogDescription className="font-mono text-xs">{detail.id}</DialogDescription>}
+          </DialogHeader>
           {detail && (
-            <ScrollArea className="min-h-0 flex-1">
-              <div className="divide-y px-4 pb-6 text-xs">
+            <ScrollArea className="-mx-1 min-h-0 flex-1 px-1">
+              <div className="divide-y py-1 text-xs">
                 {[
                   ['状态', SESSION_STATUS_META[detail.status]?.label || detail.status],
                   ...(detail.tainted
@@ -508,7 +475,7 @@ export default function DevicesPage() {
                     : []),
                   ['会话 ID', detail.id],
                   ['关联主体', formatSessionSubject(detail)],
-                  ...(showOwner && detail.owner ? [['归属账号', detail.owner]] : []),
+                  ...(detail.owner ? [['归属账号', detail.owner]] : []),
                   ['设备', detail.device || '—'],
                   ['IP', detail.ip || '—'],
                   ['登录时间', formatUnixTime(detail.started, true)],
@@ -524,8 +491,8 @@ export default function DevicesPage() {
               </div>
             </ScrollArea>
           )}
-        </SheetContent>
-      </Sheet>
+        </DialogContent>
+      </Dialog>
 
       <ConfirmActionDialog
         open={Boolean(disconnectTarget)}

@@ -19,11 +19,13 @@ local function inspect(app)
         "ui/pages/overview.tsx",
         "ui/pages/licenses.tsx",
         "ui/pages/devices.tsx",
-        "ui/pages/settings.tsx",
+        "ui/pages/vars.tsx",
         "ui/lib/format.ts",
         "ui/components/IssueLicenseDialog.tsx",
         "ui/components/FormFields.tsx",
+        "ui/components/TrendLineChart.tsx",
         "backend/main.lua",
+        "backend/hooks.lua",
         "backend/auth.lua",
         "backend/calls.lua",
         "config.lua",
@@ -474,5 +476,170 @@ do
     assert(updated.path == base .. "hello.txt" and read(app, base .. "hello.txt") == "world")
     assert(apps.delete(app.id, app.revision))
     print("Chunked upload limits, transfer tokens, code checks and overwrite conflicts verified")
+end
+
+-- 声明式动作钩子（backend/hooks.lua）：422 试装校验、热重载生效、洋葱顺序、输入/响应改写、事务回滚、on_reject 与跨软件隔离。
+do
+    local hook_app = assert(apps.create("HookApp"))
+    local clean_app = assert(apps.create("CleanApp"))
+    local hooks_path = root(hook_app) .. "backend/hooks.lua"
+    local orig_hooks = read(hook_app, hooks_path)
+
+    -- 1. 非法 hooks 结构在保存试装阶段一律 422 拒绝，不影响旧版本
+    local bad_cases = {
+        'return "not-a-table"',
+        'return { internal = { before = { push = function() end } } }',
+        'return { unknown = { before = {} } }',
+        'return { public = { around = { login = function() end } } }',
+        'return { public = { before = { ["123bad"] = function() end } } }',
+        'return { public = { before = { login = 42 } } }',
+        'return { public = { before = { login = {} } } }',
+        'return { public = { before = { login = { function() end, "bad" } } } }',
+        (function()
+            local fns = {}
+            for i = 1, 17 do
+                fns[i] = "function() end"
+            end
+            return "return { public = { before = { login = { " .. table.concat(fns, ", ") .. " } } } }"
+        end)(),
+    }
+    for _, src in ipairs(bad_cases) do
+        local res, code = projects.save_file(hook_app.id, hooks_path, src, orig_hooks)
+        assert(not res and code == 422, "expected 422 for invalid hooks: " .. src)
+    end
+    assert(read(hook_app, hooks_path) == orig_hooks)
+
+    -- 2. 热保存有效 hooks，原实例立即生效
+    local live_hooks = [[
+return {
+    manage = {
+        before = {
+            issue = function(ctx)
+                if ctx.input.note == "blocked" then
+                    ctx.reject(403, "钩子拦截发卡")
+                end
+                ctx.input.note = (ctx.input.note or "") .. "[hooked]"
+            end,
+        },
+        after = {
+            issue = function(ctx, result)
+                result.hook_tag = ctx.scope .. ":" .. ctx.action
+                return result
+            end,
+        },
+    },
+    public = {
+        before = {
+            ["*"] = function(ctx)
+                ctx.input._trace = { "before:*" }
+                if ctx.input.deny_before then
+                    ctx.live.set("hook_reject_mark", { hits = 1 }, 60, true)
+                    ctx.reject(403, "维护模式拦截")
+                end
+            end,
+            login = {
+                function(ctx)
+                    ctx.input._trace[#ctx.input._trace + 1] = "before:login:1"
+                end,
+                function(ctx)
+                    ctx.input._trace[#ctx.input._trace + 1] = "before:login:2"
+                end,
+            },
+        },
+        after = {
+            login = {
+                function(ctx, result)
+                    ctx.input._trace[#ctx.input._trace + 1] = "after:login:1"
+                    result.custom_notice = "welcome"
+                end,
+                function(ctx, result)
+                    ctx.input._trace[#ctx.input._trace + 1] = "after:login:2"
+                end,
+            },
+            register = function(ctx, result)
+                if ctx.input.username == "rollback_user" then
+                    ctx.reject(409, "后置校验失败触发回滚")
+                end
+                result.welcomed = true
+            end,
+            ["*"] = function(ctx, result)
+                ctx.input._trace[#ctx.input._trace + 1] = "after:*"
+                result.hook_trace = ctx.input._trace
+                result.hook_scope_action = ctx.scope .. ":" .. ctx.action
+                return result
+            end,
+        },
+    },
+}
+]]
+    assert(projects.save_file(hook_app.id, hooks_path, live_hooks, orig_hooks))
+
+    -- 2a. manage.before 拦截与输入改写 + manage.after 响应扩展
+    local denied_issue, di_code, di_msg =
+        apps.invoke(hook_app.id, "issue", { card_type_id = "day", note = "blocked" })
+    assert(not denied_issue and di_code == 403 and di_msg == "钩子拦截发卡")
+    local issued = assert(apps.invoke(hook_app.id, "issue", { card_type_id = "day", note = "vip" }))
+    assert(issued.hook_tag == "manage:issue")
+    local listed = assert(apps.invoke(hook_app.id, "licenses", { search = issued.key })).items[1]
+    assert(listed.note == "vip[hooked]")
+
+    -- 2b. public.before 拦截 + on_reject 临时写入在回滚后仍持久化
+    local deny_login, dl_code, dl_msg = apps.public(
+        hook_app.id,
+        "login",
+        { key = issued.key, device = "d1", deny_before = true },
+        { ip = "198.51.100.1" }
+    )
+    assert(not deny_login and dl_code == 403 and dl_msg == "维护模式拦截")
+    local _, live_store = require("core.data").open(hook_app.id, require("clock").time())
+    assert(live_store.get("hook_reject_mark").hits == 1)
+
+    -- 2c. 洋葱顺序与响应改写：
+    -- before:* -> before:login:1 -> before:login:2 -> login -> after:login:1 -> after:login:2 -> after:*
+    local logged = assert(apps.public(
+        hook_app.id,
+        "login",
+        { key = issued.key, device = "d1" },
+        { ip = "198.51.100.1" }
+    ))
+    assert(logged.custom_notice == "welcome" and logged.hook_scope_action == "public:login")
+    assert(
+        #logged.hook_trace == 6
+            and logged.hook_trace[1] == "before:*"
+            and logged.hook_trace[2] == "before:login:1"
+            and logged.hook_trace[3] == "before:login:2"
+            and logged.hook_trace[4] == "after:login:1"
+            and logged.hook_trace[5] == "after:login:2"
+            and logged.hook_trace[6] == "after:*"
+    )
+    assert(apps.public(hook_app.id, "logout", {}, { ip = "198.51.100.1" }, logged.session))
+
+    -- 2d. public.after 拒绝时，主操作 register 写入的数据完整原子回滚
+    local rb_res, rb_code, rb_msg = apps.public(
+        hook_app.id,
+        "register",
+        { username = "rollback_user", password = "password123" },
+        { ip = "198.51.100.2" }
+    )
+    assert(not rb_res and rb_code == 409 and rb_msg == "后置校验失败触发回滚")
+    assert(#assert(apps.invoke(hook_app.id, "users", { search = "rollback_user" })).items == 0)
+    local ok_reg = assert(apps.public(
+        hook_app.id,
+        "register",
+        { username = "normal_user", password = "password123" },
+        { ip = "198.51.100.2" }
+    ))
+    assert(ok_reg.welcomed == true and ok_reg.hook_scope_action == "public:register")
+
+    -- 2e. 跨软件隔离：CleanApp 完全不受 HookApp 的 hooks 影响
+    local clean_card = assert(apps.invoke(clean_app.id, "issue", { card_type_id = "day", note = "raw" }))
+    assert(clean_card.hook_tag == nil)
+    local clean_row =
+        assert(apps.invoke(clean_app.id, "licenses", { search = clean_card.key })).items[1]
+    assert(clean_row.note == "raw")
+
+    assert(apps.delete(hook_app.id, hook_app.revision))
+    assert(apps.delete(clean_app.id, clean_app.revision))
+    print("Declarative Lua hooks (422 validation, hot-reload, onion order, rollback & isolation): OK")
 end
 print("Invalid modules rejected, project reload, scoped resources and single main.lua verified")

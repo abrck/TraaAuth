@@ -1,5 +1,3 @@
-import React from 'react'
-import { RefreshCw } from 'lucide-react'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -10,9 +8,7 @@ import {
   AlertDialogHeader,
   AlertDialogTitle
 } from '@/components/ui/alert-dialog'
-import { Button } from '@/components/ui/button'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
-import { cn } from '@/lib/utils'
 import { toRelativeResourcePath } from '@/lib/sandbox'
 import { selectEffectiveDark, useAppStore } from '@/store/useAppStore'
 import type { SoftwareSummary } from '@shared/types'
@@ -23,37 +19,17 @@ import { useResourceWorkspace } from './useResourceWorkspace'
 export function ResourceWorkspacePage({
   appId,
   app,
-  breadcrumb
+  refreshKey = 0
 }: {
   appId: string
   app?: SoftwareSummary
-  breadcrumb?: React.ReactNode
+  refreshKey?: number
 }) {
   const dark = useAppStore(selectEffectiveDark)
-  const ws = useResourceWorkspace(appId)
+  const ws = useResourceWorkspace(appId, refreshKey)
 
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden bg-background">
-      <div className="flex h-11 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-5">
-        <div className="flex min-w-0 items-center gap-1.5">
-          {breadcrumb ?? (
-            <span className="truncate text-sm font-medium text-foreground">
-              {app ? app.name : '资源管理器'}
-            </span>
-          )}
-        </div>
-        <Button
-          size="icon-xs"
-          variant="ghost"
-          aria-label="刷新"
-          title="刷新"
-          disabled={ws.treeLoading}
-          onClick={() => void ws.loadTree()}
-        >
-          <RefreshCw className={cn(ws.treeLoading && 'animate-spin')} />
-        </Button>
-      </div>
-
       <ResizablePanelGroup orientation="horizontal" className="min-h-0 flex-1">
         <ResizablePanel defaultSize="24%" minSize="16%" maxSize="42%">
           <ResourceTreePanel
@@ -117,7 +93,7 @@ export function ResourceWorkspacePage({
               <span className="font-mono">
                 {ws.deleteTarget ? toRelativeResourcePath(appId, ws.deleteTarget) : ''}
               </span>
-              ？受保护的入口文件无法删除。
+              ？
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

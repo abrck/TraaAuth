@@ -13,7 +13,6 @@ local function manage(op, fields)
 end
 local opts = {
     description = "",
-    auth_mode = "key",
     session_timeout = 120,
     verify_interval = 30,
     unbind_policy = "add",
@@ -50,27 +49,27 @@ local no_ct, no_ct_code = invoke("issue", {})
 assert(not no_ct and no_ct_code == 400)
 
 local ct_short = checked("save_card_type", {
-    name = "8位双设备天卡",
-    length = 8,
-    prefix = "P-",
+    name = "双设备天卡",
     hours = 24,
     max_devices = 2,
-    unbinds = 1,
 }).item
-local one = checked("issue", { card_type_id = ct_short.id })
+local one = checked("issue", {
+    card_type_id = ct_short.id,
+    length = 8,
+    prefix = "P-",
+    unbinds = 1,
+})
 assert(one.key:match("^P%-[A-Z2-9]+$") and #one.key == 8)
 for _, length in ipairs({ 7, 65 }) do
-    local result, status, reason = invoke("save_card_type", { name = "BadLen" .. length, length = length })
+    local result, status, reason =
+        invoke("issue", { card_type_id = ct_short.id, length = length })
     assert(not result and status == 400 and reason == "卡密长度需为 8–64 的整数")
 end
-local ct_qa = checked("save_card_type", {
-    name = "QA周卡",
+local custom = checked("issue", {
+    card_type_id = "week",
     length = 20,
     prefix = "QA-",
-    hours = 168,
-    max_devices = 1,
-}).item
-local custom = checked("issue", { card_type_id = ct_qa.id })
+})
 assert(custom.key:sub(1, 3) == "QA-" and #custom.key == 20)
 local custom_login = assert(public("login", { key = custom.key, device = "old" }))
 assert(public("logout", {}, here, custom_login.session))
@@ -150,13 +149,7 @@ do
         )
     end
     assert(checked("revoke", { id = named.id }).changed == 1)
-    local ct_m0 = checked("save_card_type", {
-        name = "无解绑月卡",
-        hours = 720,
-        max_devices = 1,
-        unbinds = 0,
-    }).item
-    local monthly = checked("issue", { card_type_id = ct_m0.id })
+    local monthly = checked("issue", { card_type_id = "month", unbinds = 0 })
     local login = assert(public("login", { key = monthly.key, device = "a" }))
     local session = login.session
     local before = box.info.lsn
@@ -198,17 +191,22 @@ do
             and forever_reason == "永久卡请先设置时长"
     )
     local invalid, invalid_status, invalid_reason =
-        invoke("edit_license", { id = monthly.id, adjust = "permanent" })
+        invoke("edit_license", { id = monthly.id, adjust = "invalid", amount = 24 })
     assert(
         not invalid
             and invalid_status == 400
-            and invalid_reason == "调整小时数需为 1–876000 的整数"
+            and invalid_reason == "时长调整无效"
     )
+    local to_perm = checked("issue", { card_type_id = "month" })
+    assert(checked("edit_license", { id = to_perm.id, adjust = "permanent" }).changed == 1)
+    local perm_row = checked("licenses", { search = to_perm.id }).items[1]
+    assert(perm_row.permanent == true and perm_row.hours == nil and perm_row.expires == nil)
     local forever = assert(public("login", { key = permanent.key, device = "a" }))
     assert(not forever.expires and public("logout", {}, here, forever.session))
-    local past = math.floor(clock.time()) - 3600
+    local now_ts = math.floor(clock.time())
+    local past = now_ts - 3600
     local expired_card = checked("issue", { card_type_id = "month" })
-    local records = require("core.data").open(app.id, clock.time())
+    local records = require("core.data").open(app.id, now_ts)
     local rec = assert(records.get("license:" .. expired_card.id))
     rec.activated = past - 86400
     rec.expires = past
@@ -216,7 +214,7 @@ do
     local expired = checked("licenses", { search = expired_card.id }).items[1]
     assert(expired.status == "expired")
     local extended = renew(expired_card, 24)
-    assert(extended.expires == past + 86400 and extended.status == "active")
+    assert(extended.expires >= now_ts + 86400 - 2 and extended.status == "active")
     print(
         "Unchanged, note, session check, ban, renewal, unused, active, expired, "
             .. "and permanent edit OK"
@@ -231,18 +229,10 @@ do
         name = "双设备月卡",
         hours = 720,
         max_devices = 2,
-        unbinds = 2,
     }).item
     local ct_perm2 = checked("save_card_type", {
         name = "双设备永久卡",
         max_devices = 2,
-        unbinds = 2,
-    }).item
-    local ct_cool = checked("save_card_type", {
-        name = "冷却测试卡",
-        hours = 720,
-        max_devices = 1,
-        unbinds = 3,
     }).item
     local function verify(policy, timed, effect, delta)
         opts.unbind_policy = policy
@@ -250,7 +240,8 @@ do
             "edit",
             { id = app.id, revision = app.revision, name = "Unbind", settings = opts }
         )
-        local card = checked("issue", { card_type_id = timed and ct_timed2.id or ct_perm2.id })
+        local card =
+            checked("issue", { card_type_id = timed and ct_timed2.id or ct_perm2.id, unbinds = 2 })
         local function read()
             return checked("licenses", { search = card.key }).items[1]
         end
@@ -263,7 +254,7 @@ do
             end
         end
         assert(device.uses == 1)
-        assert(device.unbind_effect == effect and read().unbind_effect == effect)
+        assert(device.unbind_effect == effect)
         checked("unbind", { id = card.id, device = device.device })
         local after = read()
         local alive = 0
@@ -304,7 +295,7 @@ do
         "edit",
         { id = app.id, revision = app.revision, name = "Unbind", settings = opts }
     )
-    local cool_card = checked("issue", { card_type_id = ct_cool.id })
+    local cool_card = checked("issue", { card_type_id = "month", unbinds = 3 })
     local cool_s1 = assert(public("login", { key = cool_card.key, device = "d1" }))
     assert(public("unbind", {}, here, cool_s1.session).remaining == 2)
     local cool_s2 = assert(public("login", { key = cool_card.key, device = "d2" }))
@@ -495,7 +486,6 @@ do
         name = "Clear settings",
         settings = {
             description = "clear",
-            auth_mode = "key",
             session_timeout = 120,
             verify_interval = 20,
             unbind_policy = "add",
@@ -519,38 +509,43 @@ do
     print("Clearing optional settings resets defaults: OK")
 end
 
--- A3: 卡种管理（预置标准卡种/新建/编辑/启停联动拦截/删除不删卡）+ 功能权益（单一来源归属卡种）+ 扩展元数据。
+-- A3: 卡种管理（预置标准卡种/新建/编辑/license_count 统计/启停联动拦截/删除不删卡）+ 功能权益（单一来源归属卡种）。
 do
     local batch_app = app
     app = manage("create", { name = "CardTypes and Entitlements" })
     local ct = checked("save_card_type", {
         name = "专业版月卡",
         hours = 720,
-        prefix = "PRO-",
-        length = 16,
         max_devices = 2,
-        unbinds = 3,
         entitlements = { "export_4k", "ai_assist" },
-        note = "标准月卡说明",
     }).item
-    assert(ct.id and ct.enabled == true)
+    assert(ct.id and ct.enabled == true and ct.prefix == nil and ct.length == nil and ct.note == nil)
     local dup, dup_code = invoke("save_card_type", { name = "专业版月卡" })
     assert(not dup and dup_code == 409)
     local ct_list = checked("card_types", {})
     assert(#ct_list.items == 5)
 
-    -- 按卡种发卡自动继承卡种规则，不污染单卡备注，并可附带 metadata
+    -- 发卡侧独立控制卡密前缀、长度、解绑次数与备注，卡种只管授权套餐核心规格
     local pro_card = checked("issue", {
         card_type_id = ct.id,
-        metadata = { seat = 5, plan = "monthly" },
+        prefix = "PRO-",
+        length = 16,
+        unbinds = 3,
     })
     assert(pro_card.key:sub(1, 4) == "PRO-" and #pro_card.key == 16)
     local pro_row = checked("licenses", { search = pro_card.key }).items[1]
-    assert(not pro_row.note or pro_row.note == "")
+    assert(pro_row.unbinds == 3 and (not pro_row.note or pro_row.note == ""))
+    local ct_after_issue = checked("card_types", {}).items
+    local found_count
+    for _, item in ipairs(ct_after_issue) do
+        if item.id == ct.id then
+            found_count = item.license_count
+        end
+    end
+    assert(found_count == 1)
     local login_res = assert(public("login", { key = pro_card.key, device = "pro-dev" }))
     assert(login_res.card_type_id == ct.id)
     assert(#login_res.entitlements == 2 and login_res.entitlements[1] == "export_4k")
-    assert(login_res.metadata and login_res.metadata.seat == 5)
 
     -- 编辑卡种名称与功能权益后，卡密列表与后续登录立即反映最新卡种权益（单一来源）
     checked("save_card_type", {
@@ -559,7 +554,6 @@ do
         hours = 720,
         max_devices = 2,
         entitlements = { "all_features" },
-        note = "更新备注",
     })
     local by_type = checked("licenses", { card_type_id = ct.id })
     assert(#by_type.items == 1 and by_type.items[1].card_type_name == "旗舰月卡")
@@ -581,8 +575,8 @@ do
     assert(#login_after.entitlements == 1 and login_after.entitlements[1] == "all_features")
     assert(public("logout", {}, here, login_after.session))
 
-    -- 改卡种后权益实时跟随卡种；改 max_devices=0 清理已有绑定设备与索引
-    checked("edit_license", { id = pro_card.id, card_type_id = "day", max_devices = 0 })
+    -- 改卡种后权益实时跟随卡种；切为 unlimited 清理已有绑定设备与索引
+    checked("edit_license", { id = pro_card.id, card_type_id = "day", seat_mode = "unlimited" })
     assert(#checked("devices", { license = pro_card.id }).items == 0)
     assert(#checked("devices", {}).items == 0)
     local switched_login = assert(public("login", { key = pro_card.key, device = "pro-dev-2" }))
@@ -595,7 +589,7 @@ do
     assert(#checked("card_types", {}).items == 4)
     assert(public("login", { key = del_card.key, device = "pro-dev" }))
     app = batch_app
-    print("A3 card types (seeded/CRUD/disable-block/safe-delete), entitlements and metadata: OK")
+    print("A3 card types (seeded/CRUD/disable-block/safe-delete) and entitlements: OK")
 end
 
 -- A5: 软件环境变量（internal/auth/public 三档权限 + 启停开关 + 软件 Lua 脚本 ctx.var() 全量直读）。
@@ -670,28 +664,40 @@ do
     print("A5 env vars (internal/auth/public scopes, toggle & Lua ctx.var direct read): OK")
 end
 
--- 统一身份与授权模型：auth_mode 三模式、不限设备(0)、AuthN/AuthZ 解耦、同规格续期防白嫖、封卡/停用卡种联动、防爆破。
+-- 统一身份与授权模型：卡密直登与账号密码天然共存、卡种/单卡 require_user、不限席位、AuthN/AuthZ 解耦、同规格续期防白嫖、封卡/停用卡种联动、防爆破。
 do
     local batch_app = app
-    -- 1. 认证模式与注册策略校验：非法枚举必须拒绝
+    -- 1. 注册策略校验：非法枚举必须拒绝
     for _, bad in ipairs({
-        { auth_mode = "anonymous" },
-        { auth_mode = 123 },
         { register_policy = "invite" },
+        { register_policy = 123 },
     }) do
-        local res, code = apps.create("Bad Mode", bad)
+        local res, code = apps.create("Bad Policy", bad)
         assert(not res and code == 400)
     end
 
-    -- 2. 不限设备（max_devices = 0）跳过设备指纹绑定，允许任意设备登录
+    -- 2. 不限席位（seat_mode = "unlimited"）跳过设备指纹绑定；node_locked 传 max_devices = 0 与非法 require_user 严格拒绝
     app = manage("create", {
         name = "Unlimited Device Card",
-        settings = { auth_mode = "key" },
+        settings = {},
     })
+    local bad_zero, bz_code = invoke("save_card_type", {
+        name = "非法零设备",
+        hours = 168,
+        seat_mode = "node_locked",
+        max_devices = 0,
+    })
+    assert(not bad_zero and bz_code == 400)
+    local bad_req_user, bru_code = invoke("save_card_type", {
+        name = "非法账号限定",
+        hours = 168,
+        require_user = "yes",
+    })
+    assert(not bad_req_user and bru_code == 400)
     local ct_unlim = checked("save_card_type", {
         name = "不限设备周卡",
         hours = 168,
-        max_devices = 0,
+        seat_mode = "unlimited",
     }).item
     local unlim_card = checked("issue", { card_type_id = ct_unlim.id })
     local u1 = assert(public("login", { key = unlim_card.key, device = "d-1" }))
@@ -701,32 +707,16 @@ do
     assert(public("logout", {}, here, u1.session))
     assert(public("logout", {}, here, u2.session))
     assert(public("logout", {}, here, u3.session))
-    print("auth_mode validation, max_devices=0 unlimited & legacy removal: OK")
+    print("register_policy/require_user validation & unlimited seat_mode: OK")
 
-    -- 3. AuthN -> auth_token -> claim_license -> unbind -> login 全链路 + 多卡优先级 + 改密踢会话
+    -- 3. AuthN -> auth_token -> claim_license -> unbind -> login 全链路 + require_user 仅限账号卡 + 改密踢会话
     app = manage("create", {
         name = "Unified User+License App",
         settings = {
-            auth_mode = "key",
             register_policy = "disabled",
         },
     })
-    -- 未开启 password 时拒绝注册与认证
-    local r_deny, r_code = public("register", { username = "alice", password = "password123" })
-    assert(not r_deny and r_code == 403)
-    local a_deny, a_code = public("authenticate", { username = "alice", password = "password123" })
-    assert(not a_deny and a_code == 403)
-
-    -- 切换为纯 password 模式 + disabled 注册
-    app = manage("edit", {
-        id = app.id,
-        revision = app.revision,
-        name = app.name,
-        settings = {
-            auth_mode = "password",
-            register_policy = "disabled",
-        },
-    })
+    -- register_policy = disabled 时禁止自助注册
     local dis_reg, dis_code = public("register", { username = "alice", password = "password123" })
     assert(not dis_reg and dis_code == 403)
 
@@ -741,24 +731,60 @@ do
         name = "Pro卡种",
         hours = 24,
         max_devices = 1,
-        unbinds = 2,
+        require_user = true,
         entitlements = { "export_4k", "ai" },
     }).item
+    assert(ct_pro.require_user == true)
     local ct_basic = checked("save_card_type", {
         name = "Basic卡种",
         hours = 24,
         max_devices = 1,
-        unbinds = 1,
         entitlements = { "basic" },
     }).item
+    assert(ct_basic.require_user == false)
 
-    local pro_c1 = checked("issue", { card_type_id = ct_pro.id })
-    local pro_c2 = checked("issue", { card_type_id = ct_pro.id })
+    local pro_c1 = checked("issue", { card_type_id = ct_pro.id, unbinds = 2 })
+    local pro_c2 = checked("issue", { card_type_id = ct_pro.id, unbinds = 2 })
     local basic_c1 = checked("issue", { card_type_id = ct_basic.id })
+    assert(checked("licenses", { search = pro_c1.key }).items[1].require_user == true)
+    assert(checked("licenses", { search = basic_c1.key }).items[1].require_user == false)
 
-    -- 纯 password 模式拒绝卡密直登
-    local dd, dd_code = public("login", { key = pro_c1.key, device = "dev1" })
-    assert(not dd and dd_code == 403)
+    -- 开启 require_user 的卡种签发的卡密禁止 key 直登
+    local dd, dd_code, dd_msg = public("login", { key = pro_c1.key, device = "dev1" })
+    assert(not dd and dd_code == 403 and dd_msg:find("仅限绑定账号", 1, true))
+
+    -- 同软件下普通无主卡密天然可 key 直登；单卡 edit_license 开启 require_user 后立即踢出并禁止 key 直登
+    local free_card = checked("issue", { card_type_id = ct_basic.id })
+    local free_sess = assert(public("login", { key = free_card.key, device = "free-dev" }))
+    assert(free_sess.method == "key")
+    checked("edit_license", { id = free_card.id, require_user = true })
+    assert(not apps.push(app.id, free_sess.session, here))
+    local free_deny, fd_code, fd_msg = public("login", { key = free_card.key, device = "free-dev" })
+    assert(not free_deny and fd_code == 403 and fd_msg:find("仅限绑定账号", 1, true))
+    assert(checked("licenses", { search = free_card.key }).items[1].require_user == true)
+
+    -- 卡种层动态开启 require_user 实时联动拦截已有无主直登会话，关闭后恢复
+    local ct_live_card = checked("issue", { card_type_id = ct_basic.id })
+    local ct_live_sess = assert(public("login", { key = ct_live_card.key, device = "live-dev" }))
+    checked("save_card_type", {
+        id = ct_basic.id,
+        name = ct_basic.name,
+        hours = ct_basic.hours,
+        max_devices = ct_basic.max_devices,
+        require_user = true,
+        entitlements = ct_basic.entitlements,
+    })
+    assert(not apps.push(app.id, ct_live_sess.session, here))
+    local ct_deny, ctd_code = public("login", { key = ct_live_card.key, device = "live-dev" })
+    assert(not ct_deny and ctd_code == 403)
+    checked("save_card_type", {
+        id = ct_basic.id,
+        name = ct_basic.name,
+        hours = ct_basic.hours,
+        max_devices = ct_basic.max_devices,
+        require_user = false,
+        entitlements = ct_basic.entitlements,
+    })
 
     local reg = assert(public("register", { username = "Alice", password = "password123" }))
     assert(reg.registered == true and reg.username == "Alice" and reg.id == "alice")
@@ -896,13 +922,12 @@ do
     assert(not old_pw and op_code == 401)
     assert(public("authenticate", { username = "alice", password = "newpassword456" }).auth_token)
 
-    -- 7. 混合模式（mixed）与 require_key 注册：已归属账号的卡密禁止走 key 直登
+    -- 7. require_key 注册与双通道共存：已归属账号的卡密禁止走 key 直登，普通无主卡密可直登
     app = manage("edit", {
         id = app.id,
         revision = app.revision,
         name = app.name,
         settings = {
-            auth_mode = "mixed",
             register_policy = "require_key",
         },
     })
@@ -993,4 +1018,277 @@ do
 
     app = batch_app
     print("Unified User 1..N License model, AuthN/AuthZ, Claim/Renew, Security & CRUD: OK")
+end
+
+-- 概览聚合、日期过滤与趋势分桶校验。
+do
+    local clock = require("clock")
+    local batch_app = app
+    app = manage("create", {
+        name = "Dashboard Analytics",
+        settings = {
+            register_policy = "open",
+        },
+    })
+
+    -- 非法日期与时区参数必须返回 400
+    for _, bad in ipairs({
+        { days = 0 },
+        { days = 366 },
+        { days = 7.5 },
+        { offset = 900 },
+        { offset = -800 },
+        { from = "2026-05-10", to = "2026-05-01" },
+        { from = "2026-02-30", to = "2026-03-01" },
+        { from = "2025-01-01", to = "2026-01-02" },
+        { from = "2026-05-01" },
+    }) do
+        local res, code = invoke("dashboard", bad)
+        assert(not res and code == 400, "expected 400 for invalid dashboard input")
+    end
+
+    local now = math.floor(clock.time())
+    local today_card = checked("issue", { card_type_id = "day" })
+    local week_card = checked("issue", { card_type_id = "week" })
+    local prev_card = checked("issue", { card_type_id = "month" })
+    checked("issue", { card_type_id = "permanent" })
+
+    -- 登录激活今日卡与周卡（两者均在 7 天内到期）
+    local s_today = assert(public("login", { key = today_card.key, device = "dash-dev-1" }))
+    local s_week = assert(public("login", { key = week_card.key, device = "dash-dev-2" }))
+    assert(public("logout", {}, here, s_week.session))
+
+    -- 回写 prev_card 到 10 天前（落在 7 天窗口的前一对比周期）
+    local records = require("core.data").open(app.id, now)
+    local prev_rec = assert(records.get("license:" .. prev_card.id))
+    prev_rec.created = now - 10 * 86400
+    prev_rec.activated = now - 10 * 86400
+    prev_rec.expires = now + 20 * 86400
+    records.set("license:" .. prev_card.id, prev_rec)
+
+    assert(public("register", { username = "dash_u1", password = "password123" }))
+    assert(public("register", { username = "dash_u2", password = "password123" }))
+
+    local d7 = checked("dashboard", { days = 7, offset = 480 })
+    assert(d7.total == 4 and d7.activated_count == 3 and d7.sessions == 1)
+    assert(d7.online_licenses == 1 and d7.expiring_7d == 2 and d7.users_total == 2)
+    assert(d7.status.active == 3 and d7.status.unused == 1)
+    assert(d7.range.days == 7 and #d7.series == 7)
+    assert(d7.period.created == 3 and d7.period.activated == 2 and d7.period.users == 2)
+    assert(d7.period.prev_created == 1 and d7.period.prev_activated == 1)
+    assert(d7.period.today_created == 3 and d7.period.today_activated == 2 and d7.period.today_users == 2)
+
+    -- 自定义 from/to 仅查询今日单日
+    local d1 = checked("dashboard", { from = d7.range.today, to = d7.range.today, offset = 480 })
+    assert(d1.range.days == 1 and #d1.series == 1 and d1.series[1].day == d7.range.today)
+    assert(d1.series[1].created == 3 and d1.series[1].activated == 2 and d1.series[1].users == 2)
+
+    assert(public("logout", {}, here, s_today.session))
+    app = batch_app
+    print("Dashboard range filter, trend series and deltas: OK")
+end
+
+-- 企业级授权模型：浮动并发席位(floating)、多用户团队共享(members + max_users)、筛选/成员搜索/整卡断线。
+do
+    local batch_app = app
+    app = manage("create", {
+        name = "Enterprise Licensing",
+        settings = {
+            register_policy = "open",
+        },
+    })
+
+    -- 1. 参数校验：非法 seat_mode、非 unlimited 传 max_devices=0 与超范围 max_users 返回 400
+    local bad_mode, bm_code = invoke("save_card_type", {
+        name = "非法模式",
+        seat_mode = "cluster",
+        max_devices = 2,
+    })
+    assert(not bad_mode and bm_code == 400)
+    local bad_float_zero, bfz_code = invoke("save_card_type", {
+        name = "非法浮动零席位",
+        seat_mode = "floating",
+        max_devices = 0,
+    })
+    assert(not bad_float_zero and bfz_code == 400)
+    local bad_users, bu_code = invoke("issue", {
+        card_type_id = "month",
+        max_users = 501,
+    })
+    assert(not bad_users and bu_code == 400)
+
+    -- 2. 创建浮动并发席位卡种（2 并发席位、基础权益 core + floating_pool），发卡时配置团队成员上限 max_users = 3
+    local ct_team = checked("save_card_type", {
+        name = "企业浮动团队版",
+        hours = 720,
+        seat_mode = "floating",
+        max_devices = 2,
+        entitlements = { "core", "floating_pool" },
+    }).item
+    assert(ct_team.seat_mode == "floating" and ct_team.max_devices == 2 and ct_team.max_users == nil)
+
+    local float_card = checked("issue", {
+        card_type_id = ct_team.id,
+        max_users = 3,
+    })
+    local float_row = checked("licenses", { search = float_card.key }).items[1]
+    assert(float_row and float_row.seat_mode == "floating" and float_row.max_users == 3)
+
+    -- 3. 浮动并发席位：2 台并发成功、第 3 台 409 满额、不写入设备绑定表、批量 unbind 跳过不误踢、退出即归还、不支持 unbind
+    local fs1 = assert(public("login", { key = float_card.key, device = "ws-a" }))
+    assert(fs1.seat_mode == "floating" and #fs1.entitlements == 2)
+    local fs2 = assert(public("login", { key = float_card.key, device = "ws-b" }))
+    assert(fs2.seat_mode == "floating")
+    local fs3, fs3_code, fs3_msg = public("login", { key = float_card.key, device = "ws-c" })
+    assert(not fs3 and fs3_code == 409 and fs3_msg:find("并发席位已满", 1, true))
+    assert(#checked("devices", { license = float_card.id }).items == 0)
+
+    -- 管理端 unbind 对浮动卡静默跳过且不误断在线会话
+    assert(checked("unbind", { ids = { float_card.id } }).changed == 0)
+    assert(apps.push(app.id, fs1.session, here))
+
+    local ub_err, ub_code = public("unbind", {}, here, fs1.session)
+    assert(not ub_err and ub_code == 400)
+
+    -- 释放 1 个席位后第 3 台立即借出成功
+    assert(public("logout", {}, here, fs1.session))
+    local fs3_ok = assert(public("login", { key = float_card.key, device = "ws-c" }))
+    assert(fs3_ok.seat_mode == "floating")
+
+    -- disconnect 支持按 license 一键断开该卡全部在线会话
+    local dc = checked("disconnect", { license = float_card.id })
+    assert(dc.closed == true and dc.count == 2)
+    assert(not apps.push(app.id, fs2.session, here))
+    assert(not apps.push(app.id, fs3_ok.session, here))
+
+    -- 4. 多用户团队共享授权：主账号 + 共享成员自助/管理分配、上限 409、非 owner 403、精准踢会话、删成员清理引用
+    assert(public("register", { username = "lead", password = "password123" }))
+    assert(public("register", { username = "dev1", password = "password123" }))
+    assert(public("register", { username = "dev2", password = "password123" }))
+    assert(public("register", { username = "dev3", password = "password123" }))
+
+    checked("edit_license", { id = float_card.id, owner = "lead" })
+    local lead_auth = assert(public("authenticate", { username = "lead", password = "password123" }))
+    local dev1_auth = assert(public("authenticate", { username = "dev1", password = "password123" }))
+
+    -- 非 owner 禁止调用 public.assign_member
+    local non_owner, no_code = public("assign_member", {
+        auth_token = dev1_auth.auth_token,
+        license_id = float_card.id,
+        username = "dev2",
+    })
+    assert(not non_owner and no_code == 403)
+
+    -- lead 分配 dev1 与 dev2，第 3 名成员 dev3 触发 max_users=3（1主+2成员）上限 409
+    local as1 = assert(public("assign_member", {
+        auth_token = lead_auth.auth_token,
+        license_id = float_card.id,
+        username = "dev1",
+    }))
+    assert(#as1.license.members == 1 and as1.license.members[1] == "dev1")
+    local as2 = assert(public("assign_member", {
+        auth_token = lead_auth.auth_token,
+        license_id = float_card.id,
+        username = "dev2",
+    }))
+    assert(#as2.license.members == 2)
+    local as3, as3_code = public("assign_member", {
+        auth_token = lead_auth.auth_token,
+        license_id = float_card.id,
+        username = "dev3",
+    })
+    assert(not as3 and as3_code == 409)
+
+    -- 卡密列表支持按 seat_mode 筛选与按共享成员用户名搜索
+    local by_member = checked("licenses", { search = "dev1", seat_mode = "floating" })
+    assert(#by_member.items == 1 and by_member.items[1].id == float_card.id)
+    assert(#checked("licenses", { search = "dev1", seat_mode = "node_locked" }).items == 0)
+
+    -- 共享成员 authenticate 可见共享授权且 access_role == "member"，login 返回 role == "member"
+    local dev1_auth2 = assert(public("authenticate", { username = "dev1", password = "password123" }))
+    assert(#dev1_auth2.licenses == 1 and dev1_auth2.licenses[1].access_role == "member")
+    local dev1_sess = assert(public("login", {
+        method = "password",
+        auth_token = dev1_auth2.auth_token,
+        license_id = float_card.id,
+        device = "dev1-pc",
+    }))
+    assert(dev1_sess.role == "member" and dev1_sess.owner == "dev1" and dev1_sess.seat_mode == "floating")
+
+    local dev2_sess = assert(public("login", {
+        username = "dev2",
+        password = "password123",
+        license_id = float_card.id,
+        device = "dev2-pc",
+    }))
+    assert(dev2_sess.role == "member")
+
+    -- 2 个浮动席位已满，lead 自己再登返回 409
+    local lead_full, lf_code = public("login", {
+        method = "password",
+        auth_token = lead_auth.auth_token,
+        license_id = float_card.id,
+        device = "lead-pc",
+    })
+    assert(not lead_full and lf_code == 409)
+
+    -- 移出 dev1 后精准踢掉 dev1 会话，但 dev2 会话不受影响，且释放出 1 个席位供 lead 登录
+    local rm1 = assert(public("remove_member", {
+        auth_token = lead_auth.auth_token,
+        license_id = float_card.id,
+        username = "dev1",
+    }))
+    assert(not rm1.license.members or #rm1.license.members == 1)
+    assert(not apps.push(app.id, dev1_sess.session, here))
+    assert(apps.push(app.id, dev2_sess.session, here))
+
+    local lead_sess = assert(public("login", {
+        method = "password",
+        auth_token = lead_auth.auth_token,
+        license_id = float_card.id,
+        device = "lead-pc",
+    }))
+    assert(lead_sess.role == "owner")
+    assert(public("logout", {}, here, lead_sess.session))
+    assert(public("logout", {}, here, dev2_sess.session))
+
+    -- 5. 管理端 assign_member / remove_member + 删除成员用户自动清理共享引用
+    local m_add = checked("assign_member", { license_id = float_card.id, username = "dev1" })
+    assert(#m_add.members == 2)
+    assert(#checked("user_detail", { id = "dev1" }).licenses == 1)
+    assert(checked("user_detail", { id = "dev1" }).licenses[1].access_role == "member")
+
+    checked("delete_user", { id = "dev1" })
+    local after_del_card = checked("licenses", { search = float_card.key }).items[1]
+    assert(after_del_card and #after_del_card.members == 1 and after_del_card.members[1] == "dev2")
+
+    -- 无 owner 但有 members 时同样禁止 key 直登
+    checked("edit_license", { id = float_card.id, owner = "" })
+    local key_blocked, kb_code = public("login", { key = float_card.key, device = "rogue" })
+    assert(not key_blocked and kb_code == 403)
+    checked("remove_member", { license_id = float_card.id, username = "dev2" })
+
+    -- 6. 修改卡种基础权益后实时同步（单一来源）
+    checked("save_card_type", {
+        id = ct_team.id,
+        name = "企业浮动团队版",
+        hours = 720,
+        seat_mode = "floating",
+        max_devices = 2,
+        entitlements = { "core_v2" },
+    })
+    local synced_login = assert(public("login", { key = float_card.key, device = "ws-sync" }))
+    assert(#synced_login.entitlements == 1 and synced_login.entitlements[1] == "core_v2")
+    assert(public("logout", {}, here, synced_login.session))
+
+    -- 7. node_locked 切为 floating 自动清理硬件绑定记录
+    local nl_card = checked("issue", { card_type_id = "month" })
+    local nl_sess = assert(public("login", { key = nl_card.key, device = "hw-1" }))
+    assert(public("logout", {}, here, nl_sess.session))
+    assert(#checked("devices", { license = nl_card.id }).items == 1)
+    checked("edit_license", { id = nl_card.id, seat_mode = "floating", max_devices = 2 })
+    assert(#checked("devices", { license = nl_card.id }).items == 0)
+
+    app = batch_app
+    print("Enterprise licensing (floating seats, team members, filter/disconnect): OK")
 end

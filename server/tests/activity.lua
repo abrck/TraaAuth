@@ -11,7 +11,6 @@ local apps = require("apps")
 local function create(name)
     return assert(apps.create(name, {
         description = "",
-        auth_mode = "key",
         verify_interval = 1,
         session_timeout = 15,
     }))
@@ -100,9 +99,8 @@ local ct_a = assert(invoke(a, "save_card_type", {
     name = "双设备天卡",
     hours = 24,
     max_devices = 2,
-    unbinds = 3,
 })).item
-local card = assert(invoke(a, "issue", { card_type_id = ct_a.id }))
+local card = assert(invoke(a, "issue", { card_type_id = ct_a.id, unbinds = 3 }))
 local other = login(b, assert(invoke(b, "issue", { card_type_id = "permanent" })), "first")
 local first = login(a, card, "first")
 local first_id, initial = next(sessions(a, 1))

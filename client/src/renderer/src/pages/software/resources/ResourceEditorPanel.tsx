@@ -1,6 +1,5 @@
-import React, { useMemo } from 'react'
-import { ChevronRight, Columns2, Download, File, FileCode2, Save, X } from 'lucide-react'
-import { toast } from 'sonner'
+import { useMemo } from 'react'
+import { Columns2, Download, File, FileCode2, Save, X } from 'lucide-react'
 import { CodeEditor } from '@/components/editor/CodeEditor'
 import { Button } from '@/components/ui/button'
 import {
@@ -14,8 +13,8 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
-import { copyText, formatBytes } from '@/lib/format'
-import { isSoftwarePageFile, parseSoftwarePageMeta, toRelativeResourcePath } from '@/lib/sandbox'
+import { formatBytes } from '@/lib/format'
+import { isSoftwarePageFile, parseSoftwarePageMeta } from '@/lib/sandbox'
 import { SoftwarePageView } from '@/pages/software/SoftwarePageView'
 import type { SoftwareSummary } from '@shared/types'
 import { entryBaseName, renderFileIcon, type OpenTab } from './treeUtils'
@@ -67,13 +66,14 @@ export function ResourceEditorPanel({
     activeTab && !activeTab.binary && !activeTab.large && activeTab.draft !== activeTab.original
   )
 
-  const breadcrumbSegments = useMemo(() => {
-    if (!activeTab) return []
-    const rel = activeTab.path.startsWith(rootPrefix)
-      ? activeTab.path.slice(rootPrefix.length)
-      : activeTab.path
-    return rel.split('/').filter(Boolean)
-  }, [activeTab, rootPrefix])
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const tab of tabs) {
+      const name = entryBaseName(tab.path)
+      counts.set(name, (counts.get(name) || 0) + 1)
+    }
+    return new Set(Array.from(counts.entries()).filter(([, c]) => c > 1).map(([n]) => n))
+  }, [tabs])
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-background">
@@ -83,11 +83,18 @@ export function ResourceEditorPanel({
             const isActive = tab.path === activePath
             const dirty = !tab.binary && !tab.large && tab.draft !== tab.original
             const name = entryBaseName(tab.path)
+            const rel = tab.path.startsWith(rootPrefix)
+              ? tab.path.slice(rootPrefix.length)
+              : tab.path
+            const parentHint = duplicateNames.has(name)
+              ? rel.split('/').slice(-2, -1)[0] || ''
+              : ''
             return (
               <div
                 key={tab.path}
                 role="tab"
                 aria-selected={isActive}
+                title={rel}
                 onClick={() => onSelectTab(tab.path)}
                 onMouseDown={(e) => {
                   if (e.button === 1) {
@@ -104,6 +111,11 @@ export function ResourceEditorPanel({
               >
                 {renderFileIcon(name)}
                 <span className="max-w-[160px] truncate">{name}</span>
+                {parentHint && (
+                  <span className="max-w-[90px] truncate text-[11px] font-normal text-muted-foreground/75">
+                    {parentHint}
+                  </span>
+                )}
                 <Button
                   type="button"
                   variant="ghost"
@@ -179,42 +191,6 @@ export function ResourceEditorPanel({
         )}
       </div>
 
-      {activeTab && (
-        <div className="flex h-7 shrink-0 items-center justify-between border-b border-border/40 bg-background px-3.5 text-[11px] text-muted-foreground/80">
-          <Button
-            type="button"
-            variant="ghost"
-            size="xs"
-            title="点击复制相对路径"
-            onClick={async () => {
-              const rel = app ? toRelativeResourcePath(app.id, activeTab.path) : activeTab.path
-              if (await copyText(rel)) toast.success('已复制路径')
-            }}
-            className="-ml-2 h-6 min-w-0 gap-1 px-2 font-mono text-[11px] font-normal text-muted-foreground hover:text-foreground"
-          >
-            {breadcrumbSegments.map((seg, i) => (
-              <React.Fragment key={`${seg}-${i}`}>
-                {i > 0 && <ChevronRight className="size-3 shrink-0 opacity-45" />}
-                <span
-                  className={
-                    i === breadcrumbSegments.length - 1 ? 'text-foreground/90' : 'truncate'
-                  }
-                >
-                  {seg}
-                </span>
-              </React.Fragment>
-            ))}
-          </Button>
-          <span className="shrink-0 font-mono text-[10px] opacity-70">
-            {activeTab.binary
-              ? formatBytes(activeTab.size)
-              : isPreviewablePage
-                ? '页面源码 · 保存热刷新'
-                : 'UTF-8 · Ctrl+S 保存'}
-          </span>
-        </div>
-      )}
-
       {!activeTab ? (
         <Empty className="flex-1 border-none">
           <EmptyHeader>
@@ -222,11 +198,6 @@ export function ResourceEditorPanel({
               <FileCode2 />
             </EmptyMedia>
             <EmptyTitle>选择左侧文件开始编辑</EmptyTitle>
-            <EmptyDescription>
-              编辑 <code className="font-mono">config.lua</code>、
-              <code className="font-mono">backend/</code> 或{' '}
-              <code className="font-mono">ui/pages/</code> 源码，保存即动态生效
-            </EmptyDescription>
           </EmptyHeader>
         </Empty>
       ) : activeTab.loading ? (
@@ -251,11 +222,7 @@ export function ResourceEditorPanel({
               <File />
             </EmptyMedia>
             <EmptyTitle className="font-mono text-sm">{activeTab.path}</EmptyTitle>
-            <EmptyDescription>
-              {activeTab.large
-                ? '文件超过在线文本编辑体积阈值'
-                : `二进制资源（${formatBytes(activeTab.size)}）`}
-            </EmptyDescription>
+            <EmptyDescription>{formatBytes(activeTab.size)}</EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             <Button size="sm" variant="outline" onClick={() => void onDownloadActive()}>

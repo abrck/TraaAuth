@@ -13,7 +13,7 @@
 
 - `@title`：侧栏显示名称（默认使用文件名）
 - `@icon`：Lucide 图标名（如 `layout-dashboard`、`key-round`、`users`、`cpu`、`file-text`、`settings`、`sparkles`）
-- `@order`：侧栏排序权重（数字越小越靠前，默认 `100`；内置模板区间：`10~50` 核心业务、`100` 自定义页面、`200~230` 资源/运行诊断、`900` 软件设置）
+- `@order`：侧栏排序权重（数字越小越靠前，默认 `100`；内置模板区间：`10~50` 核心业务、`100` 自定义页面、`200~230` 资源/运行诊断）
 - `@perm`：可选权限过滤（`licenses` / `sessions` / `settings` / `resources` / `licenses_or_sessions`）
 
 ## 内置模块与能力

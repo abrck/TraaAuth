@@ -4,14 +4,17 @@ import {
   Check,
   Download,
   Edit3,
+  MoreHorizontal,
   Plus,
   Search,
   Snowflake,
   Sun,
   Trash2,
-  Unlink
+  Unlink,
+  X
 } from 'lucide-react'
 import {
+  Badge,
   Button,
   DropdownMenu,
   DropdownMenuContent,
@@ -19,7 +22,6 @@ import {
   DropdownMenuItem,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
-  Input,
   InputGroup,
   InputGroupAddon,
   InputGroupInput,
@@ -37,7 +39,9 @@ import {
 import {
   buildCsv,
   formatLicenseExpiry,
+  formatSeatSpec,
   LICENSE_STATUS_META,
+  SEAT_MODE_LABEL,
   type CardTypeRecord,
   type LicenseRecord
 } from '../lib/format'
@@ -54,34 +58,30 @@ export interface BatchConfirmSpec {
 
 export function formatLicensesExport(
   cards: LicenseRecord[],
-  format: LicenseExportFormat,
-  showOwner: boolean
+  format: LicenseExportFormat
 ): string {
   if (format === 'txt') return cards.map((c) => c.key).join('\n')
   if (format === 'json') {
     return JSON.stringify(
-      cards.map((c) => {
-        const isPermanent = Boolean(c.permanent || (!c.hours && !c.expires))
-        const isFixed = Boolean(c.expires && !c.hours)
-        return {
-          id: c.id,
-          key: c.key,
-          status: c.status,
-          ...(c.card_type_id ? { card_type_id: c.card_type_id } : {}),
-          ...(c.card_type_name ? { card_type_name: c.card_type_name } : {}),
-          ...(showOwner && c.owner ? { owner: c.owner } : {}),
-          ...(c.hours ? { hours: c.hours } : {}),
-          ...(isPermanent ? { permanent: true } : {}),
-          ...(isFixed ? { fixed: true } : {}),
-          ...(c.activated ? { activated: Math.floor(c.activated) } : {}),
-          ...(c.expires ? { expires: Math.floor(c.expires) } : {}),
-          max_devices: c.max_devices ?? 1,
-          unbinds: c.unbinds ?? 0,
-          bound: c.bound ?? 0,
-          entitlements: c.entitlements || [],
-          ...(c.note ? { note: c.note } : {})
-        }
-      }),
+      cards.map((c) => ({
+        id: c.id,
+        key: c.key,
+        status: c.status,
+        ...(c.card_type_id ? { card_type_id: c.card_type_id } : {}),
+        ...(c.card_type_name ? { card_type_name: c.card_type_name } : {}),
+        ...(c.owner ? { owner: c.owner } : {}),
+        ...(c.members && c.members.length > 0 ? { members: c.members } : {}),
+        seat_mode: c.seat_mode,
+        max_devices: c.max_devices,
+        max_users: c.max_users,
+        ...(c.require_user ? { require_user: true } : {}),
+        ...(c.permanent ? { permanent: true } : c.hours ? { hours: c.hours } : {}),
+        ...(c.activated ? { activated: Math.floor(c.activated) } : {}),
+        ...(c.expires ? { expires: Math.floor(c.expires) } : {}),
+        ...(c.seat_mode === 'node_locked' ? { unbinds: c.unbinds, bound: c.bound ?? 0 } : {}),
+        entitlements: c.entitlements || [],
+        ...(c.note ? { note: c.note } : {})
+      })),
       null,
       2
     )
@@ -90,54 +90,35 @@ export function formatLicensesExport(
     '卡密',
     '状态',
     '卡种',
-    '卡种名称',
-    ...(showOwner ? ['归属账号'] : []),
+    '归属账号',
+    '共享成员',
+    '席位规格',
     '有效期',
-    '有效小时',
-    '永久卡',
-    '固定到期',
-    '激活时间',
-    '到期时间',
-    '设备上限',
-    '解绑次数',
-    '已绑设备',
     '备注',
     'ID'
   ]
   return buildCsv(
     headers,
-    cards.map((c) => {
-      const isPermanent = Boolean(c.permanent || (!c.hours && !c.expires))
-      const isFixed = Boolean(c.expires && !c.hours)
-      const hours = c.hours ?? ''
-      return [
-        c.key,
-        LICENSE_STATUS_META[c.status]?.label || c.status,
-        c.card_type_id || '',
-        c.card_type_name || '',
-        ...(showOwner ? [c.owner || ''] : []),
-        formatLicenseExpiry(c),
-        hours,
-        isPermanent ? 'true' : '',
-        isFixed ? 'true' : '',
-        c.activated ? Math.floor(c.activated) : '',
-        c.expires ? Math.floor(c.expires) : '',
-        c.max_devices ?? 1,
-        c.unbinds ?? 0,
-        c.bound ?? 0,
-        c.note || '',
-        c.id
-      ]
-    })
+    cards.map((c) => [
+      c.key,
+      LICENSE_STATUS_META[c.status]?.label || c.status,
+      c.card_type_name || '',
+      c.owner || '',
+      (c.members || []).join(';'),
+      formatSeatSpec(c),
+      formatLicenseExpiry(c),
+      c.note || '',
+      c.id
+    ])
   )
 }
 
 export function LicenseToolbar({
   tab,
-  showOwner,
   search,
   ownerFilter,
   statusFilter,
+  seatModeFilter,
   cardTypeFilter,
   typeSearch,
   cardTypes,
@@ -148,6 +129,7 @@ export function LicenseToolbar({
   onSearchChange,
   onOwnerChange,
   onStatusChange,
+  onSeatModeChange,
   onCardTypeChange,
   onTypeSearchChange,
   onExport,
@@ -155,10 +137,10 @@ export function LicenseToolbar({
   onOpenCreateType
 }: {
   tab: 'list' | 'types'
-  showOwner: boolean
   search: string
   ownerFilter: string
   statusFilter: string
+  seatModeFilter: string
   cardTypeFilter: string
   typeSearch: string
   cardTypes: CardTypeRecord[]
@@ -169,6 +151,7 @@ export function LicenseToolbar({
   onSearchChange: (v: string) => void
   onOwnerChange: (v: string) => void
   onStatusChange: (v: string) => void
+  onSeatModeChange: (v: string) => void
   onCardTypeChange: (v: string) => void
   onTypeSearchChange: (v: string) => void
   onExport: (scope: 'selected' | 'all', format: LicenseExportFormat) => void
@@ -176,8 +159,8 @@ export function LicenseToolbar({
   onOpenCreateType: () => void
 }) {
   return (
-    <div className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex flex-wrap items-center gap-2">
+    <div className="flex flex-col gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <Tabs value={tab} onValueChange={onTabChange}>
           <TabsList>
             <TabsTrigger value="list">卡密列表</TabsTrigger>
@@ -186,25 +169,82 @@ export function LicenseToolbar({
         </Tabs>
 
         {tab === 'list' ? (
+          <div className="flex items-center gap-2">
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="outline" size="sm" disabled={exporting || itemCount === 0}>
+                  {exporting ? <Spinner data-icon="inline-start" /> : <Download data-icon="inline-start" />}
+                  导出
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end" className="w-48">
+                {selectedCount > 0 && (
+                  <>
+                    <DropdownMenuGroup>
+                      <DropdownMenuItem onSelect={() => onExport('selected', 'txt')}>
+                        导出已选 ({selectedCount}) · TXT
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => onExport('selected', 'csv')}>
+                        导出已选 ({selectedCount}) · CSV
+                      </DropdownMenuItem>
+                      <DropdownMenuItem onSelect={() => onExport('selected', 'json')}>
+                        导出已选 ({selectedCount}) · JSON
+                      </DropdownMenuItem>
+                    </DropdownMenuGroup>
+                    <DropdownMenuSeparator />
+                  </>
+                )}
+                <DropdownMenuGroup>
+                  <DropdownMenuItem onSelect={() => onExport('all', 'txt')}>
+                    导出全部匹配 · TXT
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => onExport('all', 'csv')}>
+                    导出全部匹配 · CSV
+                  </DropdownMenuItem>
+                  <DropdownMenuItem onSelect={() => onExport('all', 'json')}>
+                    导出全部匹配 · JSON
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <Button size="sm" onClick={onOpenIssue}>
+              <Plus data-icon="inline-start" />
+              生成卡密
+            </Button>
+          </div>
+        ) : (
+          <Button size="sm" onClick={onOpenCreateType}>
+            <Plus data-icon="inline-start" />
+            新建卡种
+          </Button>
+        )}
+      </div>
+
+      <div className="flex flex-wrap items-center gap-2">
+        {tab === 'list' ? (
           <>
-            <InputGroup className="w-48">
+            <InputGroup className="w-60">
               <InputGroupAddon align="inline-start">
                 <Search />
               </InputGroupAddon>
               <InputGroupInput
                 value={search}
                 onChange={(e) => onSearchChange(e.target.value)}
-                placeholder="搜索卡密、卡种或备注"
+                placeholder="搜索卡密、账号或备注"
               />
             </InputGroup>
-            {showOwner && (
-              <Input
-                value={ownerFilter}
-                onChange={(e) => onOwnerChange(e.target.value)}
-                placeholder="归属账号"
-                aria-label="筛选归属账号"
-                className="w-32 font-mono text-xs"
-              />
+            {ownerFilter && (
+              <Badge variant="secondary" className="gap-1 font-mono text-xs font-normal">
+                账号: {ownerFilter}
+                <button
+                  type="button"
+                  aria-label="清除账号筛选"
+                  onClick={() => onOwnerChange('')}
+                  className="ml-0.5 rounded-xs hover:text-foreground"
+                >
+                  <X className="size-3" />
+                </button>
+              </Badge>
             )}
             <Select
               value={statusFilter || 'all'}
@@ -219,6 +259,24 @@ export function LicenseToolbar({
                   {Object.entries(LICENSE_STATUS_META).map(([key, meta]) => (
                     <SelectItem key={key} value={key}>
                       {meta.label}
+                    </SelectItem>
+                  ))}
+                </SelectGroup>
+              </SelectContent>
+            </Select>
+            <Select
+              value={seatModeFilter || 'all'}
+              onValueChange={(v) => onSeatModeChange(v === 'all' ? '' : v)}
+            >
+              <SelectTrigger className="w-32" aria-label="席位模式">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent position="popper">
+                <SelectGroup>
+                  <SelectItem value="all">全部席位</SelectItem>
+                  {Object.entries(SEAT_MODE_LABEL).map(([key, label]) => (
+                    <SelectItem key={key} value={key}>
+                      {label}
                     </SelectItem>
                   ))}
                 </SelectGroup>
@@ -247,80 +305,31 @@ export function LicenseToolbar({
             )}
           </>
         ) : (
-          <InputGroup className="w-56">
+          <InputGroup className="w-60">
             <InputGroupAddon align="inline-start">
               <Search />
             </InputGroupAddon>
             <InputGroupInput
               value={typeSearch}
               onChange={(e) => onTypeSearchChange(e.target.value)}
-              placeholder="搜索卡种名称、前缀或备注"
+              placeholder="搜索卡种名称或权益"
             />
           </InputGroup>
         )}
       </div>
-
-      {tab === 'list' ? (
-        <div className="flex items-center gap-1.5">
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="sm" disabled={exporting || itemCount === 0}>
-                {exporting ? <Spinner data-icon="inline-start" /> : <Download data-icon="inline-start" />}
-                导出
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-48">
-              {selectedCount > 0 && (
-                <>
-                  <DropdownMenuGroup>
-                    <DropdownMenuItem onSelect={() => onExport('selected', 'txt')}>
-                      导出已选 ({selectedCount}) · TXT
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => onExport('selected', 'csv')}>
-                      导出已选 ({selectedCount}) · CSV
-                    </DropdownMenuItem>
-                    <DropdownMenuItem onSelect={() => onExport('selected', 'json')}>
-                      导出已选 ({selectedCount}) · JSON
-                    </DropdownMenuItem>
-                  </DropdownMenuGroup>
-                  <DropdownMenuSeparator />
-                </>
-              )}
-              <DropdownMenuGroup>
-                <DropdownMenuItem onSelect={() => onExport('all', 'txt')}>
-                  导出全部匹配 · TXT
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onExport('all', 'csv')}>
-                  导出全部匹配 · CSV
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => onExport('all', 'json')}>
-                  导出全部匹配 · JSON
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
-          <Button size="sm" onClick={onOpenIssue}>
-            <Plus data-icon="inline-start" />
-            生成卡密
-          </Button>
-        </div>
-      ) : (
-        <Button size="sm" onClick={onOpenCreateType}>
-          <Plus data-icon="inline-start" />
-          新建卡种
-        </Button>
-      )}
     </div>
   )
 }
 
 export function LicenseBatchBar({
   selectedIds,
+  canUnbind,
   onBatchEdit,
   onRunImmediate,
   onRequestConfirm
 }: {
   selectedIds: string[]
+  canUnbind: boolean
   onBatchEdit: () => void
   onRunImmediate: (action: string, ids: string[], msg: string) => void
   onRequestConfirm: (spec: BatchConfirmSpec) => void
@@ -331,73 +340,79 @@ export function LicenseBatchBar({
   return (
     <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border bg-muted/40 px-3 py-1.5">
       <span className="text-xs font-medium tabular-nums">已选 {count} 张</span>
-      <div className="flex flex-wrap items-center gap-1">
+      <div className="flex items-center gap-1">
         <Button size="xs" variant="ghost" onClick={onBatchEdit}>
           <Edit3 data-icon="inline-start" />
-          批量编辑 / 续期
+          编辑
         </Button>
-        <Button
-          size="xs"
-          variant="ghost"
-          onClick={() =>
-            onRequestConfirm({
-              action: 'freeze',
-              label: '冻结',
-              ids: selectedIds,
-              description: `冻结选中的 ${count} 张卡密？`
-            })
-          }
-        >
-          <Snowflake data-icon="inline-start" />
-          冻结
-        </Button>
-        <Button
-          size="xs"
-          variant="ghost"
-          onClick={() => onRunImmediate('thaw', selectedIds, '已解冻')}
-        >
-          <Sun data-icon="inline-start" />
-          解冻
-        </Button>
-        <Button
-          size="xs"
-          variant="ghost"
-          onClick={() =>
-            onRequestConfirm({
-              action: 'ban',
-              label: '封禁',
-              ids: selectedIds,
-              danger: true,
-              description: `封禁选中的 ${count} 张卡密并断开会话？`
-            })
-          }
-        >
-          <Ban data-icon="inline-start" />
-          封禁
-        </Button>
-        <Button
-          size="xs"
-          variant="ghost"
-          onClick={() => onRunImmediate('unban', selectedIds, '已解封')}
-        >
-          <Check data-icon="inline-start" />
-          解封
-        </Button>
-        <Button
-          size="xs"
-          variant="ghost"
-          onClick={() =>
-            onRequestConfirm({
-              action: 'unbind',
-              label: '解绑',
-              ids: selectedIds,
-              description: `解除选中 ${count} 张卡密的全部设备并断开会话？`
-            })
-          }
-        >
-          <Unlink data-icon="inline-start" />
-          解绑
-        </Button>
+        {canUnbind && (
+          <Button
+            size="xs"
+            variant="ghost"
+            onClick={() =>
+              onRequestConfirm({
+                action: 'unbind',
+                label: '解绑',
+                ids: selectedIds,
+                description: `解除选中设备锁定卡密的全部绑定并断开会话？`
+              })
+            }
+          >
+            <Unlink data-icon="inline-start" />
+            解绑
+          </Button>
+        )}
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button size="xs" variant="ghost">
+              <MoreHorizontal data-icon="inline-start" />
+              更多
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end" className="w-32">
+            <DropdownMenuGroup>
+              <DropdownMenuItem
+                onSelect={() =>
+                  onRequestConfirm({
+                    action: 'freeze',
+                    label: '冻结',
+                    ids: selectedIds,
+                    description: `冻结选中的 ${count} 张卡密？`
+                  })
+                }
+              >
+                <Snowflake />
+                冻结
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onRunImmediate('thaw', selectedIds, '已解冻')}>
+                <Sun />
+                解冻
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+            <DropdownMenuSeparator />
+            <DropdownMenuGroup>
+              <DropdownMenuItem
+                variant="destructive"
+                onSelect={() =>
+                  onRequestConfirm({
+                    action: 'ban',
+                    label: '封禁',
+                    ids: selectedIds,
+                    danger: true,
+                    description: `封禁选中的 ${count} 张卡密并断开会话？`
+                  })
+                }
+              >
+                <Ban />
+                封禁
+              </DropdownMenuItem>
+              <DropdownMenuItem onSelect={() => onRunImmediate('unban', selectedIds, '已解封')}>
+                <Check />
+                解封
+              </DropdownMenuItem>
+            </DropdownMenuGroup>
+          </DropdownMenuContent>
+        </DropdownMenu>
         <Button
           size="xs"
           variant="destructive"

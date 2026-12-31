@@ -1,35 +1,62 @@
 #!/usr/bin/env bash
-# 安装器用公网 IPv4 配置管理站点，授权域名独立配置。
+# 配置 TraaAuth Nginx HTTPS 反向代理：支持管理域名、管理公网 IPv4（自定义端口）与终端授权域名。
 set -euo pipefail
 site=/etc/nginx/conf.d/traaauth-public.conf
 webroot=/var/www/traaauth-acme
 template=$(dirname -- "$0")/nginx.conf
 fail() { echo "$1" >&2; exit 1; }
-usage() { echo '用法：sudo traaauth https api.example.com [--preview]'; echo '      sudo traaauth https --manage-ip 公网IPv4 [--preview]'; }
+usage() {
+    cat <<'HELP'
+用法：
+  sudo traaauth https 授权域名 [--preview]
+  sudo traaauth https --manage-domain 管理域名 [--manage-port 端口] [--preview]
+  sudo traaauth https --manage-ip 公网IPv4 [--manage-port 端口] [--preview]
+HELP
+}
 
-management=false
+manage_mode=''
 prepare=false
 preview=false
 domain=''
-for arg in "$@"; do
-    case $arg in
+custom_tls_port=${TRAAUTH_TLS_PORT:-}
+while (( $# > 0 )); do
+    case $1 in
         -h|--help) usage; exit ;;
-        --manage-ip) management=true ;;
+        --manage-ip) manage_mode=ip ;;
+        --manage-domain) manage_mode=domain ;;
+        --manage-port)
+            shift
+            (( $# > 0 )) || { usage >&2; exit 2; }
+            custom_tls_port=$1 ;;
         --prepare) prepare=true ;;
         --preview) preview=true ;;
-        *) [[ -z $domain ]] || { usage >&2; exit 2; }
-           domain=${arg,,} ;;
+        *)
+            [[ -z $domain ]] || { usage >&2; exit 2; }
+            domain=${1,,} ;;
     esac
+    shift
 done
+
+management=false
+[[ -n $manage_mode ]] && management=true
 if $prepare && ! $management; then usage >&2; exit 2; fi
-if $management; then
+
+if [[ $manage_mode == ip ]]; then
     octet='(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])'
     [[ $domain =~ ^($octet\.){3}$octet$ ]] || fail '请提供公网 IPv4，不含协议、端口和路径。'
     site=/etc/nginx/conf.d/traaauth-manage.conf
     upstream=traaauth_manage
-    tls_port=18080
+    tls_port=${custom_tls_port:-18080}
     backend=${TRAAUTH_PORT:-8080}
     cert_args=(--preferred-profile shortlived --ip-address "$domain")
+elif [[ $manage_mode == domain ]]; then
+    [[ ${#domain} -le 253 && $domain =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] ||
+        fail '请填写管理域名，如 panel.example.com，不含协议、端口和路径。'
+    site=/etc/nginx/conf.d/traaauth-manage.conf
+    upstream=traaauth_manage
+    tls_port=${custom_tls_port:-443}
+    backend=${TRAAUTH_PORT:-8080}
+    cert_args=(-d "$domain")
 else
     [[ ${#domain} -le 253 && $domain =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] ||
         fail '请填写授权域名，如 api.example.com，不含协议、端口和路径。'
@@ -38,10 +65,17 @@ else
     backend=${TRAAUTH_PUBLIC_PORT:-8081}
     cert_args=(-d "$domain")
 fi
+
 directory=/etc/letsencrypt/live/traaauth-$domain
-if [[ ! $backend =~ ^[1-9][0-9]{0,4}$ ]] || (( backend > 65535 )); then
-    fail '上游端口须为 1 到 65535 的整数。'
+for p in "$backend" "$tls_port"; do
+    if [[ ! $p =~ ^[1-9][0-9]{0,4}$ ]] || (( p > 65535 )); then
+        fail '端口须为 1 到 65535 的整数。'
+    fi
+done
+if $management && (( tls_port == 80 )); then
+    fail 'HTTPS 管理端口不能与 ACME 验证端口 80 相同。'
 fi
+
 ipv6_listen='    listen [::]:80;'
 if [ ! -s /proc/net/if_inet6 ]; then ipv6_listen=''; fi
 http=$(cat <<EOF
@@ -58,9 +92,17 @@ if $management; then
     block=$(sed '/^upstream traaauth_public {/,$d' "$template")
     [[ $block == *'location = /api/login {'* && $block == *'location ^~ /api/ {'* && $block != *'/api/realtime'* ]] ||
         fail '请检查管理站点模板。'
+    if [[ $manage_mode == ip ]]; then
+        listen_line="listen $tls_port ssl default_server;"
+    else
+        listen_line="listen $tls_port ssl;"
+    fi
     block=$(sed -e "s/manage\.example\.test/$domain/g" \
         -e "s/127\.0\.0\.1:8080;/127.0.0.1:$backend;/" \
-        -e "s/listen 443 ssl;/listen $tls_port ssl default_server;/" <<< "$block")
+        -e "s/listen 443 ssl;/$listen_line/" <<< "$block")
+    if [[ $manage_mode == domain ]] && [ -s /proc/net/if_inet6 ]; then
+        block=$(sed -e "/listen $tls_port ssl;/a\\    listen [::]:$tls_port ssl;" <<< "$block")
+    fi
 else
     block=$(sed -n '/^upstream traaauth_public {/,$p' "$template" |
         sed -e "s/api\.example\.test/$domain/g" \
@@ -102,19 +144,18 @@ if ! $prepare; then
 fi
 for path in "$site" "$directory"; do
     if $management && [[ $path == "$directory" && -f $directory/fullchain.pem && -f $directory/privkey.pem && -f /etc/letsencrypt/renewal/traaauth-$domain.conf ]]; then
-        # 站点回滚后，Certbot 可复用同名证书。
         continue
     fi
     [[ ! -e $path && ! -L $path ]] || fail "$path 已存在，请按 --preview 的输出手动合并。"
 done
 renewal_timer=''
-if $management; then
+if [[ $manage_mode == ip ]]; then
     command -v certbot >/dev/null ||
-        fail '公网管理需要预先安装 Certbot 5.4 或更高版本（https://certbot.eff.org/），再重新运行。'
+        fail '公网 IP 证书需要预先安装 Certbot 5.4 或更高版本（https://certbot.eff.org/），或改用 --manage-domain 域名证书。'
     version=$(certbot --version 2>&1)
     if [[ ! $version =~ certbot[[:space:]]+([0-9]+)\.([0-9]+) ]] ||
         (( BASH_REMATCH[1] < 5 || (BASH_REMATCH[1] == 5 && BASH_REMATCH[2] < 4) )); then
-        fail 'IP 证书需要 Certbot 5.4 或更高版本，请升级后重新运行。'
+        fail 'IP 证书需要 Certbot 5.4 或更高版本，请升级后重试或改用 --manage-domain。'
     fi
     for timer in certbot.timer certbot-renew.timer snap.certbot.renew.timer; do
         if systemctl cat "$timer" >/dev/null 2>&1; then
@@ -141,12 +182,14 @@ if [[ -n $listeners ]] && grep -qv '"nginx"' <<< "$listeners"; then
     fail "80 或 $tls_port 已由其他程序监听，请核对端口归属。"
 fi
 if $management; then
-    busy=$(ss -Hltn 'sport = :18080')
-    [[ -z $busy ]] || fail '18080 已被占用。请先核对原服务，未修改配置。'
+    if [[ $manage_mode == ip ]]; then
+        busy=$(ss -Hltn "sport = :$tls_port")
+        [[ -z $busy ]] || fail "$tls_port 已被占用。请指定空闲端口或核对原服务。"
+    fi
     if ! $prepare; then
         [[ $(docker port "${TRAAUTH_CONTAINER:-traaauth}" 8080/tcp) == "127.0.0.1:$backend" ]] || fail '请核对管理端口的本机映射。'
+        echo "将配置 https://$domain${tls_port:+$([[ $tls_port == 443 ]] || echo ":$tls_port")} 管理入口。"
     fi
-    if ! $prepare; then echo "将配置 https://$domain:$tls_port 管理入口。"; fi
 else
     echo '域名的 A 和已设置的 AAAA 记录应指向本机，云安全组和防火墙应允许 TCP 80、443。'
     read -r -p "为 $domain 配置 Nginx 并申请证书？[y/N] " reply
@@ -159,7 +202,9 @@ if (( ${#packages[@]} )); then
 fi
 if $management; then
     if $prepare; then exit 0; fi
-    systemctl enable --now "$renewal_timer"
+    if [[ -n $renewal_timer ]]; then
+        systemctl enable --now "$renewal_timer"
+    fi
 fi
 systemctl enable --now nginx
 mkdir -p "$webroot"
@@ -171,22 +216,28 @@ certbot certonly --webroot -w "$webroot" "${cert_args[@]}" --cert-name "traaauth
 printf '%s\n%s\n' "$http" "$block" > "$site"
 reload_site
 if $management; then
-    # 在本机检查证书与管理路由，无需服务器支持公网地址回流。
     code=$(curl --noproxy '*' --connect-to "$domain:$tls_port:127.0.0.1:$tls_port" \
         --retry 3 --retry-connrefused --max-time 5 -sS -o /dev/null -w '%{http_code}' \
         "https://$domain:$tls_port/api/login") || fail '本机 HTTPS 登录检查失败，请核对证书和代理。'
     [[ $code == 200 ]] || fail "登录接口返回 HTTP $code，请检查管理站点。"
 fi
 trap - EXIT
+url_suffix=$([[ $tls_port == 443 ]] && echo '' || echo ":$tls_port")
 if $management; then
-    echo "管理地址 https://$domain:$tls_port"
-    echo '本机 HTTPS 登录检查通过。请在浏览器打开管理地址或在桌面端添加服务器，首次访问将引导创建管理员账号。'
-    echo "已启用 $renewal_timer 。请运行 sudo certbot renew --cert-name traaauth-$domain --dry-run 验证续期。"
+    echo "管理地址 https://$domain$url_suffix"
+    echo '本机 HTTPS 登录检查通过。'
+    for timer in certbot.timer certbot-renew.timer snap.certbot.renew.timer; do
+        if systemctl cat "$timer" >/dev/null 2>&1; then
+            systemctl enable --now "$timer"
+            echo "已启用证书续期任务 $timer。"
+            break
+        fi
+    done
     exit 0
 fi
 echo "已启用 https://$domain。请从外部验证终端登录、自动续验和退出重登。"
 renewal='请核对本机的 Certbot 自动续期任务。'
-for timer in certbot.timer certbot-renew.timer; do
+for timer in certbot.timer certbot-renew.timer snap.certbot.renew.timer; do
     if systemctl cat "$timer" >/dev/null 2>&1; then
         systemctl enable --now "$timer"
         renewal="已启用证书续期任务 $timer。"

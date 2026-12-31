@@ -41,8 +41,12 @@ function route.register(listener, http)
             if not body then
                 return nil, status, reason
             end
-            local res, err_status, err_reason =
-                auth.setup(body.username, body.password, req.peer and req.peer.host or nil)
+            local res, err_status, err_reason = auth.setup(
+                body.username,
+                body.password,
+                req.peer and req.peer.host or nil,
+                body.setup_token
+            )
             if not res then
                 return nil, err_status, err_reason
             end

@@ -23,7 +23,10 @@ local function change_cards(ctx, action)
     local counting = action ~= "unban" and action ~= "thaw"
     if action == "edit_license" then
         counting = (ctx.input.adjust ~= nil and ctx.input.adjust ~= "keep")
+            or ctx.input.seat_mode ~= nil
             or ctx.input.max_devices ~= nil
+            or ctx.input.max_users ~= nil
+            or ctx.input.require_user ~= nil
             or ctx.input.unbinds ~= nil
             or ctx.input.card_type_id ~= nil
             or ctx.input.owner ~= nil
@@ -56,7 +59,9 @@ local function change_cards(ctx, action)
             ctx.data.index_clear_doc(id)
         else
             if action == "unbind" then
-                if (card.devices and #card.devices > 0) or ctx.input.device ~= nil then
+                if card.seat_mode ~= "node_locked" then
+                    write, invalidate = false, false
+                elseif (card.devices and #card.devices > 0) or ctx.input.device ~= nil then
                     entitlement.unbind(ctx, card, ctx.input.device, id)
                 end
             elseif action == "edit_license" then
@@ -79,6 +84,7 @@ local function change_cards(ctx, action)
                     end
                     if card.owner then
                         ctx.data.index_put("owner", card.owner, id)
+                        ctx.data.index_delete("member", card.owner, id)
                     end
                 end
                 if old_card_type ~= card.card_type_id then

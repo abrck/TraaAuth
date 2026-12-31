@@ -10,31 +10,16 @@ import {
 } from '@/components/ui/dialog'
 import {
   Field,
-  FieldDescription,
   FieldError,
   FieldGroup,
   FieldLabel
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectGroup,
-  SelectItem,
-  SelectTrigger,
-  SelectValue
-} from '@/components/ui/select'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import { ApiError, createSoftware } from '@/lib/api'
 import { useAppStore } from '@/store/useAppStore'
-import type { AuthMode, SoftwareSummary } from '@shared/types'
-
-const AUTH_MODE_HINTS: Record<AuthMode, string> = {
-  key: '用户直接输入卡密激活并登录，不启用账号系统。',
-  password: '用户通过账号密码登录，凭名下归属卡密获得授权。',
-  mixed: '同时支持卡密登录与账号密码登录。'
-}
+import type { SoftwareSummary } from '@shared/types'
 
 export function CreateSoftwareDialog({
   open,
@@ -48,7 +33,6 @@ export function CreateSoftwareDialog({
   const { getCallOptions, refreshApps } = useAppStore()
   const [name, setName] = useState('')
   const [desc, setDesc] = useState('')
-  const [authMode, setAuthMode] = useState<AuthMode>('key')
   const [error, setError] = useState<string | null>(null)
   const [creating, setCreating] = useState(false)
 
@@ -57,7 +41,6 @@ export function CreateSoftwareDialog({
     setError(null)
     setName('')
     setDesc('')
-    setAuthMode('key')
   }, [open])
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -70,8 +53,7 @@ export function CreateSoftwareDialog({
     setCreating(true)
     try {
       const created = await createSoftware(getCallOptions(), name.trim(), {
-        description: desc.trim(),
-        auth_mode: authMode
+        description: desc.trim()
       })
       await refreshApps()
       toast.success(`已创建「${created.name}」`)
@@ -86,7 +68,7 @@ export function CreateSoftwareDialog({
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-[460px]">
+      <DialogContent className="sm:max-w-[440px]">
         <DialogHeader>
           <DialogTitle>创建软件</DialogTitle>
         </DialogHeader>
@@ -104,11 +86,7 @@ export function CreateSoftwareDialog({
                   setError(null)
                 }}
               />
-              {error ? (
-                <FieldError>{error}</FieldError>
-              ) : (
-                <FieldDescription>1–64 个字符，不含斜杠或控制字符。</FieldDescription>
-              )}
+              {error && <FieldError>{error}</FieldError>}
             </Field>
 
             <Field>
@@ -118,24 +96,8 @@ export function CreateSoftwareDialog({
                 rows={2}
                 value={desc}
                 onChange={(e) => setDesc(e.target.value)}
+                placeholder="可选"
               />
-            </Field>
-
-            <Field>
-              <FieldLabel htmlFor="sw-auth-mode">认证方式</FieldLabel>
-              <Select value={authMode} onValueChange={(v) => setAuthMode(v as AuthMode)}>
-                <SelectTrigger id="sw-auth-mode" className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent position="popper">
-                  <SelectGroup>
-                    <SelectItem value="key">卡密登录</SelectItem>
-                    <SelectItem value="password">账号密码</SelectItem>
-                    <SelectItem value="mixed">混合模式（卡密 + 账号密码）</SelectItem>
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              <FieldDescription>{AUTH_MODE_HINTS[authMode]}</FieldDescription>
             </Field>
           </FieldGroup>
 

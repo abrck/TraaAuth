@@ -42,6 +42,30 @@ if not ready then
     require("log").error("%s", reason)
     os.exit(1)
 end
+
+local reset_pass_file = os.getenv("TRAAUTH_RESET_PASS_FILE")
+local reset_pass = os.getenv("TRAAUTH_RESET_PASS")
+if (reset_pass_file and reset_pass_file ~= "") or (reset_pass and reset_pass ~= "") then
+    local ok, result = pcall(function()
+        local raw = reset_pass
+        if reset_pass_file and reset_pass_file ~= "" then
+            local fh, err = fio.open(reset_pass_file, { "O_RDONLY" })
+            assert(fh, "无法读取密码文件：" .. tostring(err))
+            raw = fh:read(256)
+            fh:close()
+            assert(type(raw) == "string", "密码文件读取失败")
+            raw = raw:gsub("[\r\n]+$", "")
+        end
+        return auth.reset_password_cli(os.getenv("TRAAUTH_RESET_USER"), raw)
+    end)
+    if not ok then
+        io.stderr:write(tostring(result) .. "\n")
+        os.exit(1)
+    end
+    io.stdout:write("已重置管理员密码：" .. tostring(result) .. "\n")
+    os.exit(0)
+end
+
 require("core.channel").initialize()
 require("core.projects").initialize()
 apps.load_projects()

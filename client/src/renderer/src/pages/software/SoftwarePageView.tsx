@@ -54,6 +54,7 @@ export function SoftwarePageView({
     setSoftwarePage,
     setPageFilter,
     openSettings,
+    openSoftwareSettings,
     navigateBack,
     navigateForward,
     runWithDraftGuard
@@ -261,7 +262,8 @@ export function SoftwarePageView({
             removeAppSummary,
             setSoftwarePage,
             setPageFilter,
-            openResourceAt
+            openResourceAt,
+            openSoftwareSettings
           }
         )
         reply(result)
@@ -285,6 +287,7 @@ export function SoftwarePageView({
     setPageFilter,
     openResourceAt,
     openSettings,
+    openSoftwareSettings,
     navigateBack,
     navigateForward,
     runWithDraftGuard

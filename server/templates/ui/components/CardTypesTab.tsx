@@ -1,15 +1,26 @@
 import React, { useMemo, useState } from 'react'
-import { Pencil, Plus, Tag, Trash2 } from 'lucide-react'
+import { MoreHorizontal, Plus, Tag } from 'lucide-react'
 import {
   Badge,
   Button,
+  cn,
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
   Empty,
   EmptyContent,
-  EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
-  Switch,
   Table,
   TableBody,
   TableCell,
@@ -18,7 +29,11 @@ import {
   TableRow,
   useTraa
 } from '@traa/ui'
-import { formatDeviceLimit, type CardTypeRecord } from '../lib/format'
+import {
+  formatCardTypeDuration,
+  formatSeatSpec,
+  type CardTypeRecord
+} from '../lib/format'
 import { ErrorAlert, TableSkeleton } from './FormFields'
 
 export function CardTypesTab({
@@ -32,6 +47,7 @@ export function CardTypesTab({
   onEdit,
   onDelete,
   onIssue,
+  onViewLicenses,
   onChanged
 }: {
   cardTypes: CardTypeRecord[]
@@ -44,6 +60,7 @@ export function CardTypesTab({
   onEdit: (ct: CardTypeRecord) => void
   onDelete: (ct: CardTypeRecord) => void
   onIssue: (ct: CardTypeRecord) => void
+  onViewLicenses: (ct: CardTypeRecord) => void
   onChanged: () => void
 }) {
   const traa = useTraa()
@@ -55,10 +72,30 @@ export function CardTypesTab({
     return cardTypes.filter(
       (ct) =>
         ct.name.toLowerCase().includes(q) ||
-        (ct.note || '').toLowerCase().includes(q) ||
-        (ct.prefix || '').toLowerCase().includes(q)
+        (Array.isArray(ct.entitlements) &&
+          ct.entitlements.some((ent) => ent.toLowerCase().includes(q)))
     )
   }, [cardTypes, search])
+
+  const handleToggle = async (ct: CardTypeRecord) => {
+    const nextEnabled = ct.enabled === false
+    setTogglingId(ct.id)
+    try {
+      await traa.invoke('toggle_card_type', {
+        id: ct.id,
+        enabled: nextEnabled
+      })
+      void traa.toast(
+        nextEnabled ? `已启用卡种「${ct.name}」` : `已停用卡种「${ct.name}」`,
+        'success'
+      )
+      onChanged()
+    } catch (err) {
+      void traa.toast(err instanceof Error ? err.message : '操作失败', 'error')
+    } finally {
+      setTogglingId(null)
+    }
+  }
 
   if (error) return <ErrorAlert message={error} onRetry={onRetry} />
   if (loading && cardTypes.length === 0) return <TableSkeleton rows={4} />
@@ -66,17 +103,12 @@ export function CardTypesTab({
   if (filtered.length === 0) {
     const hasSearch = Boolean(search.trim())
     return (
-      <Empty className="py-16">
+      <Empty className="rounded-lg border py-14">
         <EmptyHeader>
           <EmptyMedia variant="icon">
             <Tag />
           </EmptyMedia>
           <EmptyTitle>{hasSearch ? '无匹配卡种' : '还没有卡种'}</EmptyTitle>
-          <EmptyDescription>
-            {hasSearch
-              ? '尝试调整搜索关键词'
-              : '创建天卡、月卡或永久卡等卡种后，即可按卡种发卡与管理功能权益'}
-          </EmptyDescription>
         </EmptyHeader>
         <EmptyContent>
           {hasSearch ? (
@@ -101,110 +133,148 @@ export function CardTypesTab({
           <TableRow className="hover:bg-transparent">
             <TableHead>卡种名称</TableHead>
             <TableHead>状态</TableHead>
-            <TableHead>规格</TableHead>
+            <TableHead>时长</TableHead>
+            <TableHead>席位</TableHead>
             <TableHead>功能权益</TableHead>
-            <TableHead>备注</TableHead>
-            <TableHead className="text-right">操作</TableHead>
+            <TableHead className="text-right">卡密数</TableHead>
+            <TableHead className="w-14 text-right">操作</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
           {filtered.map((ct) => {
             const active = ct.enabled !== false
-            const specParts = [
-              ct.hours ? `${ct.hours} 小时` : '永久',
-              `设备 ${formatDeviceLimit(ct.max_devices)}`,
-              `解绑 ${ct.unbinds ?? 1} 次`,
-              ...(ct.prefix ? [`前缀 ${ct.prefix}`] : [])
-            ]
             const ents = Array.isArray(ct.entitlements) ? ct.entitlements : []
+            const count = ct.license_count ?? 0
             return (
-              <TableRow key={ct.id}>
-                <TableCell>
-                  <div className="flex flex-col">
-                    <span className="font-medium text-foreground">{ct.name}</span>
-                    <span className="font-mono text-[11px] text-muted-foreground">{ct.id}</span>
-                  </div>
-                </TableCell>
-                <TableCell>
-                  <div className="flex items-center gap-2">
-                    <Switch
-                      aria-label={`启停卡种 ${ct.name}`}
-                      checked={active}
-                      disabled={togglingId === ct.id}
-                      onCheckedChange={async (checked) => {
-                        setTogglingId(ct.id)
-                        try {
-                          await traa.invoke('toggle_card_type', {
-                            id: ct.id,
-                            enabled: Boolean(checked)
-                          })
-                          void traa.toast(
-                            checked ? `已启用卡种「${ct.name}」` : `已停用卡种「${ct.name}」`,
-                            'success'
-                          )
-                          onChanged()
-                        } catch (err) {
-                          void traa.toast(err instanceof Error ? err.message : '操作失败', 'error')
-                        } finally {
-                          setTogglingId(null)
-                        }
-                      }}
-                    />
-                    <Badge variant={active ? 'default' : 'secondary'}>
-                      {active ? '启用' : '已停用'}
-                    </Badge>
-                  </div>
-                </TableCell>
-                <TableCell className="whitespace-nowrap font-mono text-xs text-muted-foreground">
-                  {specParts.join(' · ')}
-                </TableCell>
-                <TableCell>
-                  {ents.length > 0 ? (
-                    <div className="flex flex-wrap items-center gap-1">
-                      {ents.slice(0, 3).map((e) => (
-                        <Badge key={e} variant="secondary" className="font-mono text-[11px]">
-                          {e}
-                        </Badge>
-                      ))}
-                      {ents.length > 3 && (
-                        <Badge variant="outline" className="font-mono text-[11px]">
-                          +{ents.length - 3}
-                        </Badge>
+              <ContextMenu key={ct.id}>
+                <ContextMenuTrigger asChild>
+                  <TableRow
+                    className="cursor-default"
+                    onDoubleClick={() => onEdit(ct)}
+                  >
+                    <TableCell>
+                      <span
+                        className={cn(
+                          'font-medium',
+                          active ? 'text-foreground' : 'text-muted-foreground'
+                        )}
+                      >
+                        {ct.name}
+                      </span>
+                    </TableCell>
+                    <TableCell>
+                      <Badge variant={active ? 'outline' : 'secondary'}>
+                        {active ? '启用' : '已停用'}
+                      </Badge>
+                    </TableCell>
+                    <TableCell
+                      className="whitespace-nowrap font-mono text-xs tabular-nums text-foreground"
+                      title={ct.hours ? `${ct.hours} 小时` : '永久有效'}
+                    >
+                      {formatCardTypeDuration(ct.hours)}
+                    </TableCell>
+                    <TableCell className="whitespace-nowrap">
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {formatSeatSpec(ct)}
+                        </span>
+                        {ct.require_user && (
+                          <Badge variant="outline" className="text-[11px] font-normal">
+                            仅限账号
+                          </Badge>
+                        )}
+                      </div>
+                    </TableCell>
+                    <TableCell>
+                      {ents.length > 0 ? (
+                        <div className="flex flex-wrap items-center gap-1">
+                          {ents.slice(0, 3).map((e) => (
+                            <Badge key={e} variant="secondary" className="font-mono text-[11px]">
+                              {e}
+                            </Badge>
+                          ))}
+                          {ents.length > 3 && (
+                            <Badge variant="outline" className="font-mono text-[11px]">
+                              +{ents.length - 3}
+                            </Badge>
+                          )}
+                        </div>
+                      ) : (
+                        <span className="text-xs text-muted-foreground">—</span>
                       )}
-                    </div>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">—</span>
-                  )}
-                </TableCell>
-                <TableCell className="max-w-[180px] truncate text-xs text-muted-foreground">
-                  {ct.note || '—'}
-                </TableCell>
-                <TableCell className="text-right">
-                  <div className="inline-flex items-center gap-1">
-                    <Button size="xs" variant="outline" disabled={!active} onClick={() => onIssue(ct)}>
-                      <Plus data-icon="inline-start" />
-                      发卡
-                    </Button>
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={`编辑 ${ct.name}`}
-                      onClick={() => onEdit(ct)}
+                    </TableCell>
+                    <TableCell className="text-right">
+                      <button
+                        type="button"
+                        onClick={() => onViewLicenses(ct)}
+                        className="font-mono text-xs tabular-nums text-muted-foreground underline-offset-4 transition-colors hover:text-foreground hover:underline"
+                      >
+                        {count}
+                      </button>
+                    </TableCell>
+                    <TableCell
+                      className="text-right"
+                      onDoubleClick={(e) => e.stopPropagation()}
                     >
-                      <Pencil />
-                    </Button>
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      className="text-destructive hover:text-destructive"
-                      aria-label={`删除 ${ct.name}`}
-                      onClick={() => onDelete(ct)}
+                      <DropdownMenu>
+                        <DropdownMenuTrigger asChild>
+                          <Button variant="ghost" size="icon-xs" aria-label={`操作 ${ct.name}`}>
+                            <MoreHorizontal />
+                          </Button>
+                        </DropdownMenuTrigger>
+                        <DropdownMenuContent align="end" className="w-40">
+                          <DropdownMenuGroup>
+                            <DropdownMenuItem disabled={!active} onSelect={() => onIssue(ct)}>
+                              生成卡密
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => onViewLicenses(ct)}>
+                              查看名下卡密
+                            </DropdownMenuItem>
+                            <DropdownMenuItem onSelect={() => onEdit(ct)}>
+                              编辑卡种
+                            </DropdownMenuItem>
+                          </DropdownMenuGroup>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuGroup>
+                            <DropdownMenuItem
+                              disabled={togglingId === ct.id}
+                              onSelect={() => void handleToggle(ct)}
+                            >
+                              {active ? '停用卡种' : '启用卡种'}
+                            </DropdownMenuItem>
+                            <DropdownMenuItem variant="destructive" onSelect={() => onDelete(ct)}>
+                              删除卡种
+                            </DropdownMenuItem>
+                          </DropdownMenuGroup>
+                        </DropdownMenuContent>
+                      </DropdownMenu>
+                    </TableCell>
+                  </TableRow>
+                </ContextMenuTrigger>
+                <ContextMenuContent className="w-40">
+                  <ContextMenuGroup>
+                    <ContextMenuItem disabled={!active} onSelect={() => onIssue(ct)}>
+                      生成卡密
+                    </ContextMenuItem>
+                    <ContextMenuItem onSelect={() => onViewLicenses(ct)}>
+                      查看名下卡密
+                    </ContextMenuItem>
+                    <ContextMenuItem onSelect={() => onEdit(ct)}>编辑卡种</ContextMenuItem>
+                  </ContextMenuGroup>
+                  <ContextMenuSeparator />
+                  <ContextMenuGroup>
+                    <ContextMenuItem
+                      disabled={togglingId === ct.id}
+                      onSelect={() => void handleToggle(ct)}
                     >
-                      <Trash2 />
-                    </Button>
-                  </div>
-                </TableCell>
-              </TableRow>
+                      {active ? '停用卡种' : '启用卡种'}
+                    </ContextMenuItem>
+                    <ContextMenuItem variant="destructive" onSelect={() => onDelete(ct)}>
+                      删除卡种
+                    </ContextMenuItem>
+                  </ContextMenuGroup>
+                </ContextMenuContent>
+              </ContextMenu>
             )
           })}
         </TableBody>

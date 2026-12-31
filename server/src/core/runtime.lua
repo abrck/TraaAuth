@@ -314,20 +314,85 @@ function runtime.clear_diagnostics(app)
     return { cleared = true }
 end
 
+local function invoke_fn(fn, issue, env, app_id, ...)
+    if issue then
+        return report.call(fn, ..., env, resources[app_id], issue)
+    end
+    return fn(...)
+end
+
+local function invoke_after_fn(fn, ctx, result, issue, env, app_id)
+    if issue then
+        return report.call(function(c)
+            return fn(c, result)
+        end, ctx, env, resources[app_id], issue)
+    end
+    return fn(ctx, result)
+end
+
+local function run_before_entry(entry, ctx, issue, env, app_id)
+    if not entry then
+        return
+    end
+    local function step(fn)
+        assert(type(fn) == "function", "before 钩子必须是函数")
+        local replaced = invoke_fn(fn, issue, env, app_id, ctx)
+        if replaced ~= nil then
+            assert(type(replaced) == "table", "before 钩子若返回值必须是输入参数对象")
+            ctx.input = replaced
+        end
+    end
+    if type(entry) == "function" then
+        step(entry)
+    else
+        for _, fn in ipairs(entry) do
+            step(fn)
+        end
+    end
+end
+
+local function run_after_entry(entry, ctx, result, issue, env, app_id)
+    if not entry then
+        return result
+    end
+    local function step(fn)
+        assert(type(fn) == "function", "after 钩子必须是函数")
+        local replaced = invoke_after_fn(fn, ctx, result, issue, env, app_id)
+        if replaced ~= nil then
+            assert(type(replaced) == "table", "after 钩子若返回值必须是 JSON 对象")
+            result = replaced
+        end
+    end
+    if type(entry) == "function" then
+        step(entry)
+    else
+        for _, fn in ipairs(entry) do
+            step(fn)
+        end
+    end
+    return result
+end
+
 local function dispatch(app, scope, action, ctx, issue, env)
     if scope == "manage" then
         before_manage(env, app, action, ctx.input)
     end
-    local actions = sandbox.handlers(cached(app), env, scope)
+    local actions, scope_hooks = sandbox.handlers(cached(app), env, scope)
     local handler = actions and actions[action]
     if type(handler) ~= "function" or not action:match("^[%a_][%w_]*$") then
         reject(404, "接口不存在")
     end
-    local result
-    if issue then
-        result = report.call(handler, ctx, env, resources[app.id], issue)
-    else
-        result = handler(ctx)
+    local before_hooks = scope_hooks and scope_hooks.before
+    if type(before_hooks) == "table" then
+        run_before_entry(before_hooks["*"], ctx, issue, env, app.id)
+        run_before_entry(before_hooks[action], ctx, issue, env, app.id)
+    end
+    local result = invoke_fn(handler, issue, env, app.id, ctx)
+    assert(type(result) == "table", "操作必须返回 JSON 对象")
+    local after_hooks = scope_hooks and scope_hooks.after
+    if type(after_hooks) == "table" then
+        result = run_after_entry(after_hooks[action], ctx, result, issue, env, app.id)
+        result = run_after_entry(after_hooks["*"], ctx, result, issue, env, app.id)
     end
     assert(type(result) == "table", "操作必须返回 JSON 对象")
     local encoded = json.encode(result)
@@ -406,6 +471,8 @@ function runtime.invoke(app, scope, action, input, client, session, operator)
     local ctx = {
         id = app.id,
         name = app.name,
+        scope = scope,
+        action = action,
         settings = app.settings,
         input = input,
         session = session,

@@ -110,6 +110,15 @@ import {
 } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuLabel,
+  ContextMenuSeparator,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
+import {
   Dialog,
   DialogClose,
   DialogContent,
@@ -333,6 +342,13 @@ export function createBuiltinModules(
     CardHeader,
     CardTitle,
     Checkbox,
+    ContextMenu,
+    ContextMenuContent,
+    ContextMenuGroup,
+    ContextMenuItem,
+    ContextMenuLabel,
+    ContextMenuSeparator,
+    ContextMenuTrigger,
     Dialog,
     DialogClose,
     DialogContent,

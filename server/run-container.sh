@@ -30,7 +30,7 @@ else
         -v "$PWD/src/init.lua:/work/init.lua:ro" -v "$PWD/src/apps.lua:/work/apps.lua:ro" \
         -v "$PWD/.rocks:/work/.rocks:ro"
 fi
-set -- "$@" -p "127.0.0.1:${TRAAUTH_PUBLIC_PORT:-8081}:8081" -e TRAAUTH_PUBLIC_HOST=0.0.0.0
+set -- "$@" -p "${TRAAUTH_PUBLIC_BIND:-127.0.0.1}:${TRAAUTH_PUBLIC_PORT:-8081}:8081" -e TRAAUTH_PUBLIC_HOST=0.0.0.0
 for directory in templates templates/ui templates/backend; do
     if [ -L "$directory" ] || [ ! -d "$directory" ]; then
         echo "请检查模板目录 $directory" >&2
@@ -42,7 +42,8 @@ if [ -L templates/config.lua ] || [ ! -f templates/config.lua ]; then
     exit 1
 fi
 health='curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8081/health && curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8080/health'
-set -- "$@" -p "127.0.0.1:${TRAAUTH_PORT:-8080}:8080" -e TRAAUTH_ADMIN_USER -e TRAAUTH_ADMIN_PASS
+set -- "$@" -p "${TRAAUTH_BIND:-127.0.0.1}:${TRAAUTH_PORT:-8080}:8080" \
+    -e TRAAUTH_ADMIN_USER -e TRAAUTH_ADMIN_PASS -e TRAAUTH_ADMIN_PASS_FILE -e TRAAUTH_SETUP_TOKEN
 if [ -d "$PWD/web" ] && [ -f "$PWD/web/index.html" ]; then
     set -- "$@" -v "$PWD/web:/work/web:ro"
 fi

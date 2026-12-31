@@ -1,10 +1,9 @@
-import React, { Suspense, lazy } from 'react'
+import { Suspense, lazy } from 'react'
 import { Box, FolderCode, Plus } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Empty,
   EmptyContent,
-  EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle
@@ -29,6 +28,16 @@ const SoftwarePageView = lazy(() =>
     default: m.SoftwarePageView
   }))
 )
+const MembersTab = lazy(() =>
+  import('@/components/dialogs/settings/MembersTab').then((m) => ({
+    default: m.MembersTab
+  }))
+)
+const LogsTab = lazy(() =>
+  import('@/components/dialogs/settings/LogsTab').then((m) => ({
+    default: m.LogsTab
+  }))
+)
 
 export function WorkspaceContent({
   appsCount,
@@ -39,7 +48,7 @@ export function WorkspaceContent({
   pageRefreshKey,
   canManageSoftware,
   canUseResources,
-  breadcrumb,
+  isOwner,
   onCreateSoftware,
   onOpenResources
 }: {
@@ -51,7 +60,7 @@ export function WorkspaceContent({
   pageRefreshKey: number
   canManageSoftware: boolean
   canUseResources: boolean
-  breadcrumb: React.ReactNode
+  isOwner: boolean
   onCreateSoftware: () => void
   onOpenResources: () => void
 }) {
@@ -61,6 +70,28 @@ export function WorkspaceContent({
     </div>
   )
 
+  if (softwarePage === 'system:members' && isOwner) {
+    return (
+      <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]>div]:!block">
+        <div className="px-6 py-5">
+          <Suspense fallback={fallbackView}>
+            <MembersTab refreshKey={pageRefreshKey} />
+          </Suspense>
+        </div>
+      </ScrollArea>
+    )
+  }
+
+  if (softwarePage === 'system:logs' && isOwner) {
+    return (
+      <div className="flex min-h-0 flex-1 flex-col px-6 py-5">
+        <Suspense fallback={fallbackView}>
+          <LogsTab refreshKey={pageRefreshKey} />
+        </Suspense>
+      </div>
+    )
+  }
+
   if (!activeSoftware) {
     return (
       <Empty className="h-full border-none">
@@ -69,13 +100,6 @@ export function WorkspaceContent({
             <Box />
           </EmptyMedia>
           <EmptyTitle>{appsCount === 0 ? '还没有软件' : '请从左侧选择一款软件'}</EmptyTitle>
-          <EmptyDescription>
-            {appsCount === 0
-              ? canManageSoftware
-                ? '创建第一款软件后即可管理卡密、会话与项目源码'
-                : '当前账号暂无可访问软件，请联系超级管理员分配权限'
-              : '展开左侧软件节点查看页面与资源'}
-          </EmptyDescription>
         </EmptyHeader>
         {appsCount === 0 && canManageSoftware && (
           <EmptyContent>
@@ -100,7 +124,6 @@ export function WorkspaceContent({
             <FolderCode />
           </EmptyMedia>
           <EmptyTitle>当前账号没有资源管理权限</EmptyTitle>
-          <EmptyDescription>请联系超级管理员为当前账号开启资源管理权限</EmptyDescription>
         </EmptyHeader>
       </Empty>
     )
@@ -112,7 +135,7 @@ export function WorkspaceContent({
         <ResourceWorkspacePage
           appId={activeSoftware.id}
           app={activeSoftware}
-          breadcrumb={breadcrumb}
+          refreshKey={pageRefreshKey}
         />
       </Suspense>
     )
@@ -151,10 +174,6 @@ export function WorkspaceContent({
           <FolderCode />
         </EmptyMedia>
         <EmptyTitle>此软件项目尚未包含界面页面</EmptyTitle>
-        <EmptyDescription>
-          在 <code className="font-mono">ui/pages/</code> 目录下新建{' '}
-          <code className="font-mono">.tsx</code> 文件后将自动挂载到此软件侧栏
-        </EmptyDescription>
       </EmptyHeader>
       {canUseResources && (
         <EmptyContent>

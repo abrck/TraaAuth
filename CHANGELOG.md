@@ -4,6 +4,19 @@
 
 ## [未发布]
 
+## [0.3.0] - 2026-12-31
+
+### 企业级授权模型、声明式钩子与部署发布升级
+
+- **移除全局互斥 `auth_mode`（无损双通道共存）**：每款软件天然同时支持卡密直登与账号密码登录，软件级仅保留 `register_policy`（`open`/`require_key`/`disabled`）；「仅限账号使用（`require_user`）」下沉至卡种与单卡层，彻底消除切换模式导致的死锁与踢会话问题。
+- **卡种与卡密职责重构**：卡种专注定义纯授权套餐规格（时长、显式 `seat_mode` `node_locked`/`floating`/`unlimited`、设备/并发上限、`require_user`、功能权益单一来源与原生二级索引实时统计的 `license_count`）；卡密发卡与编辑侧独立控制前缀（`prefix`）、随机长度（`length`）、自助解绑次数（`unbinds`）、团队共享成员配额（`max_users`）、归属账号与备注；卡种与卡密时长支持自由切换 `小时 / 天 / 周 / 月 / 年`（卡种支持 `永久`）。
+- **声明式 Lua 动作钩子（`backend/hooks.lua`）**：支持在 `public` / `manage` 作用域挂载 `before` / `after` 钩子（含通配 `*` 与有序数组），按洋葱顺序与主操作共享同一事务与 422 试装保护，保存即热生效，无需修改核心业务文件。
+- **界面交互全面重构**：软件设置重写为宿主原生一体化弹窗（右键侧栏软件项进入，新老软件一致生效）；全站启停操作统一收拢至右键菜单与三点操作菜单；侧边滑出抽屉统一改为居中弹窗，卡密详情改为行内展开并默认显示完整卡密；概览页新增趋势折线图并将全局时间范围切换提升至顶层。
+- **发布工程化、安全初始化与交互式部署**：
+  - 升级三阶段 `server/Dockerfile`（内置同源静态 WebUI + 默认模板），`.github/workflows/release.yml` 新增 `ghcr.io/abrck/traaauth` 多架构（`amd64`/`arm64`）镜像发布、GitHub Artifact Attestation 溯源签名，以及 Windows 安装版/便携版、Linux AppImage/DEB、macOS DMG、`docker-compose.yml` 与 `.env.example` 全套发布物。
+  - 服务端新增 `TRAAUTH_ADMIN_PASS_FILE`（避免明文密码进 `docker inspect`）、空库非本机初始化一次性 `Setup Token` 防抢注机制，以及 `TRAAUTH_RESET_USER`/`TRAAUTH_RESET_PASS_FILE` 本机安全重置密码入口。
+  - 重写交互式 `server/install.sh`（自定义管理/授权/HTTPS 端口 + 冲突检测、支持反代/域名 HTTPS/IP HTTPS 三种暴露方式、安装期交互设置超级管理员账号密码或生成 20 位高熵随机密码、优先拉取 GHCR 预构建镜像）与 `traaauth` 运维 CLI（新增 `info`、`reset-password`、`port`、`update`、`uninstall`）。
+
 ### 精简去重（破坏性变更）
 
 - **移除冗余子系统**：删除 Webhook 投递队列（`core/webhooks.lua`、`webhook_deliveries` 空间与管理接口/模板页面）、开放 API Key 管理（`core/apikeys.lua`、`/api/system/api-keys` 与设置页）、底层业务数据管理接口（`/api/apps/:id/data*` 与数据浏览器）、设备/IP 黑名单子系统（仅保留卡密与用户封禁）、批量文本/CSV 卡密导入器、版本强更字段（`min_version`/`update_url`/`update_notes`，改由云变量承载）、在线会话双向 RPC 队列（含 C11 SDK `traa_on` 下行回调与批量应答）、软件级 `audit`/`activity` 日志页与沙箱 HTML 双桥。

@@ -2,25 +2,20 @@
 // @icon user
 // @order 25
 // @perm licenses
-// @requires password
 
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import {
   Ban,
   Check,
   Edit3,
-  Info,
   KeyRound,
   MoreHorizontal,
   Plus,
   Search,
-  Settings,
   Trash2,
   User
 } from 'lucide-react'
 import {
-  Alert,
-  AlertDescription,
   Badge,
   Button,
   cn,
@@ -32,7 +27,6 @@ import {
   DropdownMenuTrigger,
   Empty,
   EmptyContent,
-  EmptyDescription,
   EmptyHeader,
   EmptyMedia,
   EmptyTitle,
@@ -58,7 +52,6 @@ import {
   formatUnixTime,
   formatUserBestExpiry,
   getBestLicenseStatusMeta,
-  isPasswordAuthEnabled,
   USER_STATUS_META,
   type CardTypeRecord,
   type UserSummary
@@ -70,7 +63,6 @@ import { IssueForUserDialog } from '../components/UserIssueDialog'
 
 export default function UsersPage() {
   const traa = useTraa()
-  const passwordEnabled = isPasswordAuthEnabled(traa.software?.settings)
   const search = traa.filters.search || ''
   const statusFilter = traa.filters.status || ''
 
@@ -150,27 +142,10 @@ export default function UsersPage() {
   const hasFilters = Boolean(search.trim() || statusFilter)
 
   return (
-    <div className="mx-auto flex max-w-6xl flex-col gap-4">
-      {!passwordEnabled && (
-        <Alert>
-          <Info />
-          <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
-            <span>
-              当前软件未开启「账号密码」认证方式。如需允许用户注册登录并使用名下归属卡密，请在软件设置中开启。
-            </span>
-            {traa.permissions.canEditSettings && (
-              <Button size="xs" variant="outline" onClick={() => void traa.navigate('settings')}>
-                <Settings data-icon="inline-start" />
-                前往软件设置
-              </Button>
-            )}
-          </AlertDescription>
-        </Alert>
-      )}
-
+    <div className="flex w-full flex-col gap-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex flex-wrap items-center gap-2">
-          <InputGroup className="w-56">
+          <InputGroup className="w-60">
             <InputGroupAddon align="inline-start">
               <Search />
             </InputGroupAddon>
@@ -209,17 +184,12 @@ export default function UsersPage() {
       {error && <ErrorAlert message={error} onRetry={() => void load(null, false)} />}
       {!error && loading && items.length === 0 && <TableSkeleton rows={5} />}
       {!error && !loading && items.length === 0 && (
-        <Empty className="py-16">
+        <Empty className="rounded-lg border py-14">
           <EmptyHeader>
             <EmptyMedia variant="icon">
               <User />
             </EmptyMedia>
             <EmptyTitle>{hasFilters ? '无匹配用户' : '还没有用户'}</EmptyTitle>
-            <EmptyDescription>
-              {hasFilters
-                ? '尝试调整搜索关键词或状态筛选'
-                : '开启「账号密码」认证后，用户自行注册或后台创建的账号将显示在此'}
-            </EmptyDescription>
           </EmptyHeader>
           <EmptyContent>
             {hasFilters ? (
@@ -249,13 +219,13 @@ export default function UsersPage() {
               <TableHeader className="bg-muted/30">
                 <TableRow className="hover:bg-transparent">
                   <TableHead>用户名</TableHead>
-                  <TableHead>账号状态</TableHead>
-                  <TableHead>归属卡密 / 最佳授权</TableHead>
-                  <TableHead>最佳到期</TableHead>
-                  <TableHead>在线会话</TableHead>
+                  <TableHead>状态</TableHead>
+                  <TableHead>授权</TableHead>
+                  <TableHead>到期时间</TableHead>
+                  <TableHead>在线</TableHead>
                   <TableHead>最近登录</TableHead>
                   <TableHead>备注</TableHead>
-                  <TableHead className="w-12 text-right" />
+                  <TableHead className="text-right">操作</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -304,51 +274,57 @@ export default function UsersPage() {
                         {u.note || '—'}
                       </TableCell>
                       <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                        <DropdownMenu>
-                          <DropdownMenuTrigger asChild>
-                            <Button variant="ghost" size="icon-xs" aria-label="更多操作">
-                              <MoreHorizontal />
-                            </Button>
-                          </DropdownMenuTrigger>
-                          <DropdownMenuContent align="end" className="w-40">
-                            <DropdownMenuGroup>
-                              <DropdownMenuItem onSelect={() => setDetail(u)}>
-                                查看详情
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onSelect={() => setIssueTarget(u)}>
-                                <Plus />
-                                给用户发卡
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                onSelect={() => void traa.navigate('licenses', { owner: u.username })}
-                              >
-                                <KeyRound />
-                                名下卡密
-                              </DropdownMenuItem>
-                              <DropdownMenuItem onSelect={() => setEditTarget(u)}>
-                                <Edit3 />
-                                编辑账号
-                              </DropdownMenuItem>
-                            </DropdownMenuGroup>
-                            <DropdownMenuSeparator />
-                            <DropdownMenuGroup>
-                              <DropdownMenuItem
-                                variant={u.status === 'banned' ? undefined : 'destructive'}
-                                onSelect={() => void handleToggleBan(u)}
-                              >
-                                {u.status === 'banned' ? <Check /> : <Ban />}
-                                {u.status === 'banned' ? '解封' : '封禁'}
-                              </DropdownMenuItem>
-                              <DropdownMenuItem
-                                variant="destructive"
-                                onSelect={() => setDeleteTarget(u)}
-                              >
-                                <Trash2 />
-                                删除
-                              </DropdownMenuItem>
-                            </DropdownMenuGroup>
-                          </DropdownMenuContent>
-                        </DropdownMenu>
+                        <div className="inline-flex items-center gap-1">
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => setIssueTarget(u)}
+                          >
+                            <Plus data-icon="inline-start" />
+                            发卡
+                          </Button>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button variant="ghost" size="icon-xs" aria-label="更多操作">
+                                <MoreHorizontal />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-36">
+                              <DropdownMenuGroup>
+                                <DropdownMenuItem onSelect={() => setDetail(u)}>
+                                  查看详情
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  onSelect={() => void traa.navigate('licenses', { owner: u.username })}
+                                >
+                                  <KeyRound />
+                                  名下卡密
+                                </DropdownMenuItem>
+                                <DropdownMenuItem onSelect={() => setEditTarget(u)}>
+                                  <Edit3 />
+                                  编辑账号
+                                </DropdownMenuItem>
+                              </DropdownMenuGroup>
+                              <DropdownMenuSeparator />
+                              <DropdownMenuGroup>
+                                <DropdownMenuItem
+                                  variant={u.status === 'banned' ? undefined : 'destructive'}
+                                  onSelect={() => void handleToggleBan(u)}
+                                >
+                                  {u.status === 'banned' ? <Check /> : <Ban />}
+                                  {u.status === 'banned' ? '解封' : '封禁'}
+                                </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  variant="destructive"
+                                  onSelect={() => setDeleteTarget(u)}
+                                >
+                                  <Trash2 />
+                                  删除
+                                </DropdownMenuItem>
+                              </DropdownMenuGroup>
+                            </DropdownMenuContent>
+                          </DropdownMenu>
+                        </div>
                       </TableCell>
                     </TableRow>
                   )
@@ -416,7 +392,6 @@ export default function UsersPage() {
         onToggleBan={(u) => void handleToggleBan(u)}
         onDelete={setDeleteTarget}
         onIssueForUser={setIssueTarget}
-        onChanged={() => void load(null, false)}
       />
 
       <ConfirmActionDialog

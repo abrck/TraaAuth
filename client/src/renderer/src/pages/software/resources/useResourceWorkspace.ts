@@ -24,7 +24,34 @@ function defaultExpandedDirs(rootPrefix: string): Set<string> {
   return new Set([`${rootPrefix}ui/`, `${rootPrefix}ui/pages/`, `${rootPrefix}backend/`])
 }
 
-export function useResourceWorkspace(appId: string) {
+function buildPageTemplate(slug: string): string {
+  const title = slug.replace(/\.tsx$/i, '')
+  return `// @title ${title}
+// @icon file-code
+// @order 80
+
+import React from 'react'
+import { Card, CardContent, CardHeader, CardTitle, useTraa } from '@traa/ui'
+
+export default function CustomPage() {
+  const traa = useTraa()
+  return (
+    <div className="flex w-full flex-col gap-4">
+      <Card size="sm">
+        <CardHeader>
+          <CardTitle>${title}</CardTitle>
+        </CardHeader>
+        <CardContent className="text-sm text-muted-foreground">
+          {traa.software?.name}
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+`
+}
+
+export function useResourceWorkspace(appId: string, refreshKey = 0) {
   const {
     getCallOptions,
     updateAppSummary,
@@ -48,7 +75,11 @@ export function useResourceWorkspace(appId: string) {
   const [saving, setSaving] = useState(false)
   const [splitPreview, setSplitPreview] = useState(false)
 
-  const [inlineCreate, setInlineCreate] = useState<{ parent: string; folder: boolean } | null>(null)
+  const [inlineCreate, setInlineCreate] = useState<{
+    parent: string
+    folder: boolean
+    pageTemplate?: boolean
+  } | null>(null)
   const [inlineRenamePath, setInlineRenamePath] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [debouncedDrafts, setDebouncedDrafts] = useState<Record<string, string>>({})
@@ -97,7 +128,7 @@ export function useResourceWorkspace(appId: string) {
 
   useEffect(() => {
     void loadTree()
-  }, [loadTree])
+  }, [loadTree, refreshKey])
 
   useEffect(() => {
     const count = tabs.filter((t) => !t.binary && !t.large && t.draft !== t.original).length
@@ -197,19 +228,23 @@ export function useResourceWorkspace(appId: string) {
     return parent.startsWith(rootPrefix) ? parent : rootPrefix
   }, [selectedPath, rootPrefix])
 
-  const startInlineCreate = (folder: boolean, parent?: string) => {
-    const dir = parent || targetDirForHeader
-    if (dir !== rootPrefix) setExpanded((prev) => new Set([...prev, dir]))
+  const startInlineCreate = (folder: boolean, parent?: string, pageTemplate = false) => {
+    const dir = pageTemplate ? `${rootPrefix}ui/pages/` : parent || targetDirForHeader
+    if (dir !== rootPrefix) setExpanded((prev) => new Set([...prev, `${rootPrefix}ui/`, dir]))
     setInlineRenamePath(null)
-    setInlineCreate({ parent: dir, folder })
+    setInlineCreate({ parent: dir, folder, pageTemplate })
   }
 
-  const commitInlineCreate = async (name: string) => {
+  const commitInlineCreate = async (rawName: string) => {
     if (!inlineCreate) return
-    const { parent, folder } = inlineCreate
+    const { parent, folder, pageTemplate } = inlineCreate
     setInlineCreate(null)
+    const name = pageTemplate && !/\.(tsx|jsx)$/i.test(rawName) ? `${rawName}.tsx` : rawName
     try {
       const res = await createResourceEntry(getCallOptions(), appId, parent, name, folder)
+      if (pageTemplate && res.path) {
+        await saveResourceFile(getCallOptions(), appId, res.path, '', buildPageTemplate(name))
+      }
       if (parent !== rootPrefix) setExpanded((prev) => new Set([...prev, parent]))
       await loadTree()
       if (res.path && isUiSourceFile(appId, res.path)) bumpUiSourcesRevision()

@@ -1,21 +1,21 @@
 export type LicenseStatus = 'unused' | 'active' | 'expired' | 'frozen' | 'banned' | 'renewed'
 
-export type AuthMode = 'key' | 'password' | 'mixed'
+export type SeatMode = 'node_locked' | 'floating' | 'unlimited'
 
-export function resolveAuthMode(settings?: Record<string, unknown> | null): AuthMode {
-  const mode = settings?.auth_mode
-  return mode === 'password' || mode === 'mixed' ? mode : 'key'
-}
-
-export function isPasswordAuthEnabled(settings?: Record<string, unknown> | null): boolean {
-  const mode = resolveAuthMode(settings)
-  return mode === 'password' || mode === 'mixed'
+export const SEAT_MODE_LABEL: Record<SeatMode, string> = {
+  node_locked: '设备锁定',
+  floating: '浮动席位',
+  unlimited: '不限'
 }
 
 export interface LicenseRecord {
   id: string
   key: string
   owner?: string
+  members?: string[]
+  max_users: number
+  access_role?: 'owner' | 'member'
+  seat_mode: SeatMode
   status: LicenseStatus
   created?: number
   activated?: number | null
@@ -23,10 +23,10 @@ export interface LicenseRecord {
   permanent?: boolean
   hours?: number | null
   bound?: number
-  max_devices?: number
+  max_devices: number
   sessions?: number
-  unbinds?: number
-  unbind_effect?: string
+  unbinds: number
+  require_user?: boolean
   online?: boolean
   note?: string
   card_type_id?: string
@@ -36,7 +36,6 @@ export interface LicenseRecord {
   renewed_by?: string
   renewed_at?: number
   entitlements?: string[]
-  metadata?: Record<string, unknown>
 }
 
 export interface LicenseDeviceInfo {
@@ -74,13 +73,12 @@ export interface CardTypeRecord {
   id: string
   name: string
   enabled: boolean
-  note?: string
   hours?: number
-  length?: number
-  prefix?: string
-  max_devices?: number
-  unbinds?: number
+  seat_mode: SeatMode
+  max_devices: number
+  require_user?: boolean
   entitlements?: string[]
+  license_count?: number
   created?: number
   updated?: number
 }
@@ -125,13 +123,71 @@ export function formatDeviceLimit(maxDevices?: number | null): string {
   return `${maxDevices ?? 1} 台`
 }
 
+export function formatUserLimit(maxUsers?: number | null): string {
+  if (maxUsers === 0) return '不限成员'
+  if (!maxUsers || maxUsers === 1) return '个人独享'
+  return `团队 ${maxUsers} 人`
+}
+
+export function formatSeatSpec(record: {
+  seat_mode: SeatMode
+  max_devices: number
+}): string {
+  if (record.seat_mode === 'unlimited') return '不限席位'
+  if (record.seat_mode === 'floating') return `浮动 ${record.max_devices} 席位`
+  return `设备 ${record.max_devices} 台`
+}
+
+export type DurationUnit = 'hour' | 'day' | 'week' | 'month' | 'year'
+
+export const DURATION_UNIT_HOURS: Record<DurationUnit, number> = {
+  hour: 1,
+  day: 24,
+  week: 168,
+  month: 720,
+  year: 8760
+}
+
+export const DURATION_UNIT_OPTIONS: Array<{ value: DurationUnit; label: string }> = [
+  { value: 'hour', label: '小时' },
+  { value: 'day', label: '天' },
+  { value: 'week', label: '周' },
+  { value: 'month', label: '月' },
+  { value: 'year', label: '年' }
+]
+
+export function splitHoursToDuration(hours?: number | null): {
+  value: string
+  unit: DurationUnit | 'permanent'
+} {
+  if (!hours) return { value: '', unit: 'permanent' }
+  if (hours % 8760 === 0) return { value: String(hours / 8760), unit: 'year' }
+  if (hours % 720 === 0) return { value: String(hours / 720), unit: 'month' }
+  if (hours % 168 === 0) return { value: String(hours / 168), unit: 'week' }
+  if (hours % 24 === 0) return { value: String(hours / 24), unit: 'day' }
+  return { value: String(hours), unit: 'hour' }
+}
+
+export function durationToHours(rawValue: string, unit: DurationUnit): number | null {
+  const n = parseOptionalNumber(rawValue)
+  if (n === undefined || !Number.isInteger(n) || n < 1) return null
+  const hours = n * DURATION_UNIT_HOURS[unit]
+  if (hours < 1 || hours > 876000) return null
+  return hours
+}
+
+export function formatCardTypeDuration(hours?: number | null): string {
+  if (!hours) return '永久'
+  if (hours % 8760 === 0) return `${hours / 8760} 年`
+  if (hours % 720 === 0) return `${hours / 720} 月`
+  if (hours % 168 === 0) return `${hours / 168} 周`
+  if (hours % 24 === 0) return `${hours / 24} 天`
+  return `${hours} 小时`
+}
+
 export function formatCardTypeSummary(ct: CardTypeRecord): string {
-  const parts = [
-    ct.hours ? `${ct.hours} 小时` : '永久',
-    `设备上限 ${formatDeviceLimit(ct.max_devices)}`,
-    `解绑 ${ct.unbinds ?? 1} 次`
-  ]
-  if (ct.prefix) parts.push(`前缀 ${ct.prefix}`)
+  const parts = [formatCardTypeDuration(ct.hours), formatSeatSpec(ct)]
+  if (ct.require_user) parts.push('仅限账号')
   if (Array.isArray(ct.entitlements) && ct.entitlements.length > 0) {
     parts.push(`权益：${ct.entitlements.join(', ')}`)
   }
@@ -153,6 +209,10 @@ export function formatUnixDate(seconds?: number | null): string {
   const date = new Date(seconds * 1000)
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+}
+
+export function localTimezoneOffsetMinutes(): number {
+  return -new Date().getTimezoneOffset()
 }
 
 export function formatLicenseExpiry(
@@ -181,13 +241,6 @@ export function getBestLicenseStatusMeta(status?: string): {
     return { label: '无归属卡', variant: 'outline' }
   }
   return LICENSE_STATUS_META[status] || { label: status, variant: 'outline' }
-}
-
-export function maskSecret(value?: string | null): string {
-  if (!value) return '—'
-  const chars = Array.from(value)
-  if (chars.length <= 4) return '••••'
-  return `•••• ${chars.slice(-4).join('')}`
 }
 
 export function parseOptionalNumber(raw: string): number | undefined {

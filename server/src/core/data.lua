@@ -352,6 +352,15 @@ local function scoped(space, id, now)
             delete_doc_indexes({ id, doc_key })
         end
 
+        function api.index_count(index_name, index_key)
+            check_index_name(index_name)
+            if index_key ~= nil and index_key ~= "" then
+                check_index_key(index_key)
+                return indexes.index.primary:count({ id, index_name, index_key })
+            end
+            return indexes.index.primary:count({ id, index_name })
+        end
+
         function api.index_query(index_name, prefix, after, exact)
             check_index_name(index_name)
             local is_exact = exact == true

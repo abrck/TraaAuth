@@ -1,80 +1,247 @@
-#!/bin/sh
-# 自动安装实例的本机入口。
-set -eu
+#!/usr/bin/env bash
+# 自动安装实例的本机运维 CLI。
+set -euo pipefail
 home=/opt/traaauth
 deploy=$home/server/deploy
-container=$(sed -n 's/^TRAAUTH_CONTAINER=//p' "$home/service.env" 2>/dev/null || true)
+env_file=$home/service.env
+
+read_env() {
+    sed -n "s/^$1=//p" "$env_file" 2>/dev/null | head -n 1 || true
+}
+
+container=$(read_env TRAAUTH_CONTAINER)
 container=${container:-traaauth}
 TRAAUTH_CONTAINER=$container
-TRAAUTH_DATA=$(sed -n 's/^TRAAUTH_DATA=//p' "$home/service.env" 2>/dev/null || true)
+TRAAUTH_DATA=$(read_env TRAAUTH_DATA)
 export TRAAUTH_CONTAINER TRAAUTH_DATA
+
 usage() {
     cat <<'HELP'
-sudo traaauth status                 查看服务状态和连接方式
-sudo traaauth logs                   查看最近 30 条日志
-sudo traaauth start|stop|restart     启动、停止或重启
-sudo traaauth backup [新文件]        停服备份，原来在运行时重新启动并检查健康
-sudo traaauth restore 备份文件 新目录  仅解包到新目录，保留当前实例
-sudo traaauth https 授权域名          配置终端授权站点
-sudo traaauth https --manage-ip 公网IPv4  配置公网管理站点，可加 --preview 预览
+TraaAuth 运维工具
+
+常用命令：
+  sudo traaauth info                           查看服务状态、端口与访问地址
+  sudo traaauth status                         同 info
+  sudo traaauth logs [行数]                    查看最近日志（默认 50 行）
+  sudo traaauth start|stop|restart             启动、停止或重启服务
+  sudo traaauth reset-password                 安全重置管理员密码（需停服片刻）
+  sudo traaauth port                           交互修改管理端口与授权端口
+  sudo traaauth update [标签]                  自动备份并升级至指定/最新镜像（默认 latest）
+  sudo traaauth backup [新文件]                停服备份数据库与项目源码
+  sudo traaauth restore 备份文件 新目录        解包恢复到新目录
+  sudo traaauth https 授权域名                 配置终端授权 HTTPS 站点
+  sudo traaauth https --manage-domain 域名     配置管理域名 HTTPS 站点
+  sudo traaauth https --manage-ip 公网IPv4     配置公网 IPv4 HTTPS 站点
+  sudo traaauth uninstall                      卸载 TraaAuth（可选保留数据）
 HELP
 }
+
 healthy() {
     systemctl is-active --quiet traaauth.service &&
-        [ "$(docker inspect --format '{{.State.Health.Status}}' "$container")" = healthy ]
+        [ "$(docker inspect --format '{{.State.Health.Status}}' "$container" 2>/dev/null)" = healthy ]
 }
+
 resume_service() {
-    result=$?
+    local result=$?
     if ! systemctl start traaauth.service; then
-        echo '服务未恢复就绪，请运行 sudo traaauth logs。备份文件请单独核对。' >&2
+        echo '服务未恢复就绪，请运行 sudo traaauth logs。' >&2
         exit 1
     fi
     echo '原服务已重新启动。'
     exit "$result"
 }
+
+show_info() {
+    if ! healthy; then
+        echo '服务未运行或尚未就绪。请运行 sudo traaauth logs 查看原因。' >&2
+        exit 1
+    fi
+    local mp pp pb site addr tls_port
+    mp=$(read_env TRAAUTH_PORT); mp=${mp:-8080}
+    pp=$(read_env TRAAUTH_PUBLIC_PORT); pp=${pp:-8081}
+    pb=$(read_env TRAAUTH_PUBLIC_BIND); pb=${pb:-127.0.0.1}
+    echo '状态     ：运行中（healthy）'
+    site=/etc/nginx/conf.d/traaauth-manage.conf
+    if [ -f "$site" ]; then
+        addr=$(awk '/^[[:space:]]*server_name / {sub(/;$/, "", $2); print $2; exit}' "$site")
+        tls_port=$(awk '/^[[:space:]]*listen [0-9]+ ssl/ {print $2; exit}' "$site")
+        tls_port=${tls_port:-443}
+        if [ "$tls_port" = "443" ]; then
+            echo "管理地址 ：https://$addr（上游 127.0.0.1:$mp）"
+        else
+            echo "管理地址 ：https://$addr:$tls_port（上游 127.0.0.1:$mp）"
+        fi
+    else
+        echo "管理地址 ：http://127.0.0.1:$mp"
+    fi
+    echo "授权地址 ：http://$pb:$pp"
+    if [ -f "$home/server/image.id" ]; then
+        echo "当前镜像 ：$(cut -c1-19 "$home/server/image.id")"
+    fi
+}
+
+cmd_reset_password() {
+    local user pass1 pass2 was_running=false tmp_pass image uid_gid data_dir
+    read -r -p '要重置的管理员账号（留空自动匹配唯一超级管理员）：' user </dev/tty
+    while true; do
+        read -r -s -p '新密码（8–128 位）：' pass1 </dev/tty
+        echo ''
+        if (( ${#pass1} < 8 || ${#pass1} > 128 )); then
+            echo '密码长度须为 8–128 位。'
+            continue
+        fi
+        read -r -s -p '再次确认新密码：' pass2 </dev/tty
+        echo ''
+        [[ $pass1 == "$pass2" ]] && break
+        echo '两次输入的密码不一致。'
+    done
+
+    tmp_pass=$(mktemp /opt/.traaauth-reset-XXXXXXXX)
+    chmod 0600 "$tmp_pass"
+    uid_gid=$(read_env TRAAUTH_USER)
+    if [[ -n $uid_gid ]]; then chown "$uid_gid" "$tmp_pass"; fi
+    printf '%s' "$pass1" > "$tmp_pass"
+
+    cleanup_reset() {
+        rm -f -- "$tmp_pass"
+        if $was_running; then
+            systemctl start traaauth.service || echo '服务重启失败，请运行 sudo traaauth logs。' >&2
+        fi
+    }
+    trap cleanup_reset EXIT
+
+    if systemctl is-active --quiet traaauth.service; then
+        was_running=true
+        echo '正在暂停服务以安全更新凭据…'
+        systemctl stop traaauth.service
+    fi
+
+    image=$(<"$home/server/image.id")
+    data_dir=${TRAAUTH_DATA:-$home/server/data}
+    docker run --rm --network none --entrypoint env \
+        ${uid_gid:+--user "$uid_gid"} \
+        -e TRAAUTH_DATA=/data \
+        -e TRAAUTH_RESET_USER="$user" \
+        -e TRAAUTH_RESET_PASS_FILE=/tmp/.reset_pass \
+        -e 'LUA_PATH=/work/.rocks/share/tarantool/?.lua;;' \
+        -e 'LUA_CPATH=/work/.rocks/lib/tarantool/?.so;;' \
+        -v "$data_dir:/data:rw" \
+        -v "$tmp_pass:/tmp/.reset_pass:ro" \
+        -w /work "$image" -u TT_INSTANCE_NAME -u TT_CONFIG tarantool init.lua
+}
+
+cmd_port() {
+    local cur_m cur_p new_m new_p
+    cur_m=$(read_env TRAAUTH_PORT); cur_m=${cur_m:-8080}
+    cur_p=$(read_env TRAAUTH_PUBLIC_PORT); cur_p=${cur_p:-8081}
+    read -r -p "本机管理端口 [$cur_m]：" new_m </dev/tty
+    new_m=${new_m:-$cur_m}
+    read -r -p "公开授权端口 [$cur_p]：" new_p </dev/tty
+    new_p=${new_p:-$cur_p}
+    for p in "$new_m" "$new_p"; do
+        if [[ ! $p =~ ^[1-9][0-9]{0,4}$ ]] || (( p > 65535 )); then
+            echo '端口须为 1–65535 的整数。' >&2; exit 1
+        fi
+    done
+    [[ $new_m != "$new_p" ]] || { echo '管理端口和授权端口不能相同。' >&2; exit 1; }
+    sed -i -e "s/^TRAAUTH_PORT=.*/TRAAUTH_PORT=$new_m/" \
+           -e "s/^TRAAUTH_PUBLIC_PORT=.*/TRAAUTH_PUBLIC_PORT=$new_p/" "$env_file"
+    echo "端口已更新（管理：$new_m，授权：$new_p），正在重启服务…"
+    systemctl restart traaauth.service
+    show_info
+}
+
+cmd_update() {
+    local tag=${1:-latest} image_ref="ghcr.io/abrck/traaauth:${1:-latest}"
+    local backup_file="/opt/traaauth-pre-update-$(date +%Y%m%d-%H%M%S).tar.gz"
+    local old_id new_id
+    old_id=$(cat "$home/server/image.id" 2>/dev/null || true)
+    echo "正在拉取镜像 $image_ref …"
+    docker pull "$image_ref"
+    new_id=$(docker image inspect --format '{{.Id}}' "$image_ref")
+    if [[ $new_id == "$old_id" ]]; then
+        echo "当前已是最新镜像（$tag），无需升级。"
+        return
+    fi
+    echo "停服并自动备份至 $backup_file …"
+    systemctl stop traaauth.service || true
+    sh "$deploy/backup.sh" create "$backup_file"
+    printf '%s\n' "$new_id" > "$home/server/image.id"
+    docker save -o "$home/server/image.tar" "$new_id"
+    echo '正在启动新版本并检查健康状态…'
+    if ! systemctl start traaauth.service; then
+        echo "新版本启动失败，正在回滚至原镜像 $old_id …" >&2
+        if [[ -n $old_id ]]; then
+            printf '%s\n' "$old_id" > "$home/server/image.id"
+            docker save -o "$home/server/image.tar" "$old_id" || true
+            systemctl start traaauth.service || true
+        fi
+        exit 1
+    fi
+    echo "升级完成！更新前备份已保留在 $backup_file。"
+    show_info
+}
+
+cmd_uninstall() {
+    local reply keep_data=true
+    read -r -p '确认卸载 TraaAuth 系统服务与容器？[y/N] ' reply </dev/tty
+    case ${reply,,} in y|yes) ;; *) echo '已取消。'; return ;; esac
+    read -r -p '是否保留数据库与软件项目数据（/opt/traaauth/server/{data,resources}）？[Y/n] ' reply </dev/tty
+    case ${reply,,} in n|no) keep_data=false ;; *) keep_data=true ;; esac
+    systemctl disable --now traaauth.service 2>/dev/null || true
+    rm -f /etc/systemd/system/traaauth.service /usr/local/bin/traaauth
+    systemctl daemon-reload
+    docker rm -f "$container" 2>/dev/null || true
+    if $keep_data; then
+        local backup_dir="/opt/traaauth-data-backup-$(date +%Y%m%d-%H%M%S)"
+        mkdir -p "$backup_dir"
+        cp -a "$home/server/data" "$home/server/resources" "$backup_dir/" 2>/dev/null || true
+        echo "已保留数据副本至 $backup_dir"
+    fi
+    rm -rf -- "$home"
+    userdel traaauth 2>/dev/null || true
+    groupdel traaauth 2>/dev/null || true
+    echo 'TraaAuth 已卸载。Nginx 站点配置与 TLS 证书（如有）已保留，请按需手动清理。'
+}
+
 case ${1:-} in
     -h|--help|help) usage; exit ;;
     https)
         shift
-        TRAAUTH_PUBLIC_PORT=$(sed -n 's/^TRAAUTH_PUBLIC_PORT=//p' "$home/service.env")
-        TRAAUTH_PORT=$(sed -n 's/^TRAAUTH_PORT=//p' "$home/service.env")
-        export TRAAUTH_PORT TRAAUTH_PUBLIC_PORT
+        TRAAUTH_PUBLIC_PORT=$(read_env TRAAUTH_PUBLIC_PORT)
+        TRAAUTH_PORT=$(read_env TRAAUTH_PORT)
+        TRAAUTH_TLS_PORT=$(read_env TRAAUTH_TLS_PORT)
+        export TRAAUTH_PORT TRAAUTH_PUBLIC_PORT TRAAUTH_TLS_PORT
         exec bash "$deploy/https.sh" "$@" ;;
     restore)
         [ "$#" -eq 3 ] || { echo '用法：sudo traaauth restore 可信备份文件 不存在的新目录' >&2; exit 2; }
         exec sh "$deploy/backup.sh" "$@" ;;
-    backup) [ "$#" -le 2 ] || { usage >&2; exit 2; } ;;
-    *) [ "$#" -le 1 ] || { usage >&2; exit 2; } ;;
-esac
-case ${1:-status} in
-    status)
-        if ! healthy; then
-            echo '服务未运行或尚未就绪。请运行 sudo traaauth logs 查看原因。' >&2
-            exit 1
-        fi
-        echo '本机服务已就绪，未检查公网可达性。'
-        site=/etc/nginx/conf.d/traaauth-manage.conf
-        if [ -f "$site" ]; then
-            ip=$(awk '/^[[:space:]]*server_name / {sub(/;$/, "", $2); print $2; exit}' "$site")
-            echo "已配置管理地址 https://$ip:18080"
-        else
-            echo "本机管理地址 http://$(docker port "$container" 8080/tcp)"
-            echo '需要公网管理时运行 sudo traaauth https --manage-ip 公网IPv4。'
-        fi
-        if [ "$#" -eq 0 ]; then usage; fi
-        ;;
-    logs) exec journalctl -u traaauth.service -n 30 --no-pager ;;
-    start|stop|restart) exec systemctl "$1" traaauth.service ;;
+    logs)
+        lines=${2:-50}
+        exec journalctl -u traaauth.service -n "$lines" --no-pager ;;
+    info|status)
+        show_info
+        if [ "$#" -eq 0 ]; then echo ''; usage; fi ;;
+    start|stop|restart)
+        exec systemctl "$1" traaauth.service ;;
+    reset-password)
+        cmd_reset_password ;;
+    port)
+        cmd_port ;;
+    update)
+        cmd_update "${2:-latest}" ;;
+    uninstall)
+        cmd_uninstall ;;
     backup)
+        [ "$#" -le 2 ] || { usage >&2; exit 2; }
         file=${2:-/opt/traaauth-$(date +%Y%m%d-%H%M%S).tar.gz}
         if [ -e "$file" ] || [ -L "$file" ]; then
             echo '备份文件已存在，请换一个新文件名。' >&2
             exit 1
         fi
         if systemctl is-active --quiet traaauth.service; then
-            printf '备份期间会暂停服务，完成后自动启动。继续？[y/N] '
-            read -r reply
-            case $reply in y|Y|yes|YES) ;; *) echo '已取消。'; exit ;; esac
+            read -r -p '备份期间会暂停服务，完成后自动启动。继续？[y/N] ' reply </dev/tty
+            case ${reply,,} in y|yes) ;; *) echo '已取消。'; exit ;; esac
             trap resume_service EXIT
             trap 'exit 130' HUP INT TERM
             systemctl stop traaauth.service
@@ -83,7 +250,10 @@ case ${1:-status} in
             echo '备份未完成，请核对文件路径、权限和可用空间。' >&2
             exit 1
         fi
-        echo '请将归档安全转存到其他主机。服务配置、TLS 和桌面工作区需另行保管。'
-        ;;
+        echo '请将归档安全转存到其他主机。服务配置、TLS 和桌面工作区需另行保管。' ;;
+    '')
+        show_info
+        echo ''
+        usage ;;
     *) usage >&2; exit 2 ;;
 esac

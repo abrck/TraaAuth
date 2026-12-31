@@ -1,8 +1,8 @@
 # ADR-0004：统一身份与授权模型、正交策略配置及 AuthN/AuthZ 分离
 
-> 注：本记录保留历史决策背景。后续精简已将 `self_unbind` 并入 `unbind`，续期严格按 `card_type_id` 校验，在线通道不再提供服务端下行调用/通知或主动下推指令（仅保留 `verify` 心跳与 `closed` 终态控制帧）；当前实现以 [server/API.md](../../server/API.md) 与源码为准。
+> 注：本记录保留历史决策背景。后续演进已：① 将 `self_unbind` 并入 `unbind`，续期严格按 `card_type_id` 校验，在线通道仅保留 `verify` 心跳与 `closed` 终态控制帧；② 引入显式 `seat_mode`（`node_locked` / `floating` / `unlimited`）与团队共享成员（`members` / `max_users`）；③ **移除软件级全局互斥 `auth_mode` 与 `@requires` 页面条件隐藏**，改为每款软件默认同时支持卡密直登与账号密码登录，将「仅限账号使用（`require_user`）」下沉到卡种与单张卡密层，彻底消除切换模式导致的死锁与强踢会话问题。当前实现以 [server/API.md](../../server/API.md) 与源码为准。
 
-- **状态**：已采纳（2026-12-30 简化修订：移除匿名模式、`seat_mode`、`tier`、`max_sessions`，收敛为单选 `auth_mode` 与卡种单一规格来源）
+- **状态**：已采纳（2026-12-31 演进修订：移除软件级 `auth_mode`，下沉为卡种/授权级 `require_user` 与显式 `seat_mode`）
 - **日期**：2026-12
 
 ## 背景

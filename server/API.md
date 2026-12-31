@@ -80,7 +80,7 @@
 | 方法与路径 | 认证 | 说明 |
 | --- | --- | --- |
 | `GET /api/login` | 无需 | 返回 `{ brand, needs_setup }`（禁止缓存；公开监听器不提供） |
-| `POST /api/auth/setup` | 无需 | `{ username, password }`，仅空库允许，创建首个超级管理员并下发 `traa_session` Cookie |
+| `POST /api/auth/setup` | 无需（非本机需 `setup_token`） | `{ username, password, setup_token? }`，仅空库允许，创建首个超级管理员并下发 `traa_session` Cookie；非本机回环请求或显式配置 `TRAAUTH_SETUP_TOKEN` 时须提供服务端启动日志中的一次性初始化令牌防抢注 |
 | `POST /api/auth/login` | 无需 | `{ username, password }`，返回 `{ token, expires_at, user }` 并设置 Cookie；单对端 60 秒内失败超 10 次返回 429 |
 | `POST /api/auth/logout` | 会话 | 注销当前会话并清除 Cookie |
 | `GET /api/auth/me` | 会话 | 返回 `{ user, needs_setup: false }`；未登录返回 401 |
@@ -137,11 +137,11 @@
 
 | 动作 | 声明权限 | 输入与结果 |
 | --- | --- | --- |
-| `dashboard` | `public` | 实时聚合卡密总量、已激活数、各状态计数与在线会话数 |
-| `licenses` / `issue` / `issue_many` / `edit_license` / `freeze` / `thaw` / `ban` / `unban` / `revoke` | `licenses` | 卡密查询、发卡、批量编辑/续期、归属账号（`owner`）设置与状态流转（`unused` / `active` / `frozen` / `banned` / `expired` / `renewed`） |
-| `card_types` / `save_card_type` / `toggle_card_type` / `delete_card_type` | `licenses` | 卡种管理（最多 100 个）；停用卡种联动拦截归属卡密登录与续验，删除卡种保留已有卡密 |
-| `users` / `user_detail` / `create_user` / `edit_user` / `user_ban` / `user_unban` / `delete_user` | `licenses` | 纯身份终端用户管理（PBKDF2 密码、封禁/解封与名下授权摘要/明细）；`create_user` 可选 `issue` 原子发卡并直绑 `owner`，`delete_user` 可选 `revoke_licenses` 决定级联吊销或解除归属（授权冻结、解绑与续期统一在卡密上执行） |
-| `sessions` / `disconnect` | `sessions` | 在线与近期会话列表（支持按卡密 ID 过滤）、断开指定会话 |
+| `dashboard` | `public` | 可选 `{ days?(1-365), from?, to?, offset?(-720..840) }`；返回卡密总量、状态分布、在线会话/卡数、7 天内到期数、周期与环比计数及每日趋势序列（`series`） |
+| `licenses` / `issue` / `issue_many` / `edit_license` / `assign_member` / `remove_member` / `freeze` / `thaw` / `ban` / `unban` / `revoke` | `licenses` | 卡密查询（支持按状态、席位模式 `seat_mode`、卡种、归属账号及卡密/共享成员/备注搜索）、发卡（支持自定义前缀 `prefix`、随机长度 `length`、自助解绑次数 `unbinds`、团队成员上限 `max_users`、单卡 `require_user`、归属账号与备注）、批量编辑/续期/设为永久（`adjust = "permanent"`）、共享成员管理及状态流转 |
+| `card_types` / `save_card_type` / `toggle_card_type` / `delete_card_type` | `licenses` | 卡种管理（最多 100 个，列表返回实时已发卡数 `license_count`），专注定义授权套餐核心规格：时长、席位模式（`seat_mode`）、设备/并发席位上限（`max_devices`）、仅限账号开关（`require_user`）与功能权益（单一来源）；停用卡种联动拦截归属卡密登录与续验，删除卡种保留已有卡密 |
+| `users` / `user_detail` / `create_user` / `edit_user` / `user_ban` / `user_unban` / `delete_user` | `licenses` | 纯身份终端用户管理（PBKDF2 密码、封禁/解封与名下自有/共享授权摘要明细）；`create_user` 可选 `issue` 原子发卡并直绑 `owner`，`delete_user` 可选 `revoke_licenses` 决定级联吊销或解除自有授权归属，并自动清理该用户作为共享成员的引用 |
+| `sessions` / `disconnect` | `sessions` | 在线与近期会话列表（支持按卡密 ID 过滤）、断开指定会话（`{ id }`）或一键断开整卡在线会话（`{ license }`） |
 | `devices` / `unbind` | `sessions` | 绑定设备列表（原生二级索引 `bound_license`）、解绑指定设备 |
 | `vars_list` / `vars_set` / `vars_toggle` / `vars_delete` | `settings` | 软件环境变量管理（最多 100 项）；每项含 `scope`（`internal`/`auth`/`public`）与 `enabled` 启停开关，软件 Lua 源码可通过 `ctx.var(key)` 读取全部已启用变量 |
 | `policy_defaults` | `settings` | 只读，返回当前项目 `config.lua` 的 `{ verify_interval, session_timeout }` 默认值 |
@@ -156,17 +156,18 @@
 | 选项 | 默认值和影响 |
 | --- | --- |
 | `description` | 最多 500 字符 |
-| `auth_mode` | 默认 `"key"`；单选枚举：`"key"`（卡密登录）、`"password"`（账号密码）或 `"mixed"`（混合模式） |
-| `register_policy` | 默认 `"open"`；账号密码或混合模式下生效，可选 `"open"`（开放自助注册）、`"disabled"`（禁止自助注册，仅管理员创建）或 `"require_key"`（注册必须提供未激活无主卡密并自动认领） |
+| `register_policy` | 默认 `"open"`；可选 `"open"`（开放自助注册）、`"disabled"`（禁止自助注册，仅管理员创建）或 `"require_key"`（注册必须提供未激活无主卡密并自动认领） |
 | `verify_interval` / `session_timeout` | 默认 10 秒 / 30 秒；有效期 5–86400 秒，验证间隔为正整数且小于有效期 |
 | `unbind_policy` / `unbind_hours` / `unbind_cooldown_hours` | 默认 `clear` / 1 小时 / 0；策略可选 `clear`、`reset`、`add`、`subtract`；冷却期 0–8760 小时 |
 | `fuzzy_device_threshold` | 默认 `0.7`（范围 `0.5–1.0`）；终端上报 `device_factors` 时按加权相似度（`board=35`/`machine_guid=30`/`disk=25`/`tpm=35`/`cpu=10`，至少 2 个公共维度且命中至少 1 个锚点因子）达到阈值即复用原设备绑定 |
 | `block_vm` / `block_debugger` | 默认关闭；按终端上报 `env_signals` 拦截虚拟机或按 `attestation_action` 处置调试器/Hook 注入 |
 | `require_attestation` / `attestation_action` / `attest_secret` / `attest_digests` / `attest_probes` | 默认关闭 / `"disconnect"` / 空 / `[]` / `[]`；开启心跳完整性证明时必填 `attest_secret`（≤128B），可选至多 8 项摘要白名单或至多 32 项 `{ offset, length, digest }` 随机区间抽检，失败按 `"disconnect"`（403 踢下线）或 `"degrade"`（静默标脏会话）处置 |
 
-变更 `auth_mode`、验证间隔、会话有效期、完整性校验策略（`require_attestation` / `attestation_action` / `attest_secret` / `attest_digests` / `attest_probes`）或停用软件都会结束现有会话。重启清空在线和近期会话。
+变更验证间隔、会话有效期、完整性校验策略（`require_attestation` / `attestation_action` / `attest_secret` / `attest_digests` / `attest_probes`）或停用软件都会结束现有会话。重启清空在线和近期会话。
 
-所有新发卡密必须归属已启用的卡种（新软件默认预置 `day` / `week` / `month` / `permanent` 四种标准卡种），时长、设备上限、解绑次数、前缀、长度与功能权益统一由所属卡种定义。卡种 `max_devices` 设为 `0` 表示不限设备（跳过设备绑定），`1–200` 表示绑定设备上限及同时在线设备上限。新卡默认允许自助解绑 1 次。
+每款软件天然同时支持卡密直登（`method = "key"`）与账号密码登录（`method = "password"`），不存在全局互斥的模式切换；登录约束精确下沉至卡种与单张卡密的 `require_user`（默认 `false`）：普通无主卡密可直接凭卡密登录，也可在未激活前被账号认领；开启 `require_user = true` 或已分配主账号/共享成员的卡密禁止 `key` 直登，必须使用账号密码或 `auth_token` 登录。
+
+所有新发卡密必须归属已启用的卡种（新软件默认预置 `day` / `week` / `month` / `permanent` 四种标准卡种）。**卡种**专注定义授权套餐核心规格：时长、席位模式（`seat_mode`）、设备/并发上限（`max_devices`）、是否仅限账号（`require_user`）与功能权益（单一来源，修改实时生效）；**卡密发卡/编辑侧**独立控制卡密格式与分发属性：前缀（`prefix`）、随机总长度（`length`，默认 16）、自助解绑次数（`unbinds`，默认 1）、团队成员上限（`max_users`，默认 1 个人独享、`0` 不限、`2–500` 团队共享）、归属账号（`owner`）与备注（`note`）。`seat_mode` 显式区分三种策略：`node_locked`（默认，设备锁定，受 `max_devices` 1–200 限制且强制绑定硬件指纹）、`floating`（浮动并发席位，不永久锁硬件，按在线会话租约限制 `max_devices` 1–200 并发席位，满额返回 409，退出或心跳超时自动释放归还）、`unlimited`（不限设备与席位）。
 
 ### 发卡、分页与批量上限
 
@@ -182,11 +183,13 @@ C11 SDK 通过公开监听器 `GET /api/realtime` 升级为 `traaauth/3`，验�
 
 | 公开操作 | 输入 | 成功结果 |
 | --- | --- | --- |
-| `authenticate` | 预登录：`{ username, password, device? }`（需 `auth_mode` 为 `"password"` 或 `"mixed"`） | AuthN 专用，不建立在线会话；返回 `{ auth_token, expires_in: 300, user, licenses }`；单用户名 300 秒内失败 8 次锁定 300 秒返回 429 |
-| `login` | 可选显式 `method`（`"key"` / `"password"`），均可附带 `device_factors?` 与 `env_signals?`：卡密 `{ key, device? }`；账密 `{ auth_token, license_id?, device? }` 或 `{ username, password, license_id?, device? }` | 建立实时会话租约，返回 `valid_for`、`method`、可选 `expires` / `license_id` / `card_type_id` / `entitlements` / `metadata`（账密另含 `username`、`owner`）；已归属账号的卡密禁止 `key` 直登，停用卡种或环境拦截返回 403 |
+| `authenticate` | 预登录：`{ username, password, device? }` | AuthN 专用，不建立在线会话；返回 `{ auth_token, expires_in: 300, user, licenses }`；单用户名 300 秒内失败 8 次锁定 300 秒返回 429 |
+| `login` | 可选显式 `method`（`"key"` / `"password"`），均可附带 `device_factors?` 与 `env_signals?`：卡密 `{ key, device? }`；账密 `{ auth_token, license_id?, device? }` 或 `{ username, password, license_id?, device? }` | 建立实时会话租约，返回 `valid_for`、`method`、`seat_mode`、可选 `expires` / `license_id` / `card_type_id` / `entitlements`（账密另含 `username`、`owner`、`role`（`"owner"` 或 `"member"`））；开启 `require_user` 或已分配主账号/共享成员的卡密禁止 `key` 直登，浮动席位并发满额返回 409，停用卡种或环境拦截返回 403 |
 | `register` | 预登录：`{ username, password, key?, device? }`（受 `register_policy` 约束，单 IP 3600 秒限 10 次返回 429） | `{ registered: true, id, username, license? }`；提供有效无主未激活 `key` 时同步认领 |
 | `claim_license` | `{ key, auth_token? }`（预登录凭 `auth_token` 或已登录账号会话） | 将未激活且无主的卡密绑定至当前账号作为独立授权，返回 `{ license }` |
 | `renew_license` | `{ license_id, key, auth_token? }`（预登录凭 `auth_token` 或已登录账号会话） | 消耗未激活无主卡密为指定归属授权续期（源卡置为 `renewed`），**严格校验同规格**（`card_type_id` 一致；不符合返回 409），返回 `{ license }` |
+| `assign_member` | `{ license_id, username, auth_token? }`（仅授权主所有者 `owner` 可调用） | 将已注册用户加入该授权的团队共享成员列表（受 `max_users` 限制，满额返回 409），返回 `{ license }` |
+| `remove_member` | `{ license_id, username, auth_token? }`（仅授权主所有者 `owner` 可调用） | 将指定成员移出共享列表并精准终止该成员在此授权上的在线会话（不影响其他成员），返回 `{ license }` |
 | `change_password` | `{ current_password, new_password, auth_token? }`（预登录凭 `auth_token` 或已登录账号会话） | `{ changed: true }`；同步递增 `token_version` 使既有 `auth_token` 失效并踢出该账号全部在线会话 |
 | `unbind` | 预登录 `{ auth_token, license_id, device }`，或已登录 `{ device? }`（省略则解绑当前会话设备） | `{ unbound: true, remaining }`；受解绑次数与冷却期约束，单卡在线会话超 500 返回 409 |
 | `vars` | `{ key? }`（预登录或已登录会话均可） | 读取已启用环境变量：未登录仅返 `public` 权限变量，已登录返 `public` + `auth` 权限变量，`internal` 仅服务端 Lua 脚本通过 `ctx.var()` 可读 |

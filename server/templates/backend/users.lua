@@ -26,12 +26,6 @@ local VALID_USER_STATUSES = {
     banned = true,
 }
 
-local function check_password_method(ctx)
-    if not validate.supports_password(ctx) then
-        ctx.reject(403, "当前软件未开启账号密码登录")
-    end
-end
-
 local function set_password(ctx, user, raw)
     if type(raw) ~= "string" or raw:find("%c") or #raw < 6 or #raw > 128 then
         ctx.reject(400, "密码需为 6–128 位可见字符")
@@ -133,10 +127,10 @@ function users.resolve_identity(ctx)
     ctx.reject(401, "请先认证账号或提供身份令牌")
 end
 
-local function load_owned_licenses(ctx, uname)
+local function load_indexed_licenses(ctx, index_name, uname, predicate)
     local ids, after = {}, nil
     for _ = 1, 10 do
-        local rows, cursor = ctx.data.index_query("owner", uname, after, true)
+        local rows, cursor = ctx.data.index_query(index_name, uname, after, true)
         for _, row in ipairs(rows) do
             ids[#ids + 1] = row.doc_key
             if #ids >= MAX_USER_LICENSES then
@@ -159,9 +153,38 @@ local function load_owned_licenses(ctx, uname)
         for i = start, stop do
             local id = ids[i]
             local card = loaded["license:" .. id]
-            if card and card.owner == uname then
+            if card and predicate(card) then
                 list[#list + 1] = { id = id, card = card }
             end
+        end
+    end
+    return list
+end
+
+local function load_owned_licenses(ctx, uname)
+    return load_indexed_licenses(ctx, "owner", uname, function(card)
+        return card.owner == uname
+    end)
+end
+
+local function load_shared_licenses(ctx, uname)
+    return load_indexed_licenses(ctx, "member", uname, function(card)
+        return card.owner ~= uname and entitlement.has_member(card, uname)
+    end)
+end
+
+local function load_accessible_licenses(ctx, uname)
+    local list, seen = {}, {}
+    for _, item in ipairs(load_owned_licenses(ctx, uname)) do
+        seen[item.id] = true
+        item.role = "owner"
+        list[#list + 1] = item
+    end
+    for _, item in ipairs(load_shared_licenses(ctx, uname)) do
+        if not seen[item.id] then
+            seen[item.id] = true
+            item.role = "member"
+            list[#list + 1] = item
         end
     end
     return list
@@ -185,6 +208,12 @@ local function is_card_usable(ctx, card, type_map)
             or ctx.data.get("card_type:" .. card.card_type_id)
         if ct and ct.enabled == false then
             return false, "disabled"
+        end
+    end
+    if card.owner then
+        local owner = ctx.data.get("user:" .. card.owner)
+        if owner and owner.banned then
+            return false, "owner_banned"
         end
     end
     return true, st
@@ -215,32 +244,33 @@ function users.pick_login_license(ctx, uname, license_id)
             ctx.reject(400, "卡密 ID 无效")
         end
         local card = entitlement.check_license(ctx, license_id)
-        if card.owner ~= uname then
+        local role = entitlement.user_role(card, uname)
+        if not role then
             ctx.reject(403, "无权使用该授权")
         end
-        return license_id, card
+        return license_id, card, role
     end
 
-    local owned = load_owned_licenses(ctx, uname)
-    local best_id, best_card, best_st
-    for _, item in ipairs(owned) do
+    local accessible = load_accessible_licenses(ctx, uname)
+    local best_id, best_card, best_st, best_role
+    for _, item in ipairs(accessible) do
         local usable, st = is_card_usable(ctx, item.card)
         if usable then
             if
                 not best_id
                 or license_rank_better(item.id, item.card, st, best_id, best_card, best_st)
             then
-                best_id, best_card, best_st = item.id, item.card, st
+                best_id, best_card, best_st, best_role = item.id, item.card, st, item.role
             end
         end
     end
     if not best_id then
         ctx.reject(403, "账号名下暂无可用授权，请先认领或续期卡密")
     end
-    return best_id, best_card
+    return best_id, best_card, best_role
 end
 
-local function project_license(ctx, id, card, type_map, include_key)
+local function project_license(ctx, id, card, type_map, include_key, access_role)
     local status = entitlement.license_status(card, ctx.now)
     local live_sessions = status == "active" and ctx.live.count(id .. ".") or 0
     local bound_devices = {}
@@ -257,20 +287,24 @@ local function project_license(ctx, id, card, type_map, include_key)
     local item = {
         id = id,
         owner = card.owner,
+        members = card.members or {},
+        max_users = card.max_users,
+        access_role = access_role,
+        seat_mode = card.seat_mode,
         status = status,
         created = card.created,
         activated = card.activated,
         expires = card.expires,
         permanent = is_permanent(card),
         hours = card.hours,
-        max_devices = card.max_devices ~= nil and card.max_devices or 1,
-        unbinds = card.unbinds or 0,
+        max_devices = card.max_devices,
+        unbinds = card.unbinds,
+        require_user = card.require_user == true,
         bound = #bound_devices,
         devices = bound_devices,
         sessions = live_sessions,
         online = live_sessions > 0,
         entitlements = entitlement.resolve_entitlements(ctx, card, type_map),
-        metadata = card.metadata,
         card_type_id = card.card_type_id,
         card_type_name = ct and ct.name or nil,
         card_type_disabled = ct and (ct.enabled == false) or nil,
@@ -279,16 +313,20 @@ local function project_license(ctx, id, card, type_map, include_key)
     }
     if include_key then
         item.key = card.key
-        if #bound_devices > 0 then
-            item.unbind_effect = entitlement.unbind_effect(ctx, card)
-        end
     end
     return item
 end
 
-local function invalidate_owner_sessions(ctx, uname)
+local function invalidate_user_sessions(ctx, uname, invalidate_owned_all)
     for _, item in ipairs(load_owned_licenses(ctx, uname)) do
-        sessions.invalidate(ctx, item.id)
+        if invalidate_owned_all then
+            sessions.invalidate(ctx, item.id)
+        else
+            sessions.invalidate_owner(ctx, item.id, uname)
+        end
+    end
+    for _, item in ipairs(load_shared_licenses(ctx, uname)) do
+        sessions.invalidate_owner(ctx, item.id, uname)
     end
 end
 
@@ -367,7 +405,6 @@ end
 -- === 公开接口（AuthN 与账号自助操作） ===
 
 function users.authenticate(ctx)
-    check_password_method(ctx)
     local uname, user = users.authenticate_credentials(ctx, ctx.input.username, ctx.input.password)
     if user.banned then
         ctx.reject(403, "账号已封禁")
@@ -381,10 +418,10 @@ function users.authenticate(ctx)
     }, AUTH_TOKEN_TTL)
 
     local type_map = card_types.map(ctx)
-    local owned = load_owned_licenses(ctx, uname)
+    local accessible = load_accessible_licenses(ctx, uname)
     local licenses = {}
-    for i, item in ipairs(owned) do
-        licenses[i] = project_license(ctx, item.id, item.card, type_map, false)
+    for i, item in ipairs(accessible) do
+        licenses[i] = project_license(ctx, item.id, item.card, type_map, false, item.role)
     end
     return {
         auth_token = token,
@@ -400,7 +437,6 @@ function users.authenticate(ctx)
 end
 
 function users.register(ctx)
-    check_password_method(ctx)
     local policy = ctx.settings.register_policy or "open"
     if policy == "disabled" then
         ctx.reject(403, "当前软件已关闭自助注册")
@@ -432,7 +468,6 @@ function users.register(ctx)
 end
 
 function users.claim_license(ctx)
-    check_password_method(ctx)
     local uname = users.resolve_identity(ctx)
     local id, card = claim_card_for_user(ctx, uname, ctx.input.key)
     return {
@@ -441,7 +476,6 @@ function users.claim_license(ctx)
 end
 
 function users.renew_license(ctx)
-    check_password_method(ctx)
     local uname = users.resolve_identity(ctx)
 
     local target_id = ctx.input.license_id
@@ -536,7 +570,6 @@ function users.renew_license(ctx)
 end
 
 function users.change_password(ctx)
-    check_password_method(ctx)
     local uname, user = users.resolve_identity(ctx)
     if type(ctx.input.current_password) ~= "string" then
         ctx.reject(400, "请填写当前密码")
@@ -547,20 +580,100 @@ function users.change_password(ctx)
     set_password(ctx, user, ctx.input.new_password)
     user.token_version = (user.token_version or 0) + 1
     ctx.data.set(USER_PREFIX .. uname, user)
-    invalidate_owner_sessions(ctx, uname)
+    invalidate_user_sessions(ctx, uname, false)
     return { changed = true }
+end
+
+local function mutate_license_member(ctx, license_id, target_raw, action, require_owner)
+    if not validate.hex_lower(license_id, 64) then
+        ctx.reject(400, "卡密 ID 无效")
+    end
+    local card = ctx.data.get("license:" .. license_id)
+    if not card then
+        ctx.reject(404, "授权不存在")
+    end
+    if require_owner and card.owner ~= require_owner then
+        ctx.reject(403, "仅授权主所有者可管理团队成员")
+    end
+    local _, target_uname = validate.normalize_username(ctx, target_raw)
+    if action == "assign" then
+        local target_user = ctx.data.get(USER_PREFIX .. target_uname)
+        if not target_user then
+            ctx.reject(404, "目标用户不存在")
+        end
+        if card.owner == target_uname then
+            ctx.reject(409, "该用户已是主所有者")
+        end
+        if entitlement.has_member(card, target_uname) then
+            ctx.reject(409, "该用户已在共享成员列表中")
+        end
+        local current_users = (card.owner and 1 or 0) + (card.members and #card.members or 0)
+        if card.max_users > 0 and current_users + 1 > card.max_users then
+            ctx.reject(409, "该授权的团队成员数已达上限（" .. card.max_users .. "）")
+        end
+        card.members = card.members or {}
+        card.members[#card.members + 1] = target_uname
+        ctx.data.set("license:" .. license_id, card)
+        ctx.data.index_put("member", target_uname, license_id)
+        return card
+    end
+
+    if not entitlement.has_member(card, target_uname) then
+        ctx.reject(404, "该用户不在共享成员列表中")
+    end
+    for i = #card.members, 1, -1 do
+        if card.members[i] == target_uname then
+            table.remove(card.members, i)
+            break
+        end
+    end
+    if #card.members == 0 then
+        card.members = nil
+    end
+    ctx.data.set("license:" .. license_id, card)
+    ctx.data.index_delete("member", target_uname, license_id)
+    sessions.invalidate_owner(ctx, license_id, target_uname)
+    return card
+end
+
+function users.public_assign_member(ctx)
+    local uname = users.resolve_identity(ctx)
+    local license_id = ctx.input.license_id
+    local card = mutate_license_member(ctx, license_id, ctx.input.username, "assign", uname)
+    return {
+        license = project_license(ctx, license_id, card, card_types.map(ctx), false, "owner"),
+    }
+end
+
+function users.public_remove_member(ctx)
+    local uname = users.resolve_identity(ctx)
+    local license_id = ctx.input.license_id
+    local card = mutate_license_member(ctx, license_id, ctx.input.username, "remove", uname)
+    return {
+        license = project_license(ctx, license_id, card, card_types.map(ctx), false, "owner"),
+    }
+end
+
+function users.manage_assign_member(ctx)
+    local card = mutate_license_member(ctx, ctx.input.license_id, ctx.input.username, "assign", nil)
+    return { members = card.members or {} }
+end
+
+function users.manage_remove_member(ctx)
+    local card = mutate_license_member(ctx, ctx.input.license_id, ctx.input.username, "remove", nil)
+    return { members = card.members or {} }
 end
 
 -- === 管理端接口（纯身份管理 + 归属授权摘要） ===
 
 local function project_user(ctx, uname, user, type_map)
-    local owned = load_owned_licenses(ctx, uname)
+    local accessible = load_accessible_licenses(ctx, uname)
     local active_count, live_total = 0, 0
     local best_id, best_card, best_st
     local fallback_status = "none"
     local status_order = { expired = 1, frozen = 2, banned = 3, renewed = 4 }
 
-    for _, item in ipairs(owned) do
+    for _, item in ipairs(accessible) do
         local usable, st = is_card_usable(ctx, item.card, type_map)
         if st == "active" then
             live_total = live_total + ctx.live.count(item.id .. ".")
@@ -592,7 +705,7 @@ local function project_user(ctx, uname, user, type_map)
         last_login = user.last_login,
         last_ip = user.last_ip,
         note = user.note or "",
-        license_count = #owned,
+        license_count = #accessible,
         active_license_count = active_count,
         best_status = best_st or fallback_status,
         best_expires = best_card and best_card.expires or nil,
@@ -657,10 +770,10 @@ end
 function users.detail(ctx)
     local uname, user = require_user(ctx, ctx.input.id)
     local type_map = card_types.map(ctx)
-    local owned = load_owned_licenses(ctx, uname)
+    local accessible = load_accessible_licenses(ctx, uname)
     local licenses = {}
-    for i, item in ipairs(owned) do
-        licenses[i] = project_license(ctx, item.id, item.card, type_map, true)
+    for i, item in ipairs(accessible) do
+        licenses[i] = project_license(ctx, item.id, item.card, type_map, true, item.role)
     end
     return {
         item = project_user(ctx, uname, user, type_map),
@@ -713,7 +826,7 @@ function users.edit(ctx)
 
     ctx.data.set(USER_PREFIX .. uname, user)
     if invalidate then
-        invalidate_owner_sessions(ctx, uname)
+        invalidate_user_sessions(ctx, uname, false)
     end
     return { item = project_user(ctx, uname, user, card_types.map(ctx)) }
 end
@@ -722,7 +835,7 @@ function users.ban(ctx)
     local uname, user = require_user(ctx, ctx.input.id)
     user.banned = true
     ctx.data.set(USER_PREFIX .. uname, user)
-    invalidate_owner_sessions(ctx, uname)
+    invalidate_user_sessions(ctx, uname, true)
     return { item = project_user(ctx, uname, user, card_types.map(ctx)) }
 end
 
@@ -737,6 +850,7 @@ function users.delete(ctx)
     local uname = require_user(ctx, ctx.input.id)
     local revoke = ctx.input.revoke_licenses == true
     local owned = load_owned_licenses(ctx, uname)
+    local shared = load_shared_licenses(ctx, uname)
 
     for _, item in ipairs(owned) do
         sessions.invalidate(ctx, item.id)
@@ -748,6 +862,22 @@ function users.delete(ctx)
             item.card.owner = nil
             ctx.data.set("license:" .. item.id, item.card)
         end
+    end
+
+    for _, item in ipairs(shared) do
+        sessions.invalidate_owner(ctx, item.id, uname)
+        if type(item.card.members) == "table" then
+            for i = #item.card.members, 1, -1 do
+                if item.card.members[i] == uname then
+                    table.remove(item.card.members, i)
+                end
+            end
+            if #item.card.members == 0 then
+                item.card.members = nil
+            end
+            ctx.data.set("license:" .. item.id, item.card)
+        end
+        ctx.data.index_delete("member", uname, item.id)
     end
 
     ctx.data.delete(USER_PREFIX .. uname)

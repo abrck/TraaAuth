@@ -8,16 +8,20 @@
 
 ## 安装服务端
 
-从[最新发布版](https://github.com/abrck/TraaAuth/releases/latest)下载对应平台的桌面端安装包以及 `TraaAuth-SDK.zip`，按[发布文件](RELEASE.md#发布文件)核对校验和。
+从[最新发布版](https://github.com/abrck/TraaAuth/releases/latest)下载对应平台的桌面端安装包与 `TraaAuth-SDK.zip`，按[发布文件](RELEASE.md#发布文件)核对校验和。
 
-使用 root 或有 sudo 权限的账户登录 Linux 服务器。自动安装通过 systemd 管理服务。没有 systemd 时，按[从源码启动](#从源码启动)部署。
+### 方式一：Docker Compose（推荐，内置 WebUI，10 秒启动）
 
-- 公网管理需要 Nginx、curl、Certbot 5.4+ 和自动续期定时器。Certbot 5.4+ 需预先按官方方式安装并配置自动续期；Nginx 和 curl 可由安装器按需通过 APT 补装。提前放行 TCP 80 供证书签发和续期，TCP 18080 建议只允许管理电脑的公网 IP。
-- 本机管理端口默认 8080，授权端口默认 8081，可[指定其他端口](../server/README.md#自动安装)。建议为 `/opt` 预留至少 2 GiB。已有 TraaAuth 实例请按[升级流程](../server/README.md#升级前检查数据和客户端)处理。
-- 发布版安装需要 Docker Engine 28+，请先安装并启动；缺少 Git 且系统有 APT 时安装器会补装，没有 APT 时请先安装 Git。安装器不会升级或补装 Docker，版本低于 28 会直接退出并给出官方安装指引。
-- 构建需要访问 GitHub、Docker Hub、容器内的系统软件源和 Tarantool 软件源。基础镜像固定到 RepoDigest，提供 amd64 和 arm64 版本。
+```bash
+curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/docker-compose.yml
+curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/.env.example
+cp .env.example .env   # 按需修改管理端口 TRAAUTH_PORT 与授权端口 TRAAUTH_PUBLIC_PORT
+docker compose up -d
+```
 
-在没有同名 `install.sh` 的目录中下载脚本和校验和，核对后运行：
+### 方式二：Linux 交互式一键安装（systemd + `traaauth` CLI）
+
+使用 root 或有 sudo 权限的账户登录 Linux 服务器（需已安装并启动 Docker Engine 24+）：
 
 ```bash
 curl -fsSLO https://github.com/abrck/TraaAuth/releases/latest/download/install.sh
@@ -26,20 +30,18 @@ sha256sum -c --ignore-missing SHA256SUMS
 bash install.sh
 ```
 
-按提示填写服务器公网 IPv4 并输入 `y` 确认。安装器设置开机启动并申请证书。保存显示的管理地址。
+安装向导支持**交互自定义管理端口与授权端口**、选择网络暴露方式（本机/反代、管理域名 HTTPS 或公网 IPv4 HTTPS），并在安装过程中直接初始化首个超级管理员账号与密码（支持回车自动生成 20 位高熵随机密码）。安装完成后可使用 `sudo traaauth info | logs | reset-password | port | update | backup` 运维。
 
-`--ignore-missing` 会跳过发布页上其他未下载的产物；只使用本次发布页的同名文件，详见[核对校验和](RELEASE.md#发布文件)。
-
-使用完整源码时，在仓库根目录运行 `bash server/install.sh`。安装中断时先看[恢复步骤](../server/README.md#安装中断)。
+使用完整源码时，可在仓库根目录运行 `bash server/install.sh`（传 `--build` 强制从本地源码构建）。安装中断时先看[恢复步骤](../server/README.md#安装中断)。
 
 ## 连接并创建软件
 
-在管理电脑上打开桌面端，或在浏览器打开安装器显示的管理地址（WebUI）。可在服务器运行 `sudo traaauth status` 查看已配置的地址。
+在管理电脑上打开桌面端，或在浏览器打开安装器显示的管理地址（WebUI）。可在服务器运行 `sudo traaauth info` 查看已配置的地址与端口。
 
-1. 浏览器访问管理地址，或启动桌面管理端并填写安装器显示的管理地址（如 `https://192.0.2.10:18080`）。
-2. 空库首次访问时填写账号和密码，初始化首个超级管理员。登录后直接进入工作台。
-3. 点左上角或菜单「文件 → 新建软件」创建软件。新建软件会自动展开在左侧软件树中，包含概览、卡密管理、用户管理、设备与在线、环境变量、资源管理器、运行诊断和软件设置页面。
-4. 在「卡密管理」点「生成卡密」，保留默认的 1 张并生成，复制测试卡。点击画布顶部面包屑的软件名或页面名可快速切换，右上角刷新按钮可刷新当前页面。
+1. 浏览器访问管理地址，或启动桌面管理端并填写管理地址。
+2. 若在安装脚本中已初始化管理员，直接输入账号密码登录；若使用 Docker 空库首次通过非本机地址初始化，先运行 `docker logs traaauth` 获取一次性 **Setup Token** 完成初始化。
+3. 点左上角或菜单「文件 → 新建软件」创建软件。右键侧栏软件项可打开原生「软件设置」弹窗，或启停/删除软件。
+4. 在「卡密管理」点「生成卡密」（支持自定义前缀、随机长度、解绑次数与成员上限），生成并复制测试卡。
 
 首次成功登录会激活限时卡，默认还会绑定设备。请为客户另发新卡。
 

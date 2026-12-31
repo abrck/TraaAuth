@@ -51,6 +51,7 @@ const initialState: AppDataState = {
   pendingResourceTarget: null,
   settingsDialogOpen: false,
   settingsTab: 'general',
+  softwareSettingsTargetId: null,
 
   softwarePagesBySoftware: {},
   softwarePagesLoaded: {},

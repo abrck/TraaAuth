@@ -12,7 +12,8 @@ TraaAuth 的核心特性是**每款软件都拥有一套完全独立、可在线
 server/resources/<软件 ID>/
 ├── config.lua                 默认选项、选项校验（settings）与管理前置策略（before_manage）
 ├── backend/
-│   ├── main.lua               唯一业务入口，返回 manage / permissions / public / internal
+│   ├── main.lua               唯一业务入口，返回 manage / permissions / hooks / public / internal
+│   ├── hooks.lua              声明式动作钩子（public / manage 的 before / after，无侵入热扩展）
 │   ├── auth.lua               登录与解绑逻辑（可按需增删拆分模块）
 │   ├── licenses.lua           卡密管理、发卡与统计聚合
 │   ├── users.lua              终端账号认证（AuthN）、授权认领、同规格续期与身份管理
@@ -38,7 +39,6 @@ server/resources/<软件 ID>/
 ```lua
 return {
     defaults = {
-        auth_mode = "key",
         register_policy = "open",
         verify_interval = 10,
         session_timeout = 30,
@@ -66,7 +66,7 @@ return {
 
 ### 返回结构与声明式权限
 
-入口必须返回一个表，按需提供 `manage`、`permissions`、`public` 和 `internal`（提供 `public.login` 时必须同时提供 `internal.push` 与 `internal.close`）：
+入口必须返回一个表，按需提供 `manage`、`permissions`、`hooks`、`public` 和 `internal`（提供 `public.login` 时必须同时提供 `internal.push` 与 `internal.close`）：
 
 ```lua
 local manage = require("backend.licenses")
@@ -117,16 +117,47 @@ return {
 
 > **重要**：管理端通过 `POST /api/apps/:id/invoke/:action` 调用 `manage[action]`。服务端采用**默认拒绝（Default Deny）**策略——未在 `permissions` 表中声明的自定义管理动作，普通成员无法调用（仅超级管理员可调用）。务必为新增的管理动作在 `permissions` 中显式声明能力要求。
 
+### 声明式动作钩子（`backend/hooks.lua`）
+
+无需改动 `auth.lua`、`licenses.lua`、`users.lua` 等核心业务文件，可在 `backend/hooks.lua`（由 `backend/main.lua` 作为 `hooks` 导出）中为 `public` 与 `manage` 作用域挂载 `before` / `after` 钩子，保存即试装并热生效：
+
+- **执行顺序（洋葱模型）**：`before["*"]` → `before[action]` → 主操作 → `after[action]` → `after["*"]`；动作值支持单个函数或最多 16 个函数的有序数组。
+- **同一事务与原子回滚**：钩子与主操作运行在同一 Tarantool 事务与沙箱限额中；任意环节调用 `ctx.reject(4xx, reason)` 或抛出异常，整笔读写（包括主操作已写入的数据）都会自动回滚。
+- **参数与响应扩展**：`before(ctx)` 可修改 `ctx.input`（或返回新表替换）及通过 `ctx.reject` 拦截；`after(ctx, result)` 可直接修改 `result`（或返回新表替换）并在同一事务执行联动写入。
+
+```lua
+return {
+    public = {
+        before = {
+            login = function(ctx)
+                if ctx.var("MAINTENANCE") == "1" then
+                    ctx.reject(403, "系统维护中，请稍后再试")
+                end
+            end,
+        },
+        after = {
+            login = function(ctx, result)
+                result.notice = ctx.var("LOGIN_NOTICE")
+            end,
+        },
+    },
+    manage = {
+        before = {},
+        after = {},
+    },
+}
+```
+
 ### 可用的 `ctx` 运行时能力
 
 每次业务调用都在独立的 Tarantool 事务（`box.atomic`）和受限 Lua 沙箱中执行，抛出异常或调用 `ctx.reject(4xx, reason)` 会自动回滚本次全部读写：
 
 | 字段 / 方法 | 说明 |
 | --- | --- |
-| `ctx.id`、`ctx.name`、`ctx.settings`、`ctx.now` | 当前软件 ID、名称、配置表、服务器 Unix 时间戳（秒） |
+| `ctx.id`、`ctx.name`、`ctx.scope`、`ctx.action`、`ctx.settings`、`ctx.now` | 当前软件 ID、名称、当前调用作用域（`public`/`manage`）、动作名、配置表、服务器 Unix 时间戳（秒） |
 | `ctx.input`、`ctx.session`、`ctx.client`、`ctx.operator` | 请求 JSON 对象、当前终端会话、终端对端信息（含 `ip`）、管理操作人（仅 `manage`） |
 | `ctx.reject(status, message)` | 主动中止并回滚事务，向调用方返回指定 4xx 状态码与中文原因 |
-| `ctx.data` | 持久 KV 存储：`get`、`set`、`delete`、`get_many`（单次最多 20 键）、`page(prefix, after)`（每页最多 20 条）；原生二级索引：`index_put`、`index_delete`、`index_clear_doc`、`index_query` |
+| `ctx.data` | 持久 KV 存储：`get`、`set`、`delete`、`get_many`（单次最多 20 键）、`page(prefix, after)`（每页最多 20 条）；原生二级索引：`index_put`、`index_delete`、`index_clear_doc`、`index_count`、`index_query` |
 | `ctx.live` | 限时临时存储：`get`、`set(key, val, ttl, on_reject?)`、`delete(key, on_reject?)`、`get_many`、`page`、`count`、`counts`、`delete_prefix`；传 `on_reject = true`（单次请求至多 4 条）可在 `4xx` 拒绝回滚后保留计数或清理会话槽位 |
 | `ctx.notify(session_id, wait?)` | 事务提交后唤醒指定在线会话（可选下一轮等待秒数） |
 | `ctx.read_resource(relative_path)` | 读取当前软件项目内已索引的文本资源（最大 512 KiB） |
@@ -154,7 +185,7 @@ return {
 | --- | --- | --- |
 | `@title` | 左侧软件树与顶部面包屑显示的名称 | 文件名 |
 | `@icon` | Lucide 图标名（kebab-case，如 `sparkles`、`key-round`、`users`、`shield`） | 默认页面图标 |
-| `@order` | 侧栏排序权重，数字越小越靠前（模板约定：`10~50` 核心业务、`100` 自定义页面、`200~230` 资源/运行诊断、`900` 设置） | `100` |
+| `@order` | 侧栏排序权重，数字越小越靠前（模板约定：`10~50` 核心业务、`100` 自定义页面、`200~230` 资源/运行诊断） | `100` |
 | `@perm` | 侧栏可见性过滤：`licenses`、`sessions`、`settings`、`resources`、`licenses_or_sessions` | 对所有有权访问该软件的成员可见 |
 
 > `@perm` 仅用于隐藏无权成员不需要看到的侧栏入口，**不替代服务端权限校验**；后端动作的权威权限始终由 `backend/main.lua` 中的 `permissions` 表控制。

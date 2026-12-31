@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, Pencil, Plus, RefreshCw, Shield, Trash2 } from 'lucide-react'
-import { cn } from 'cn'
+import { AlertCircle, Pencil, Plus, Shield, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
@@ -17,6 +16,14 @@ import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import {
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuGroup,
+  ContextMenuItem,
+  ContextMenuSeparator,
+  ContextMenuTrigger
+} from '@/components/ui/context-menu'
+import {
   Dialog,
   DialogContent,
   DialogFooter,
@@ -25,25 +32,13 @@ import {
 } from '@/components/ui/dialog'
 import {
   Field,
-  FieldContent,
-  FieldDescription,
   FieldError,
   FieldGroup,
   FieldLabel,
   FieldLegend,
-  FieldSet,
-  FieldTitle
+  FieldSet
 } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
-import {
-  Item,
-  ItemActions,
-  ItemContent,
-  ItemDescription,
-  ItemGroup,
-  ItemMedia,
-  ItemTitle
-} from '@/components/ui/item'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import {
   Select,
@@ -57,18 +52,26 @@ import { Separator } from '@/components/ui/separator'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
 import { Switch } from '@/components/ui/switch'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableHead,
+  TableHeader,
+  TableRow
+} from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { ApiError, createAdmin, deleteAdmin, listAdmins, updateAdmin } from '@/lib/api'
 import { useLatestRequest } from '@/lib/useLatestRequest'
 import { useAppStore } from '@/store/useAppStore'
 import type { AdminUser, MemberPermissions, PermissionCapability } from '@shared/types'
 
-const CAPABILITY_ITEMS: Array<{ key: PermissionCapability; label: string; desc: string }> = [
-  { key: 'licenses', label: '卡密管理', desc: '生成、续期、冻结、封禁、删除卡密' },
-  { key: 'sessions', label: '会话与设备', desc: '查看在线会话、绑定设备与解绑' },
-  { key: 'settings', label: '软件设置', desc: '修改软件选项、启停与查看 SDK 接入' },
-  { key: 'resources', label: '资源管理', desc: '编辑页面/源码/资源与查看运行诊断' },
-  { key: 'software_manage', label: '创建与删除软件', desc: '新增或永久删除软件项目' }
+const CAPABILITY_ITEMS: Array<{ key: PermissionCapability; label: string }> = [
+  { key: 'licenses', label: '卡密管理' },
+  { key: 'sessions', label: '会话与设备' },
+  { key: 'settings', label: '软件设置' },
+  { key: 'resources', label: '资源管理' },
+  { key: 'software_manage', label: '创建与删除软件' }
 ]
 
 const DEFAULT_PERMS: MemberPermissions = {
@@ -89,7 +92,7 @@ function summarizePermissions(user: AdminUser): string {
   return `${scope} · ${caps.length > 0 ? caps.join(' / ') : '仅概览只读'}`
 }
 
-export function MembersTab() {
+export function MembersTab({ refreshKey = 0 }: { refreshKey?: number }) {
   const { getCallOptions, currentUser, apps } = useAppStore()
   const [items, setItems] = useState<AdminUser[]>([])
   const [loading, setLoading] = useState(true)
@@ -105,6 +108,7 @@ export function MembersTab() {
   const [saving, setSaving] = useState(false)
 
   const [deleteTarget, setDeleteTarget] = useState<AdminUser | null>(null)
+  const [togglingId, setTogglingId] = useState<string | null>(null)
   const guard = useLatestRequest()
 
   const load = useCallback(async () => {
@@ -125,7 +129,7 @@ export function MembersTab() {
 
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, refreshKey])
 
   const openCreate = () => {
     setEditing(null)
@@ -185,22 +189,31 @@ export function MembersTab() {
     }
   }
 
+  const handleToggleEnabled = async (u: AdminUser) => {
+    setTogglingId(u.id)
+    try {
+      await updateAdmin(getCallOptions(), u.username, {
+        enabled: !u.enabled
+      })
+      toast.success(!u.enabled ? '已启用' : '已停用')
+      await load()
+    } catch (err) {
+      toast.error(err instanceof ApiError ? err.message : '更新失败')
+    } finally {
+      setTogglingId(null)
+    }
+  }
+
   return (
-    <div className="flex flex-col gap-4">
+    <div className="flex w-full flex-col gap-4">
       <div className="flex items-center justify-between gap-3">
-        <div className="flex flex-col gap-0.5">
-          <h2 className="text-sm font-semibold">成员与权限</h2>
-          <p className="text-xs text-muted-foreground">管理成员账号、软件访问范围与功能权限</p>
-        </div>
-        <div className="flex items-center gap-1.5">
-          <Button variant="ghost" size="icon-xs" aria-label="刷新" onClick={() => void load()}>
-            <RefreshCw className={cn(loading && 'animate-spin')} />
-          </Button>
-          <Button size="xs" onClick={openCreate}>
-            <Plus data-icon="inline-start" />
-            新建成员
-          </Button>
-        </div>
+        <span className="font-mono text-xs text-muted-foreground tabular-nums">
+          共 {items.length} 名成员
+        </span>
+        <Button size="sm" onClick={openCreate}>
+          <Plus data-icon="inline-start" />
+          新建成员
+        </Button>
       </div>
 
       {error ? (
@@ -209,222 +222,256 @@ export function MembersTab() {
           <AlertDescription>{error}</AlertDescription>
         </Alert>
       ) : loading && items.length === 0 ? (
-        <div className="flex flex-col gap-2">
-          <Skeleton className="h-14 w-full" />
-          <Skeleton className="h-14 w-full" />
+        <div className="flex flex-col gap-2 rounded-lg border p-3">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
         </div>
       ) : (
-        <ItemGroup className="gap-2">
-          {items.map((u) => {
-            const isSelf = u.id === currentUser?.id
-            return (
-              <Item key={u.id} variant="outline" size="sm">
-                <ItemMedia variant="icon">
-                  <Shield className="text-muted-foreground" />
-                </ItemMedia>
-                <ItemContent className="min-w-0">
-                  <ItemTitle className="w-full">
-                    <span className="truncate">{u.username}</span>
-                    <Badge variant={u.role === 'owner' ? 'default' : 'secondary'}>
-                      {u.role === 'owner' ? '超级管理员' : '成员'}
-                    </Badge>
-                    {isSelf && <Badge variant="outline">当前</Badge>}
-                  </ItemTitle>
-                  <ItemDescription className="truncate text-xs">
-                    {summarizePermissions(u)}
-                  </ItemDescription>
-                </ItemContent>
-
-                <ItemActions className="shrink-0 gap-2">
-                  {!isSelf && (
-                    <Switch
-                      aria-label={`启停 ${u.username}`}
-                      checked={u.enabled}
-                      onCheckedChange={async (checked) => {
-                        try {
-                          await updateAdmin(getCallOptions(), u.username, { enabled: Boolean(checked) })
-                          toast.success(checked ? '已启用' : '已停用')
-                          await load()
-                        } catch (err) {
-                          toast.error(err instanceof ApiError ? err.message : '更新失败')
-                        }
-                      }}
-                    />
-                  )}
-                  <Button
-                    size="icon-xs"
-                    variant="ghost"
-                    aria-label={`编辑 ${u.username}`}
-                    onClick={() => openEdit(u)}
-                  >
-                    <Pencil />
-                  </Button>
-                  {!isSelf && (
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      className="text-destructive hover:text-destructive"
-                      aria-label={`删除 ${u.username}`}
-                      onClick={() => setDeleteTarget(u)}
-                    >
-                      <Trash2 />
-                    </Button>
-                  )}
-                </ItemActions>
-              </Item>
-            )
-          })}
-        </ItemGroup>
+        <div className="overflow-hidden rounded-lg border">
+          <Table>
+            <TableHeader className="bg-muted/30">
+              <TableRow className="hover:bg-transparent">
+                <TableHead>成员</TableHead>
+                <TableHead>角色</TableHead>
+                <TableHead>权限范围</TableHead>
+                <TableHead>状态</TableHead>
+                <TableHead className="text-right">操作</TableHead>
+              </TableRow>
+            </TableHeader>
+            <TableBody>
+              {items.map((u) => {
+                const isSelf = u.id === currentUser?.id
+                return (
+                  <ContextMenu key={u.id}>
+                    <ContextMenuTrigger asChild>
+                      <TableRow>
+                        <TableCell>
+                          <div className="flex items-center gap-2 font-mono text-xs font-medium">
+                            <Shield className="size-3.5 text-muted-foreground" />
+                            <span>{u.username}</span>
+                            {isSelf && <Badge variant="outline">当前</Badge>}
+                          </div>
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={u.role === 'owner' ? 'default' : 'secondary'}>
+                            {u.role === 'owner' ? '超级管理员' : '成员'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">
+                          {summarizePermissions(u)}
+                        </TableCell>
+                        <TableCell>
+                          <Badge variant={u.enabled ? 'outline' : 'secondary'}>
+                            {u.enabled ? '启用' : '已停用'}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <div className="inline-flex items-center gap-1">
+                            <Button
+                              size="icon-xs"
+                              variant="ghost"
+                              aria-label={`编辑 ${u.username}`}
+                              onClick={() => openEdit(u)}
+                            >
+                              <Pencil />
+                            </Button>
+                            {!isSelf && (
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                className="text-destructive hover:text-destructive"
+                                aria-label={`删除 ${u.username}`}
+                                onClick={() => setDeleteTarget(u)}
+                              >
+                                <Trash2 />
+                              </Button>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    </ContextMenuTrigger>
+                    <ContextMenuContent className="w-40">
+                      <ContextMenuGroup>
+                        <ContextMenuItem onSelect={() => openEdit(u)}>编辑成员</ContextMenuItem>
+                      </ContextMenuGroup>
+                      {!isSelf && (
+                        <>
+                          <ContextMenuSeparator />
+                          <ContextMenuGroup>
+                            <ContextMenuItem
+                              disabled={togglingId === u.id}
+                              onSelect={() => void handleToggleEnabled(u)}
+                            >
+                              {u.enabled ? '停用成员' : '启用成员'}
+                            </ContextMenuItem>
+                            <ContextMenuItem
+                              variant="destructive"
+                              onSelect={() => setDeleteTarget(u)}
+                            >
+                              删除成员
+                            </ContextMenuItem>
+                          </ContextMenuGroup>
+                        </>
+                      )}
+                    </ContextMenuContent>
+                  </ContextMenu>
+                )
+              })}
+            </TableBody>
+          </Table>
+        </div>
       )}
 
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
-        <DialogContent className="sm:max-w-[480px]">
+        <DialogContent className="flex max-h-[85vh] flex-col sm:max-w-[500px]">
           <DialogHeader>
             <DialogTitle>{editing ? `编辑成员 · ${editing.username}` : '新建成员'}</DialogTitle>
           </DialogHeader>
-          <form onSubmit={handleSubmit} className="flex flex-col gap-5">
-            <FieldGroup className="gap-4">
-              {!editing && (
-                <Field>
-                  <FieldLabel htmlFor="member-username">账号</FieldLabel>
-                  <Input
-                    id="member-username"
-                    autoFocus
-                    value={username}
-                    onChange={(e) => {
-                      setUsername(e.target.value)
-                      setFormError(null)
-                    }}
-                  />
-                </Field>
-              )}
-
-              <div className="grid grid-cols-2 gap-3">
-                <Field>
-                  <FieldLabel htmlFor="member-password">
-                    {editing ? '重置密码（留空不改）' : '密码'}
-                  </FieldLabel>
-                  <Input
-                    id="member-password"
-                    type="password"
-                    value={password}
-                    onChange={(e) => {
-                      setPassword(e.target.value)
-                      setFormError(null)
-                    }}
-                  />
-                </Field>
-                <Field>
-                  <FieldLabel htmlFor="member-role">角色</FieldLabel>
-                  <Select value={role} onValueChange={(v) => setRole(v as 'admin' | 'owner')}>
-                    <SelectTrigger id="member-role" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent position="popper">
-                      <SelectGroup>
-                        <SelectItem value="admin">普通成员</SelectItem>
-                        <SelectItem value="owner">超级管理员</SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-              </div>
-
-              {role !== 'owner' && (
-                <>
-                  <Separator />
-                  <FieldSet className="gap-3">
-                    <div className="flex items-center justify-between gap-2">
-                      <FieldLegend variant="label" className="mb-0">
-                        软件访问范围
-                      </FieldLegend>
-                      <ToggleGroup
-                        type="single"
-                        size="sm"
-                        variant="outline"
-                        value={perms.all_apps ? 'all' : 'selected'}
-                        onValueChange={(v) => {
-                          if (v === 'all' || v === 'selected') {
-                            setPerms((p) => ({ ...p, all_apps: v === 'all' }))
-                          }
+          <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col gap-4">
+            <ScrollArea className="-mx-1 min-h-0 flex-1 px-1">
+              <div className="flex flex-col gap-4 py-1">
+                <FieldGroup className="gap-4">
+                  {!editing && (
+                    <Field>
+                      <FieldLabel htmlFor="member-username">账号</FieldLabel>
+                      <Input
+                        id="member-username"
+                        autoFocus
+                        value={username}
+                        onChange={(e) => {
+                          setUsername(e.target.value)
+                          setFormError(null)
                         }}
-                      >
-                        <ToggleGroupItem value="all" className="text-xs">
-                          全部软件
-                        </ToggleGroupItem>
-                        <ToggleGroupItem value="selected" className="text-xs">
-                          指定软件
-                        </ToggleGroupItem>
-                      </ToggleGroup>
-                    </div>
+                      />
+                    </Field>
+                  )}
 
-                    {!perms.all_apps && (
-                      <ScrollArea className="max-h-28 rounded-2xl border">
-                        <FieldGroup className="gap-2 p-3">
-                          {apps.length === 0 ? (
-                            <p className="text-xs text-muted-foreground">当前暂无软件</p>
-                          ) : (
-                            apps.map((sw) => {
-                              const cid = `member-app-${sw.id}`
-                              return (
-                                <Field key={sw.id} orientation="horizontal" className="gap-2">
-                                  <Checkbox
-                                    id={cid}
-                                    checked={perms.app_ids.includes(sw.id)}
-                                    onCheckedChange={(v) =>
-                                      setPerms((p) => ({
-                                        ...p,
-                                        app_ids: v
-                                          ? [...p.app_ids, sw.id]
-                                          : p.app_ids.filter((id) => id !== sw.id)
-                                      }))
-                                    }
-                                  />
-                                  <FieldLabel htmlFor={cid} className="truncate text-xs font-normal">
-                                    {sw.name}
-                                  </FieldLabel>
-                                </Field>
-                              )
-                            })
-                          )}
-                        </FieldGroup>
-                      </ScrollArea>
-                    )}
-                  </FieldSet>
+                  <Field>
+                    <FieldLabel htmlFor="member-password">
+                      {editing ? '重置密码（留空不改）' : '密码'}
+                    </FieldLabel>
+                    <Input
+                      id="member-password"
+                      type="password"
+                      value={password}
+                      onChange={(e) => {
+                        setPassword(e.target.value)
+                        setFormError(null)
+                      }}
+                    />
+                  </Field>
 
-                  <FieldSet className="gap-2">
-                    <FieldLegend variant="label" className="mb-0">
-                      功能权限
-                    </FieldLegend>
-                    <FieldGroup className="gap-2">
-                      {CAPABILITY_ITEMS.map((cap) => {
-                        const sid = `member-cap-${cap.key}`
-                        return (
-                          <FieldLabel key={cap.key} htmlFor={sid}>
-                            <Field orientation="horizontal">
-                              <FieldContent>
-                                <FieldTitle className="text-xs">{cap.label}</FieldTitle>
-                                <FieldDescription className="text-xs">{cap.desc}</FieldDescription>
-                              </FieldContent>
-                              <Switch
-                                id={sid}
-                                aria-label={cap.label}
-                                checked={perms[cap.key]}
-                                onCheckedChange={(v) =>
-                                  setPerms((p) => ({ ...p, [cap.key]: Boolean(v) }))
-                                }
-                              />
-                            </Field>
-                          </FieldLabel>
-                        )
-                      })}
-                    </FieldGroup>
-                  </FieldSet>
-                </>
-              )}
+                  <Field>
+                    <FieldLabel htmlFor="member-role">角色</FieldLabel>
+                    <Select value={role} onValueChange={(v) => setRole(v as 'admin' | 'owner')}>
+                      <SelectTrigger id="member-role" className="w-full">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent position="popper">
+                        <SelectGroup>
+                          <SelectItem value="admin">普通成员</SelectItem>
+                          <SelectItem value="owner">超级管理员</SelectItem>
+                        </SelectGroup>
+                      </SelectContent>
+                    </Select>
+                  </Field>
 
-              {formError && <FieldError>{formError}</FieldError>}
-            </FieldGroup>
+                  {role !== 'owner' && (
+                    <>
+                      <Separator />
+                      <FieldSet className="gap-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <FieldLegend variant="label" className="mb-0">
+                            软件访问范围
+                          </FieldLegend>
+                          <ToggleGroup
+                            type="single"
+                            size="sm"
+                            variant="outline"
+                            value={perms.all_apps ? 'all' : 'selected'}
+                            onValueChange={(v) => {
+                              if (v === 'all' || v === 'selected') {
+                                setPerms((p) => ({ ...p, all_apps: v === 'all' }))
+                              }
+                            }}
+                          >
+                            <ToggleGroupItem value="all" className="text-xs">
+                              全部软件
+                            </ToggleGroupItem>
+                            <ToggleGroupItem value="selected" className="text-xs">
+                              指定软件
+                            </ToggleGroupItem>
+                          </ToggleGroup>
+                        </div>
+
+                        {!perms.all_apps && (
+                          <ScrollArea className="max-h-36 rounded-lg border">
+                            <FieldGroup className="gap-2 p-3">
+                              {apps.length === 0 ? (
+                                <p className="text-xs text-muted-foreground">当前暂无软件</p>
+                              ) : (
+                                apps.map((sw) => {
+                                  const cid = `member-app-${sw.id}`
+                                  return (
+                                    <Field key={sw.id} orientation="horizontal" className="gap-2">
+                                      <Checkbox
+                                        id={cid}
+                                        checked={perms.app_ids.includes(sw.id)}
+                                        onCheckedChange={(v) =>
+                                          setPerms((p) => ({
+                                            ...p,
+                                            app_ids: v
+                                              ? [...p.app_ids, sw.id]
+                                              : p.app_ids.filter((id) => id !== sw.id)
+                                          }))
+                                        }
+                                      />
+                                      <FieldLabel htmlFor={cid} className="truncate text-xs font-normal">
+                                        {sw.name}
+                                      </FieldLabel>
+                                    </Field>
+                                  )
+                                })
+                              )}
+                            </FieldGroup>
+                          </ScrollArea>
+                        )}
+                      </FieldSet>
+
+                      <FieldSet className="gap-2">
+                        <FieldLegend variant="label" className="mb-0">
+                          功能权限
+                        </FieldLegend>
+                        <div className="divide-y rounded-lg border">
+                          {CAPABILITY_ITEMS.map((cap) => {
+                            const sid = `member-cap-${cap.key}`
+                            return (
+                              <label
+                                key={cap.key}
+                                htmlFor={sid}
+                                className="flex cursor-pointer items-center justify-between px-3 py-2 text-xs"
+                              >
+                                <span>{cap.label}</span>
+                                <Switch
+                                  id={sid}
+                                  aria-label={cap.label}
+                                  checked={perms[cap.key]}
+                                  onCheckedChange={(v) =>
+                                    setPerms((p) => ({ ...p, [cap.key]: Boolean(v) }))
+                                  }
+                                />
+                              </label>
+                            )
+                          })}
+                        </div>
+                      </FieldSet>
+                    </>
+                  )}
+
+                  {formError && <FieldError>{formError}</FieldError>}
+                </FieldGroup>
+              </div>
+            </ScrollArea>
 
             <DialogFooter>
               <Button type="button" variant="outline" onClick={() => setFormOpen(false)}>

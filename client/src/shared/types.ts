@@ -86,11 +86,8 @@ export interface SaveFileResult {
   error?: string
 }
 
-export type AuthMode = 'key' | 'password' | 'mixed'
-
 export interface SoftwareSettings {
   description?: string
-  auth_mode?: AuthMode
   register_policy?: 'open' | 'disabled' | 'require_key'
   verify_interval?: number | null
   session_timeout?: number | null
@@ -170,6 +167,5 @@ export interface SoftwarePageMeta {
   icon: string
   order: number
   perm?: PermissionCapability | 'licenses_or_sessions'
-  requires?: 'password' | 'key'
   description?: string
 }

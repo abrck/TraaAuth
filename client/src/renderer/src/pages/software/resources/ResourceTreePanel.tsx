@@ -3,6 +3,7 @@ import {
   AlertCircle,
   ChevronsDownUp,
   File,
+  FileCode2,
   FilePlus2,
   Folder,
   FolderPlus,
@@ -56,11 +57,11 @@ interface ResourceTreePanelProps {
   setSelectedPath: (path: string | null) => void
   activePath: string | null
   tabs: OpenTab[]
-  inlineCreate: { parent: string; folder: boolean } | null
-  setInlineCreate: (val: { parent: string; folder: boolean } | null) => void
+  inlineCreate: { parent: string; folder: boolean; pageTemplate?: boolean } | null
+  setInlineCreate: (val: { parent: string; folder: boolean; pageTemplate?: boolean } | null) => void
   inlineRenamePath: string | null
   setInlineRenamePath: (path: string | null) => void
-  onStartInlineCreate: (folder: boolean, parent?: string) => void
+  onStartInlineCreate: (folder: boolean, parent?: string, pageTemplate?: boolean) => void
   onCommitInlineCreate: (name: string) => Promise<void>
   onCommitInlineRename: (oldPath: string, nextName: string) => Promise<void>
   onOpenFile: (path: string) => Promise<void>
@@ -192,7 +193,13 @@ export function ResourceTreePanel({
         )}
         <InlineNameInput
           initialValue=""
-          placeholder={inlineCreate.folder ? '目录名…' : '文件名（如 stats.tsx）…'}
+          placeholder={
+            inlineCreate.pageTemplate
+              ? '页面名（如 stats）…'
+              : inlineCreate.folder
+                ? '目录名…'
+                : '文件名（如 stats.tsx）…'
+          }
           onCommit={(name) => void onCommitInlineCreate(name)}
           onCancel={() => setInlineCreate(null)}
         />
@@ -225,8 +232,12 @@ export function ResourceTreePanel({
                 <Plus />
               </Button>
             </DropdownMenuTrigger>
-            <DropdownMenuContent align="end" className="w-36">
+            <DropdownMenuContent align="end" className="w-40">
               <DropdownMenuGroup>
+                <DropdownMenuItem onSelect={() => onStartInlineCreate(false, undefined, true)}>
+                  <FileCode2 />
+                  新建业务页面
+                </DropdownMenuItem>
                 <DropdownMenuItem onSelect={() => onStartInlineCreate(false)}>
                   <FilePlus2 />
                   新建文件

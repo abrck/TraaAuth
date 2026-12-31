@@ -13,40 +13,32 @@ local DEFAULT_CARD_TYPES = {
         id = "day",
         name = "天卡",
         hours = 24,
-        prefix = "DAY-",
-        length = 16,
+        seat_mode = "node_locked",
         max_devices = 1,
-        unbinds = 1,
-        note = "24 小时体验授权",
+        require_user = false,
     },
     {
         id = "week",
         name = "周卡",
         hours = 168,
-        prefix = "WK-",
-        length = 16,
+        seat_mode = "node_locked",
         max_devices = 1,
-        unbinds = 1,
-        note = "7 天周期授权",
+        require_user = false,
     },
     {
         id = "month",
         name = "月卡",
         hours = 720,
-        prefix = "MON-",
-        length = 16,
+        seat_mode = "node_locked",
         max_devices = 1,
-        unbinds = 1,
-        note = "30 天月度授权",
+        require_user = false,
     },
     {
         id = "permanent",
         name = "永久卡",
-        prefix = "VIP-",
-        length = 16,
+        seat_mode = "node_locked",
         max_devices = 1,
-        unbinds = 1,
-        note = "永久有效授权",
+        require_user = false,
     },
 }
 
@@ -54,9 +46,6 @@ local function load_all(ctx)
     return validate.load_all(ctx, PREFIX, MAX_CARD_TYPES, 10, function(row)
         local item = row.value
         item.id = item.id or row.key:sub(#PREFIX + 1)
-        if item.enabled == nil then
-            item.enabled = true
-        end
         return item
     end)
 end
@@ -74,11 +63,9 @@ function card_types.ensure_defaults(ctx)
                 name = spec.name,
                 enabled = true,
                 hours = spec.hours,
-                prefix = spec.prefix,
-                length = spec.length,
+                seat_mode = spec.seat_mode,
                 max_devices = spec.max_devices,
-                unbinds = spec.unbinds,
-                note = spec.note,
+                require_user = spec.require_user,
                 created = ctx.now,
                 updated = ctx.now,
             })
@@ -119,9 +106,28 @@ function card_types.map(ctx)
     return by_id
 end
 
+local function count_card_type_licenses(ctx, type_id)
+    if type(ctx.data.index_count) == "function" then
+        return ctx.data.index_count("card_type", type_id)
+    end
+    local count, cursor = 0, nil
+    for _ = 1, 200 do
+        local rows, next_cursor = ctx.data.index_query("card_type", type_id, cursor, true)
+        count = count + #rows
+        if not next_cursor then
+            break
+        end
+        cursor = next_cursor
+    end
+    return count
+end
+
 function card_types.list(ctx)
     card_types.ensure_defaults(ctx)
     local items = load_all(ctx)
+    for _, item in ipairs(items) do
+        item.license_count = count_card_type_licenses(ctx, item.id)
+    end
     table.sort(items, function(a, b)
         if a.enabled ~= b.enabled then
             return a.enabled == true
@@ -177,27 +183,17 @@ function card_types.save(ctx)
         id = id,
         name = name,
         enabled = enabled,
+        seat_mode = input.seat_mode or "node_locked",
+        max_devices = 1,
+        require_user = false,
         created = existing and existing.created or ctx.now,
         updated = ctx.now,
     }
     if input.hours ~= nil then
         record.hours = validate.integer(ctx, input.hours, 1, 876000, "有效小时")
     end
-    local length = 16
-    if input.length ~= nil then
-        length = validate.integer(ctx, input.length, 8, 64, "卡密长度")
-        record.length = length
-    end
-    if input.prefix ~= nil and input.prefix ~= "" then
-        if type(input.prefix) ~= "string" or input.prefix:find("[^%w_%-]") or #input.prefix > length - 6 then
-            ctx.reject(400, "前缀限字母、数字、横线或下划线，且至少留出 6 位随机字符")
-        end
-        record.prefix = input.prefix
-    end
     validate.apply_common_props(ctx, record, input, devices.max, {
-        skip_empty_note = true,
         allow_entitlements = true,
-        metadata = false,
     })
 
     ctx.data.set(PREFIX .. id, record)

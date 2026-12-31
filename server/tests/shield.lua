@@ -95,7 +95,6 @@ assert(not bad_app3 and bad_status3 == 400)
 
 -- 2. 原生二级索引（owner / card_type）查询、分页、变更与清理，且无 u_lic: 残留
 local idx_app = create_app("NativeIndexApp", {
-    auth_mode = "mixed",
     verify_interval = 10,
     session_timeout = 30,
 })
@@ -153,7 +152,6 @@ print("native secondary index (owner/card_type): OK")
 
 -- 3. 加权模糊硬件指纹（0.75 复用 vs 0.50 视为新设备）与无 device_factors 回退
 local fuzzy_app = create_app("FuzzyShieldApp", {
-    auth_mode = "key",
     fuzzy_device_threshold = 0.7,
     verify_interval = 10,
     session_timeout = 30,
@@ -247,7 +245,6 @@ print("weighted fuzzy hardware fingerprint (anti-subset/anti-drift), takeover an
 
 -- 4. 环境风险信号：block_vm / block_debugger 的 disconnect 与 degrade 模式
 local env_app = create_app("EnvShieldApp", {
-    auth_mode = "key",
     block_vm = true,
     block_debugger = true,
     attestation_action = "disconnect",
@@ -277,7 +274,6 @@ pub(env_app, "login", {
 }, nil, 403)
 
 env_app = update_app(env_app, {
-    auth_mode = "key",
     block_vm = true,
     block_debugger = true,
     attestation_action = "degrade",
@@ -315,7 +311,6 @@ print("env signals (block_vm / block_debugger disconnect & degrade): OK")
 local attest_secret = "attest-master-secret-2026"
 local attest_digest = "sha256-code-v1"
 local att_app = create_app("AttestShieldApp", {
-    auth_mode = "key",
     require_attestation = true,
     attestation_action = "disconnect",
     attest_secret = attest_secret,
@@ -366,7 +361,6 @@ assert(saw_failed_status)
 
 -- 5c. 非法 proof + degrade：静默放行并标脏，在线列表可见
 att_app = update_app(att_app, {
-    auth_mode = "key",
     require_attestation = true,
     attestation_action = "degrade",
     attest_secret = attest_secret,
@@ -397,7 +391,6 @@ rt.closed(deg_link)
 
 -- 5d. 空 attest_digests 回退模式：直接校验 HMAC(secret, nonce)
 att_app = update_app(att_app, {
-    auth_mode = "key",
     require_attestation = true,
     attestation_action = "disconnect",
     attest_secret = attest_secret,
@@ -421,7 +414,6 @@ print("heartbeat attestation (code integrity, disconnect & degrade): OK")
 local probe_digest_a = "probe-digest-a"
 local probe_digest_b = "probe-digest-b"
 att_app = update_app(att_app, {
-    auth_mode = "key",
     require_attestation = true,
     attestation_action = "disconnect",
     attest_secret = attest_secret,
@@ -459,7 +451,6 @@ print("randomized range-probe attestation: OK")
 
 -- 7. 账密预认证流程（vars / register / authenticate / claim_license / login / vars / bound_license 索引）
 local acct_app = create_app("AccountFlowApp", {
-    auth_mode = "mixed",
     register_policy = "open",
     verify_interval = 5,
     session_timeout = 20,

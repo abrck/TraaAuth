@@ -1,6 +1,5 @@
 import type {
   AdminUser,
-  AuthMode,
   HostPreferences,
   PermissionCapability,
   SavedCredentials,
@@ -10,15 +9,19 @@ import type {
 } from '@shared/types'
 import { normalizeServerUrl, type ApiCallOptions } from '@/lib/api'
 
-export type SettingsTabId =
-  | 'general'
-  | 'account'
-  | 'members'
-  | 'servers'
-  | 'logs'
-  | 'about'
+export type SettingsTabId = 'general' | 'account' | 'servers' | 'about'
 
-export type SoftwarePageId = 'resources' | 'diagnostics' | `page:${string}`
+export type SystemPageId = 'system:members' | 'system:logs'
+
+export type SoftwarePageId =
+  | 'resources'
+  | 'diagnostics'
+  | SystemPageId
+  | `page:${string}`
+
+export function isSystemPage(page: SoftwarePageId): page is SystemPageId {
+  return page === 'system:members' || page === 'system:logs'
+}
 
 export const DEFAULT_SOFTWARE_PAGE = 'page:overview' as const
 
@@ -64,6 +67,7 @@ export interface AppDataState {
   pendingResourceTarget: PendingResourceTarget | null
   settingsDialogOpen: boolean
   settingsTab: SettingsTabId
+  softwareSettingsTargetId: string | null
 
   softwarePagesBySoftware: Record<string, SoftwarePageMeta[]>
   softwarePagesLoaded: Record<string, boolean>
@@ -121,6 +125,8 @@ export interface WorkspaceActions {
   clearPendingResourceTarget: () => void
   openSettings: (tab?: SettingsTabId) => void
   closeSettings: () => void
+  openSoftwareSettings: (softwareId: string) => void
+  closeSoftwareSettings: () => void
   setSoftwarePages: (softwareId: string, pages: SoftwarePageMeta[]) => void
   bumpUiSourcesRevision: () => void
   setDirtyCount: (count: number) => void
@@ -145,22 +151,10 @@ export function hasPermission(
   return Boolean(user.permissions?.[cap])
 }
 
-export function resolveSoftwareAuthMode(software?: SoftwareSummary | null): AuthMode {
-  const mode = software?.settings?.auth_mode
-  return mode === 'password' || mode === 'mixed' ? mode : 'key'
-}
-
 export function canSeeSoftwarePage(
   user: AdminUser | null | undefined,
-  perm?: PermissionCapability | 'licenses_or_sessions',
-  requires?: 'password' | 'key',
-  software?: SoftwareSummary | null
+  perm?: PermissionCapability | 'licenses_or_sessions'
 ): boolean {
-  if (requires && software) {
-    const mode = resolveSoftwareAuthMode(software)
-    if (requires === 'password' && mode !== 'password' && mode !== 'mixed') return false
-    if (requires === 'key' && mode !== 'key' && mode !== 'mixed') return false
-  }
   if (!perm) return true
   if (perm === 'licenses_or_sessions') {
     return hasPermission(user, 'licenses') || hasPermission(user, 'sessions')
@@ -215,7 +209,7 @@ export function pruneNavHistory(
   let nextIndex = -1
   for (let i = 0; i < history.length; i++) {
     const item = history[i]
-    if (item.activeSoftwareId !== null && !validIds.has(item.activeSoftwareId)) {
+    if (!isSystemPage(item.softwarePage) && item.activeSoftwareId !== null && !validIds.has(item.activeSoftwareId)) {
       continue
     }
     if (kept.length > 0 && isSameNavEntry(kept[kept.length - 1], item)) {

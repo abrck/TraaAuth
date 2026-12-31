@@ -493,6 +493,69 @@ local function check_permissions(perms)
     end
 end
 
+local valid_hook_scopes = {
+    public = true,
+    manage = true,
+}
+
+local valid_hook_phases = {
+    before = true,
+    after = true,
+}
+
+local MAX_HOOKS_PER_ACTION = 16
+
+local function check_hook_entry(entry, label)
+    if type(entry) == "function" then
+        return
+    end
+    assert(type(entry) == "table", label .. " 必须是函数或函数列表")
+    local count = #entry
+    assert(
+        count >= 1 and count <= MAX_HOOKS_PER_ACTION,
+        label .. " 函数列表需包含 1–" .. MAX_HOOKS_PER_ACTION .. " 个函数"
+    )
+    local total = 0
+    for k, fn in pairs(entry) do
+        total = total + 1
+        assert(
+            type(k) == "number" and k >= 1 and k <= count and k % 1 == 0 and type(fn) == "function",
+            label .. " 函数列表只能包含连续的函数项"
+        )
+    end
+    assert(total == count, label .. " 函数列表只能包含连续的函数项")
+end
+
+local function check_hooks(hooks)
+    if hooks == nil then
+        return
+    end
+    assert(type(hooks) == "table", "hooks 必须是钩子配置表")
+    for scope, phases in pairs(hooks) do
+        assert(valid_hook_scopes[scope], "hooks 仅支持 public 与 manage 作用域")
+        if phases ~= nil then
+            assert(type(phases) == "table", "hooks." .. scope .. " 必须是表")
+            for phase, map in pairs(phases) do
+                assert(
+                    valid_hook_phases[phase],
+                    "hooks." .. scope .. " 仅支持 before 与 after 阶段"
+                )
+                if map ~= nil then
+                    assert(type(map) == "table", "hooks." .. scope .. "." .. phase .. " 必须是表")
+                    for action, entry in pairs(map) do
+                        assert(
+                            type(action) == "string"
+                                and (action == "*" or action:match("^[%a_][%w_]*$")),
+                            "hooks 动作名仅支持 * 或合法标识符"
+                        )
+                        check_hook_entry(entry, "hooks." .. scope .. "." .. phase .. "." .. action)
+                    end
+                end
+            end
+        end
+    end
+end
+
 local function load_handlers(chunk, env, requested)
     setfenv(chunk, env)
     local handlers = chunk()
@@ -523,7 +586,13 @@ local function load_handlers(chunk, env, requested)
         end
         local actions = handlers[requested]
         assert(actions == nil or type(actions) == "table", "请提供操作表")
-        return actions
+        local scope_hooks
+        if valid_hook_scopes[requested] and handlers.hooks ~= nil then
+            assert(type(handlers.hooks) == "table", "hooks 必须是钩子配置表")
+            scope_hooks = handlers.hooks[requested]
+            assert(scope_hooks == nil or type(scope_hooks) == "table", "hooks." .. requested .. " 必须是表")
+        end
+        return actions, scope_hooks
     end
     for _, scope in ipairs({ "public", "manage", "internal" }) do
         local actions = handlers[scope]
@@ -540,6 +609,7 @@ local function load_handlers(chunk, env, requested)
         end
     end
     check_permissions(handlers.permissions)
+    check_hooks(handlers.hooks)
     return handlers
 end
 
