@@ -1,12 +1,14 @@
+-- 业务 Lua 沙箱边界：默认保持 LuaJIT 全局 JIT + 环境白名单 + Tarantool C 级 fiber.set_slice；
+-- 试装校验或设置 TRAAUTH_STRICT_SANDBOX=1 时启用严格指令计数与单次 16 MiB 堆上限。
 local utf8 = require("utf8")
+local fiber = require("fiber")
 
--- 单次受限调用最多新增 16 MiB Lua 堆。指令计数拦不住单条指令内的大分配
--- （string.rep、table.concat 和字符串倍增），所以同时做预留估算和逐指令检查。
+local strict = os.getenv("TRAAUTH_STRICT_SANDBOX") == "1"
 local memory_limit = 16 * 1024 -- KiB
 local ceiling
+local default_slice = { warn = 0.5, err = 1.0 }
 
 local function abort(message)
-    -- 先撤掉当前钩子再抛错，否则展开错误时钩子会再次触发，LuaJIT 会当作不可恢复错误。
     debug.sethook()
     error(message, 0)
 end
@@ -33,8 +35,6 @@ local raw_gsub = stdlib.string.gsub
 local raw_find, raw_match, raw_gmatch =
     stdlib.string.find, stdlib.string.match, stdlib.string.gmatch
 
--- 标准库会把数字字符串按数字处理并截断取整。预留必须按实际生效的整数计算，
--- 否则传入 "67108864" 之类的计数会跳过预留，在单条指令里分配整段结果。
 local function to_integer(value)
     local number = tonumber(value)
     if number then
@@ -42,8 +42,6 @@ local function to_integer(value)
     end
 end
 
--- 这两个函数在单条指令里分配整段结果，先按输出长度预留。
--- 不在模块加载时全局猴补标准库；仅注入到沙箱环境并在 limited_with 期间临时切换，退出即恢复原生实现。
 local function guarded_rep(value, count, sep)
     if not ceiling then
         return raw_rep(value, count, sep)
@@ -96,13 +94,9 @@ local function guarded_concat(list, sep, first, last)
     return raw_concat(list, sep, first, last)
 end
 
--- gsub 的输出长度取决于匹配次数和每次替换的结果。字符串替换不改写模式：
--- 先用实际匹配数、被删长度和捕获长度算出精确输出，放得进预算才走原生 raw_gsub；
--- 表/函数替换逐次核对替换增量，超限在返回片段前中止。
 local function gsub_string_fits(value, pattern, replacement)
     local stripped, matches = raw_gsub(value, pattern, "")
     local budget = (ceiling - collectgarbage("count")) * 1024
-    -- 用原生 C 匹配统计 %% 转义、静态字符和 %0..%9 引用次数，避免在 Lua 里逐字扫描长替换串。
     local pairs = select(2, raw_gsub(replacement, "%%%%", ""))
     local scrubbed = raw_gsub(replacement, "%%%%", "")
     local refs = {}
@@ -135,7 +129,6 @@ local function gsub_string_fits(value, pattern, replacement)
     if not any or matches == 0 then
         return true
     end
-    -- 捕获个数由第一次匹配确定；%n 引用超过捕获数时原生 raw_gsub 也会报错。
     local captures = select("#", string.find(value, pattern)) - 2
     local sums = {}
     raw_gsub(value, pattern, function(...)
@@ -203,8 +196,6 @@ local function gsub_guarded(value, pattern, replacement, limit)
     return raw_gsub(value, pattern, wrapper, limit)
 end
 
--- 原生模式匹配在 C 中回溯，不经过指令钩子。先拒绝明显病态的模式：过长、过多无界重复或可选分支；
--- 复杂业务匹配仍需后续移出 TX 或换用带步数上限的引擎（残余风险见文档）。
 local max_pattern_length, max_unbounded, max_optional = 256, 6, 8
 local function check_pattern(pattern)
     if type(pattern) ~= "string" then
@@ -254,7 +245,6 @@ local function guarded_gsub_fn(value, pattern, replacement, limit)
     if not ceiling then
         return raw_gsub(value, pattern, replacement, limit)
     end
-    -- 原生 gsub 会把数字参数转成字符串，这里先统一形态，避免绕过下面的检查。
     if type(value) == "number" then
         value = tostring(value)
     end
@@ -306,7 +296,7 @@ guarded_string.gmatch = guarded_gmatch
 local guarded_table = table.copy(stdlib.table)
 guarded_table.concat = guarded_concat
 
-local function compile(source, filename)
+local function compile(source, filename, force_strict)
     if type(source) ~= "string" or #source > 65536 or not utf8.len(source) then
         return nil, (filename or "main.lua") .. " 必须是 64 KiB 以内的 UTF-8 文本"
     end
@@ -314,16 +304,16 @@ local function compile(source, filename)
     if not chunk then
         return nil, reason
     end
-    -- 计数钩子需要解释执行，避免错误的死循环卡住同一事件循环。
-    jit.off(chunk, true)
+    if strict or force_strict then
+        jit.off(chunk, true)
+    end
     return chunk
 end
 
--- 单次受限调用默认最多执行 20 万条指令。按范围的批量操作可显式传入更大的有界预算。
 local default_instructions = 200000
 local hook_step = 32
-local function limited_with(max_instructions, fn, ...)
-    -- 指令钩子开启期间反复录制短 trace。仅在这段不让出执行权的业务调用内暂停编译。
+
+local function limited_strict(max_instructions, fn, ...)
     local running = jit.status()
     if running then
         jit.off()
@@ -332,7 +322,6 @@ local function limited_with(max_instructions, fn, ...)
     local outer = ceiling
     local limit = collectgarbage("count") + memory_limit
     ceiling = outer and math.min(outer, limit) or limit
-    -- 仅在顶层受限调用期间临时切换字符串元表与标准库函数，退出即无条件恢复，避免污染宿主全局运行态。
     local string_mt = getmetatable("")
     local prev_index = string_mt.__index
     if not outer then
@@ -344,11 +333,9 @@ local function limited_with(max_instructions, fn, ...)
         stdlib.string.gmatch = guarded_gmatch
         stdlib.table.concat = guarded_concat
     end
-    -- 大块单指令分配已由 guarded_* 预留拦截，钩子按固定步长采样同时执行内存与指令上限检查。
     local instructions = 0
     debug.sethook(function()
         if collectgarbage("count") > ceiling then
-            -- 待回收的垃圾也计入已用内存；回收一次仍超限才拒绝本次调用。
             collectgarbage("collect")
             if collectgarbage("count") > ceiling then
                 abort("main.lua 超出内存上限")
@@ -380,8 +367,26 @@ local function limited_with(max_instructions, fn, ...)
     return result
 end
 
+local function limited_with(max_instructions, fn, ...)
+    if strict then
+        return limited_strict(max_instructions, fn, ...)
+    end
+    return fn(...)
+end
+
 local function limited(fn, ...)
-    return limited_with(default_instructions, fn, ...)
+    if strict then
+        return limited_strict(default_instructions, fn, ...)
+    end
+    return fn(...)
+end
+
+local function set_strict(enabled)
+    strict = enabled == true
+end
+
+local function is_strict()
+    return strict
 end
 
 local function reader(files)
@@ -399,7 +404,6 @@ end
 
 local function environment(files, scope, project)
     local read_resource = reader(project and files)
-    -- 只缓存编译结果，每次调用重新创建环境，避免请求间共享变量。
     local env = {
         assert = assert,
         error = error,
@@ -410,11 +414,10 @@ local function environment(files, scope, project)
         ipairs = ipairs,
         select = select,
         utf8 = { len = utf8.len },
-        string = table.copy(guarded_string),
+        string = table.copy(strict and guarded_string or stdlib.string),
         math = table.copy(math),
-        table = table.copy(guarded_table),
+        table = table.copy(strict and guarded_table or stdlib.table),
     }
-    -- require 只能访问工作区 Lua 模块，实例缓存随请求释放。
     local instances, loading = { traaauth = { read_resource = read_resource, scope = scope } }, {}
     function env.require(name)
         assert(type(name) == "string", "模块名无效")
@@ -582,7 +585,6 @@ local function load_handlers(chunk, env, requested)
             reject(422, reason)
         end
     end
-    -- 保存和列出操作时检查整张表。单次请求只解析它实际调用的入口。
     if requested then
         if requested == "permissions" then
             check_permissions(handlers.permissions)
@@ -620,11 +622,20 @@ local function load_handlers(chunk, env, requested)
     return handlers
 end
 
+local function reset_slice()
+    fiber.set_slice(default_slice)
+end
+
 return {
     compile = compile,
     limited = limited,
     limited_with = limited_with,
+    limited_strict = limited_strict,
     default_instructions = default_instructions,
+    default_slice = default_slice,
+    reset_slice = reset_slice,
+    is_strict = is_strict,
+    set_strict = set_strict,
     reader = reader,
     environment = environment,
     reject = reject,

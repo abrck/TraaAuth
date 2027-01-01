@@ -4,6 +4,7 @@ import { discoverUiModulePaths, toRelativeResourcePath } from './pages'
 export interface SoftwareUiTree {
   entries: string[]
   files: Record<string, string>
+  projectError: string | null
 }
 
 const cache = new Map<string, { key: string; promise: Promise<SoftwareUiTree> }>()
@@ -28,23 +29,33 @@ export async function loadSoftwareUiTree(
     return hit.promise
   }
   const promise = (async () => {
-    const snap = await fetchAppFiles(opts, softwareId, { index_only: true })
+    const snap = await fetchAppFiles(opts, softwareId, { index_only: true, include_ui: true })
     const entries = Array.isArray(snap.entries) ? snap.entries : []
-    const paths = discoverUiModulePaths(softwareId, entries)
     const files: Record<string, string> = {}
-    await Promise.all(
-      paths.map(async (fullPath) => {
-        try {
-          const res = await readResourceFile(opts, softwareId, fullPath)
-          if (res.text !== undefined) {
-            files[toRelativeResourcePath(softwareId, fullPath)] = res.text
-          }
-        } catch {
-          // 忽略单个辅助文件读取失败，入口缺失会在编译阶段提示
+
+    if (snap.ui_files && typeof snap.ui_files === 'object') {
+      for (const [fullPath, text] of Object.entries(snap.ui_files)) {
+        if (typeof text === 'string') {
+          files[toRelativeResourcePath(softwareId, fullPath)] = text
         }
-      })
-    )
-    return { entries, files }
+      }
+    } else {
+      const paths = discoverUiModulePaths(softwareId, entries)
+      await Promise.all(
+        paths.map(async (fullPath) => {
+          try {
+            const res = await readResourceFile(opts, softwareId, fullPath)
+            if (res.text !== undefined) {
+              files[toRelativeResourcePath(softwareId, fullPath)] = res.text
+            }
+          } catch {
+            // 忽略单个辅助文件读取失败，入口缺失会在编译阶段提示
+          }
+        })
+      )
+    }
+
+    return { entries, files, projectError: snap.project_error || null }
   })()
   cache.set(softwareId, { key, promise })
   promise.catch(() => {

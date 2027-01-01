@@ -1,11 +1,13 @@
 local fio = require("fio")
-local store = require("core.store")
-local auth = require("core.auth")
-local http = require("core.http")
-local apps = require("apps")
+local apps_store = require("storage.apps_store")
+local audit = require("storage.audit")
+local auth = require("admin.auth")
+local apps = require("admin.apps_service")
+local http = require("api.server")
+local gateway = require("realtime.gateway")
+local workspace = require("engine.workspace")
 
-local events = require("core.events")
-events.add("信息", "启动", "开始初始化服务")
+audit.add("信息", "启动", "开始初始化服务")
 
 local host = os.getenv("TRAAUTH_HOST") or "127.0.0.1"
 local port = tonumber(os.getenv("TRAAUTH_PORT") or "8080")
@@ -60,17 +62,16 @@ box.cfg({
     vinyl_dir = directory,
     memtx_memory = memtx_memory,
     app_threads = app_threads,
-    -- 每条连接有一个等待业务事件的跨线程调用；高并发在线部署可通过 TRAAUTH_NET_MSG_MAX 调大。
     net_msg_max = net_msg_max,
     readahead = 64 * 1024,
     wal_mode = wal_mode,
     checkpoint_interval = 3600,
     checkpoint_count = 2,
 })
--- 受控退出让 Tarantool 正常关闭恢复时打开的 WAL。
+
 local ready, reason = pcall(function()
-    store.initialize()
-    events.initialize()
+    apps_store.initialize()
+    audit.initialize()
     auth.initialize()
 end)
 if not ready then
@@ -101,9 +102,9 @@ if (reset_pass_file and reset_pass_file ~= "") or (reset_pass and reset_pass ~= 
     os.exit(0)
 end
 
-require("core.channel").initialize()
-require("core.projects").initialize()
+gateway.initialize()
+workspace.initialize()
 apps.load_projects()
-events.add("信息", "启动", "存储与软件项目已加载")
+audit.add("信息", "启动", "存储与软件项目已加载")
 http.start(host, port)
-http.start_public(os.getenv("TRAAUTH_PUBLIC_HOST") or "127.0.0.1", public_port, apps)
+gateway.start(os.getenv("TRAAUTH_PUBLIC_HOST") or "127.0.0.1", public_port, apps)

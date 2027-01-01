@@ -6,12 +6,15 @@ import type {
   SaveFileResult
 } from '@shared/types'
 import type { HostAdapter, HostStartupInfo, OpenFileOptions, SaveFileOptions } from './types'
+import { bytesToBase64 } from '@/lib/format'
+
+declare const __APP_VERSION__: string | undefined
 
 export const WEB_PREFS_STORAGE_KEY = 'traaauth:web-preferences:v1'
 
 const DEFAULT_TIMEOUT_MS = 30000
 const DEFAULT_MAX_FILE_BYTES = 8 * 1024 * 1024
-const DEFAULT_WEB_VERSION = '0.3.0'
+const DEFAULT_WEB_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0'
 
 function detectSystemDark(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -28,15 +31,6 @@ function sanitizeWebPreferences(input: Partial<HostPreferences>): HostPreference
     pinnedSoftware: input.pinnedSoftware || {},
     softwareLastOpened: input.softwareLastOpened || {}
   }
-}
-
-function bytesToBase64(bytes: Uint8Array): string {
-  const chunkSize = 0x8000
-  let binary = ''
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
-  }
-  return btoa(binary)
 }
 
 function base64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {

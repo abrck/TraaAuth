@@ -90,7 +90,7 @@ local function wake_card_type_sessions(ctx, type_id)
         local rows, next_cursor = ctx.data.index_query("card_type", type_id, cursor, true)
         for _, row in ipairs(rows) do
             local card_id = row.doc_key
-            if ctx.live.count(card_id .. ".") > 0 then
+            if ctx.live.count(sessions.prefix(card_id)) > 0 then
                 sessions.invalidate(ctx, card_id)
             end
         end
@@ -106,27 +106,11 @@ function card_types.map(ctx)
     return by_id
 end
 
-local function count_card_type_licenses(ctx, type_id)
-    if type(ctx.data.index_count) == "function" then
-        return ctx.data.index_count("card_type", type_id)
-    end
-    local count, cursor = 0, nil
-    for _ = 1, 200 do
-        local rows, next_cursor = ctx.data.index_query("card_type", type_id, cursor, true)
-        count = count + #rows
-        if not next_cursor then
-            break
-        end
-        cursor = next_cursor
-    end
-    return count
-end
-
 function card_types.list(ctx)
     card_types.ensure_defaults(ctx)
     local items = load_all(ctx)
     for _, item in ipairs(items) do
-        item.license_count = count_card_type_licenses(ctx, item.id)
+        item.license_count = ctx.data.index_count("card_type", item.id)
     end
     table.sort(items, function(a, b)
         if a.enabled ~= b.enabled then
@@ -220,7 +204,6 @@ function card_types.toggle(ctx)
 end
 
 function card_types.delete(ctx)
-    card_types.ensure_defaults(ctx)
     local id = ctx.input.id
     require_card_type(ctx, id)
     ctx.data.delete(PREFIX .. id)

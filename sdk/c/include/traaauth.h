@@ -133,6 +133,7 @@ TRAA_API int traa_json_bool(const char* json, const char* path, bool* out);
 #include "traaauth/vendor/mjson.h"
 #include "traaauth/vendor/monocypher.h"
 #include "traaauth/crypto.h"
+#include "traaauth/json.h"
 #include "traaauth/net.h"
 #include "traaauth/fingerprint.h"
 #include "traaauth/client.h"

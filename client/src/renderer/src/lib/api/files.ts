@@ -1,4 +1,5 @@
 import type { WorkspaceFilesSnapshot, SoftwareSummary } from '@shared/types'
+import { bytesToBase64 } from '@/lib/format'
 import { apiRequest, type ApiCallOptions } from './http'
 
 function filesBase(appId: string): string {
@@ -8,14 +9,15 @@ function filesBase(appId: string): string {
 export async function fetchAppFiles(
   opts: ApiCallOptions,
   appId: string,
-  params: { index_only?: boolean; version?: string } = {}
+  params: { index_only?: boolean; include_ui?: boolean; version?: string } = {}
 ): Promise<WorkspaceFilesSnapshot> {
   return apiRequest<WorkspaceFilesSnapshot>(opts, {
     method: 'GET',
     path: filesBase(appId),
     query: {
       version: params.version,
-      index_only: params.index_only ? true : undefined
+      index_only: params.index_only ? true : undefined,
+      include_ui: params.include_ui ? true : undefined
     },
     timeoutMs: 30000
   })
@@ -121,15 +123,11 @@ export async function uploadResourceChunked(
 
   while (offset < totalSize) {
     const slice = bytes.subarray(offset, Math.min(offset + chunkSize, totalSize))
-    let chunkStr = ''
-    for (let i = 0; i < slice.length; i++) {
-      chunkStr += String.fromCharCode(slice[i])
-    }
     const payload: Record<string, unknown> = {
       path,
       size: totalSize,
       offset,
-      source: btoa(chunkStr)
+      source: bytesToBase64(slice)
     }
     if (transfer) {
       payload.transfer = transfer

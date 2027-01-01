@@ -17,11 +17,13 @@ export function formatLogMillis(millis?: number | null): string {
   )}:${pad(date.getSeconds())}`
 }
 
-export function maskSecret(value?: string | null): string {
-  if (!value) return '—'
-  const chars = Array.from(value)
-  if (chars.length <= 4) return '••••'
-  return `•••• ${chars.slice(-4).join('')}`
+export function bytesToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000
+  let binary = ''
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+  }
+  return btoa(binary)
 }
 
 export function formatBytes(bytes?: number | null): string {

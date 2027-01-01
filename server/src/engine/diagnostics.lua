@@ -1,21 +1,23 @@
+-- 业务脚本运行诊断收集：捕获公开/内部动作异常定位业务源码行号并去重聚合。
 local clock = require("clock")
 local utf8 = require("utf8")
-local reject = require("core.sandbox").reject
-local report = {}
+local reject = require("engine.sandbox").reject
+local audit = require("storage.audit")
+
 local diagnostics = {}
-local events = require("core.events")
+local history = {}
 local diagnostic_limit = 50
 
-function report.clear(id)
-    diagnostics[id] = nil
+function diagnostics.clear(id)
+    history[id] = nil
 end
 
-function report.list(id)
-    return { items = diagnostics[id] or setmetatable({}, { __serialize = "seq" }) }
+function diagnostics.list(id)
+    return { items = history[id] or setmetatable({}, { __serialize = "seq" }) }
 end
 
-function report.remember(id, issue)
-    local items = diagnostics[id] or {}
+function diagnostics.remember(id, issue)
+    local items = history[id] or {}
     issue.serial = items[1] and items[1].serial + 1 or 1
     issue.time = math.floor(clock.time())
     issue.first, issue.count = issue.time, 1
@@ -35,17 +37,15 @@ function report.remember(id, issue)
     end
     table.insert(items, 1, issue)
     items[diagnostic_limit + 1] = nil
-    diagnostics[id] = items
-    events.add("错误", "业务", "Lua 业务执行失败，请在对应软件查看运行诊断")
+    history[id] = items
+    audit.add("错误", "业务", "Lua 业务执行失败，请在对应软件查看运行诊断")
 end
 
-function report.call(handler, ctx, env, files, issue)
+function diagnostics.call(handler, ctx, env, files, issue)
     local ok, result = xpcall(handler, function(err)
         if type(err) == "table" and err.reject == reject then
             return err
         end
-        -- 只认本次环境的出错帧：从出错处向调用方向找第一个业务帧，不解释自定义异常文本。
-        -- 计数钩子、require 和数据访问由运行时或核心抛出，跳过这些帧仍可定位业务调用处。
         local frame, direct
         for level = 2, 8 do
             local info = debug.getinfo(level, "Slf")
@@ -88,4 +88,4 @@ function report.call(handler, ctx, env, files, issue)
     return result
 end
 
-return report
+return diagnostics

@@ -22,9 +22,11 @@ fi
 mounts=(
     --rm --entrypoint sh -w /work -e TRAAUTH_ADMIN_USER -e TRAAUTH_ADMIN_PASS
     -e 'LUA_PATH=/work/.rocks/share/tarantool/?.lua;;' -e 'LUA_CPATH=/work/.rocks/lib/tarantool/?.so;;'
-    -v "$PWD/server/src/core:/work/core:ro" -v "$PWD/server/src/routes:/work/routes:ro"
+    -v "$PWD/server/src/infra:/work/infra:ro" -v "$PWD/server/src/storage:/work/storage:ro"
+    -v "$PWD/server/src/engine:/work/engine:ro" -v "$PWD/server/src/realtime:/work/realtime:ro"
+    -v "$PWD/server/src/admin:/work/admin:ro" -v "$PWD/server/src/api:/work/api:ro"
     -v "$PWD/server/src/init.lua:/work/init.lua:ro"
-    -v "$PWD/server/src/apps.lua:/work/apps.lua:ro" -v "$PWD/server/templates:/seed/templates:ro"
+    -v "$PWD/server/templates:/seed/templates:ro"
 )
 # 服务端测试在独立容器内通过回环访问自己，不发布任何端口。
 if (( $# )); then
@@ -42,8 +44,8 @@ if (( $# )); then
                 ;;
             sdk-c)
                 dir=${TRAAUTH_TEST_C_DIR:?请指定 Linux C11 测试程序目录}
-                [[ -x "$dir/first-login" && -x "$dir/sdk-parallel" ]] || {
-                    echo '缺少可执行的 first-login 或 sdk-parallel' >&2
+                [[ -x "$dir/example-login" && -x "$dir/sdk-parallel" ]] || {
+                    echo '缺少可执行的 example-login 或 sdk-parallel' >&2
                     exit 2
                 }
                 extra+=(-v "$dir:/client:ro")
@@ -60,7 +62,7 @@ if (( $# )); then
                     export SUITE="$1"
                     exec tarantool -e "dofile(\"init.lua\"); dofile(os.getenv(\"SUITE\")); os.exit(0)"
                 fi
-                if [ "$1" = tests/sdk-c.lua ]; then set -- "$1" /client/first-login /client/sdk-parallel; fi
+                if [ "$1" = tests/sdk-c.lua ]; then set -- "$1" /client/example-login /client/sdk-parallel; fi
                 exec tarantool "$@"
             ' -- "tests/$suite.lua"
     done

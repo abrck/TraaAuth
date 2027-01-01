@@ -10,7 +10,7 @@ import {
 } from '@/components/ui/empty'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { Spinner } from '@/components/ui/spinner'
-import type { SoftwarePageId } from '@/store/useAppStore'
+import type { WorkspacePageId } from '@/store/useAppStore'
 import type { SoftwarePageMeta, SoftwareSummary } from '@shared/types'
 
 const ResourceWorkspacePage = lazy(() =>
@@ -28,14 +28,14 @@ const SoftwarePageView = lazy(() =>
     default: m.SoftwarePageView
   }))
 )
-const MembersTab = lazy(() =>
-  import('@/components/dialogs/settings/MembersTab').then((m) => ({
-    default: m.MembersTab
+const MembersPage = lazy(() =>
+  import('@/pages/system/MembersPage').then((m) => ({
+    default: m.MembersPage
   }))
 )
-const LogsTab = lazy(() =>
-  import('@/components/dialogs/settings/LogsTab').then((m) => ({
-    default: m.LogsTab
+const LogsPage = lazy(() =>
+  import('@/pages/system/LogsPage').then((m) => ({
+    default: m.LogsPage
   }))
 )
 
@@ -54,7 +54,7 @@ export function WorkspaceContent({
 }: {
   appsCount: number
   activeSoftware: SoftwareSummary | null
-  softwarePage: SoftwarePageId
+  softwarePage: WorkspacePageId
   activePagesLoaded: boolean
   activePageMeta: SoftwarePageMeta | null
   pageRefreshKey: number
@@ -75,7 +75,7 @@ export function WorkspaceContent({
       <ScrollArea className="min-h-0 flex-1 [&>[data-slot=scroll-area-viewport]>div]:!block">
         <div className="px-6 py-5">
           <Suspense fallback={fallbackView}>
-            <MembersTab refreshKey={pageRefreshKey} />
+            <MembersPage refreshKey={pageRefreshKey} />
           </Suspense>
         </div>
       </ScrollArea>
@@ -86,7 +86,7 @@ export function WorkspaceContent({
     return (
       <div className="flex min-h-0 flex-1 flex-col px-6 py-5">
         <Suspense fallback={fallbackView}>
-          <LogsTab refreshKey={pageRefreshKey} />
+          <LogsPage refreshKey={pageRefreshKey} />
         </Suspense>
       </div>
     )
@@ -132,11 +132,7 @@ export function WorkspaceContent({
   if (softwarePage === 'resources') {
     return (
       <Suspense fallback={fallbackView}>
-        <ResourceWorkspacePage
-          appId={activeSoftware.id}
-          app={activeSoftware}
-          refreshKey={pageRefreshKey}
-        />
+        <ResourceWorkspacePage app={activeSoftware} refreshKey={pageRefreshKey} />
       </Suspense>
     )
   }

@@ -14,8 +14,9 @@ client/                         Electron 桌面端 + 同源静态 WebUI 构建�
   src/renderer/src/
     host/                       统一宿主适配器 HostAdapter（desktopHost.ts / webHost.ts）
     lib/api/                    RESTful 管理协议客户端（http / auth / system / apps / files）
-    lib/sandbox/                业务页编译与源码缓存（compiler / pages / sourceCache）
+    lib/sandbox/                业务页编译与批量源码缓存（compiler / pages / sourceCache）
     pages/software/resources/   CodeMirror 6 多标签资源管理器
+    pages/system/               系统级页面（MembersPage / LogsPage）
     store/                      Zustand 全局状态（useAppStore / sessionActions / workspaceActions）
     components/                 工作台布局、双栏设置弹窗与官方 shadcn/ui 组件
   src/sandbox/                  严格隔离沙箱运行时（runtime.tsx / bridge.ts / uiExports.ts）
@@ -23,12 +24,15 @@ client/                         Electron 桌面端 + 同源静态 WebUI 构建�
 server/
   src/
     init.lua                    服务初始化与双端口监听启动
-    apps.lua                    软件生命周期、声明式动作权限校验与公开/内部派发
-    routes/                     RESTful 管理路由（auth / system / apps / files）
-    core/                       认证、加密信道（wire）、持久化日志、fs、projects、runtime、sandbox、channel、store
+    infra/                      基础设施原语（crypto / schema / throttle）
+    storage/                    Tarantool 持久与临时存储（apps_store / app_kv / audit）
+    engine/                     软件执行引擎与项目文件（runtime / sandbox / diagnostics / workspace / files）
+    realtime/                   公开长连接加密网关与事件总线（protocol / gateway / session_bus）
+    admin/                      管理后台领域服务（auth / apps_service）
+    api/                        HTTP 服务器与 RESTful 路由（server.lua / routes/{auth,system,apps,workspace}.lua）
   templates/
     config.lua                  新软件默认选项、选项校验与管理前置策略
-    backend/                    新软件业务 Lua（main.lua 及卡密/用户/会话/设备/环境变量等模块）
+    backend/                    新软件业务 Lua（main / auth / heartbeat / dashboard / licenses / users / sessions / devices / card_types / issuance / entitlement / fingerprint / ratelimit / vars / validate / hooks）
     ui/                         新软件可编辑界面（pages/、components/、lib/）
   resources/<id>/               运行时创建的独立软件项目目录
   deploy/                       systemd 服务、Nginx 反向代理、HTTPS 与备份恢复脚本
@@ -88,15 +92,14 @@ Electron 桌面端 / 同源 WebUI
 | 入口 | 负责的状态与操作 |
 | --- | --- |
 | [src/init.lua](../server/src/init.lua) | 初始化存储、签名身份、管理员和软件项目，随后启动管理与公开双监听器 |
-| [src/routes/](../server/src/routes/apps.lua) | RESTful 管理路由拆分：`auth.lua`、`system.lua`、`apps.lua`、`files.lua` |
-| [src/apps.lua](../server/src/apps.lua) | 软件 CRUD、基于项目 `permissions` 表的动作鉴权，以及公开/内部事件分派 |
-| [core/http.lua](../server/src/core/http.lua) | HTTP 编解码、Bearer/Cookie 鉴权、静态 WebUI 托管与公开连接升级 |
-| [core/auth.lua](../server/src/core/auth.lua) | PBKDF2-HMAC-SHA256 管理员密码、会话令牌、角色与 5 项能力权限 |
-| [core/wire.lua](../server/src/core/wire.lua) | 服务端 OpenSSL EVP 加密原语、HPKE 会话派生与 `traaauth/3` 帧编解码 |
-| [core/events.lua](../server/src/core/events.lua) | 持久化服务器运行日志（`system_events`，2000 条）与独立安全审计日志（`security_audit`，10000 条） |
-| [core/fs.lua](../server/src/core/fs.lua) | 安全路径校验、文件名白名单、原子写盘与分片上传原语 |
-| [core/projects.lua](../server/src/core/projects.lua) | 模板复制、软件项目文件索引、热加载与文件快照 |
-| [core/runtime.lua](../server/src/core/runtime.lua) | 项目试装校验、沙箱执行（指令/堆预算）、声明式权限缓存与诊断收集 |
+| [api/server.lua](../server/src/api/server.lua) | 管理 HTTP 服务器、Bearer/Cookie 鉴权与内存预加载静态 WebUI（含 ETag/304） |
+| [api/routes/](../server/src/api/routes/apps.lua) | RESTful 管理路由拆分：`auth.lua`、`system.lua`、`apps.lua`、`workspace.lua` |
+| [admin/apps_service.lua](../server/src/admin/apps_service.lua) | 软件 CRUD、基于项目 `permissions` 表的动作鉴权，以及公开/内部事件分派 |
+| [admin/auth.lua](../server/src/admin/auth.lua) | PBKDF2-HMAC-SHA256 管理员密码、会话令牌、角色与 5 项能力权限 |
+| [realtime/](../server/src/realtime/gateway.lua) | 公开加密长连接网关（`gateway.lua`）、`traaauth/3` 帧编解码（`protocol.lua`）与 O(1) 环形事件总线（`session_bus.lua`） |
+| [infra/](../server/src/infra/crypto.lua) | 复用的 OpenSSL EVP 加解密原语（`crypto.lua`）、统一空间校验（`schema.lua`）与令牌桶（`throttle.lua`） |
+| [storage/](../server/src/storage/app_kv.lua) | 软件元信息与内存缓存（`apps_store.lua`）、KV/原生临时表与二级索引（`app_kv.lua`）、运行日志与安全审计（`audit.lua`） |
+| [engine/](../server/src/engine/runtime.lua) | 惰性事务运行时与原生 JIT 沙箱（`runtime.lua` / `sandbox.lua`）、项目热重载与批量 UI 快照（`workspace.lua`）、非阻塞 fio 文件原语（`files.lua`）与诊断收集（`diagnostics.lua`） |
 | [templates/config.lua](../server/templates/config.lua) | 新软件默认选项、`settings` 校验与 `before_manage` 前置策略 |
 | [templates/backend/main.lua](../server/templates/backend/main.lua) | 组合新软件的 `manage`、`permissions`、`public` 与 `internal` 操作表 |
 | [桌面主进程](../client/src/main/index.ts) | Electron 单窗口管理、本地偏好、`safeStorage` 凭据、HTTP/HTTPS 代理与原生文件对话窗 |

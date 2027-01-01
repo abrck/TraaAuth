@@ -8,20 +8,22 @@ import {
 } from './types'
 import { createWorkspaceActions } from './workspaceActions'
 
+declare const __APP_VERSION__: string | undefined
+
 const initialHost = getHost()
 
 const initialState: AppDataState = {
   initialized: false,
   isWebMode: !initialHost.isDesktop,
   platform: initialHost.isDesktop ? 'win32' : 'web',
-  appVersion: '0.3.0',
+  appVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0',
   startupServerUrl: null,
   systemDark:
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'
       ? window.matchMedia('(prefers-color-scheme: dark)').matches
       : false,
   canRememberCreds: false,
-  savedCredUrls: [],
+  savedCredentialKeys: [],
   preferences: {
     servers: [],
     autoLogin: false,
@@ -74,5 +76,5 @@ export {
   serverScopeKey,
   type AppState,
   type SettingsTabId,
-  type SoftwarePageId
+  type WorkspacePageId
 } from './types'

@@ -32,8 +32,8 @@ const traaHost = {
   deleteCredentials: (url: string): Promise<void> =>
     ipcRenderer.invoke('traa:delete-cred', url),
 
-  listSavedCredentialUrls: (): Promise<string[]> =>
-    ipcRenderer.invoke('traa:list-saved-cred-urls'),
+  listSavedCredentialKeys: (): Promise<string[]> =>
+    ipcRenderer.invoke('traa:list-saved-cred-keys'),
 
   httpRequest: (options: HttpRequestOptions): Promise<HttpResponsePayload> =>
     ipcRenderer.invoke('traa:http-request', options),

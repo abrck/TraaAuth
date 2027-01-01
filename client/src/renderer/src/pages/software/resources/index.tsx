@@ -17,14 +17,13 @@ import { ResourceTreePanel } from './ResourceTreePanel'
 import { useResourceWorkspace } from './useResourceWorkspace'
 
 export function ResourceWorkspacePage({
-  appId,
   app,
   refreshKey = 0
 }: {
-  appId: string
-  app?: SoftwareSummary
+  app: SoftwareSummary
   refreshKey?: number
 }) {
+  const appId = app.id
   const dark = useAppStore(selectEffectiveDark)
   const ws = useResourceWorkspace(appId, refreshKey)
 

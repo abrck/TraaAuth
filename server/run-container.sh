@@ -26,9 +26,10 @@ else
         trap - EXIT
     fi
     image=tarantool/tarantool:3.9.0@sha256:e65502842723a7bad0c7a4c233ba2fed24cd94f90428a0d9882e170bec16fb5e
-    set -- -v "$PWD/src/core:/work/core:ro" -v "$PWD/src/routes:/work/routes:ro" \
-        -v "$PWD/src/init.lua:/work/init.lua:ro" -v "$PWD/src/apps.lua:/work/apps.lua:ro" \
-        -v "$PWD/.rocks:/work/.rocks:ro"
+    set -- -v "$PWD/src/infra:/work/infra:ro" -v "$PWD/src/storage:/work/storage:ro" \
+        -v "$PWD/src/engine:/work/engine:ro" -v "$PWD/src/realtime:/work/realtime:ro" \
+        -v "$PWD/src/admin:/work/admin:ro" -v "$PWD/src/api:/work/api:ro" \
+        -v "$PWD/src/init.lua:/work/init.lua:ro" -v "$PWD/.rocks:/work/.rocks:ro"
 fi
 set -- "$@" -p "${TRAAUTH_PUBLIC_BIND:-127.0.0.1}:${TRAAUTH_PUBLIC_PORT:-8081}:8081" -e TRAAUTH_PUBLIC_HOST=0.0.0.0
 for directory in templates templates/ui templates/backend; do

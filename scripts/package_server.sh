@@ -18,7 +18,7 @@ grep -Fxq "revision=$revision" "$stage/install.sh"
 if [[ -n $release_tag ]]; then
     grep -Fxq "release_tag=$release_tag" "$stage/install.sh"
 fi
-sdk=(LICENSE server/deploy/nginx.conf sdk/c/{CMakeLists.txt,README.md,include/*.h,include/traaauth/*.h,examples/*.c,examples/*.h,tests/*.c})
+sdk=(LICENSE server/deploy/nginx.conf sdk/c/{CMakeLists.txt,README.md,include/*.h,include/traaauth/*.h,include/traaauth/vendor/*.h,examples/*.c,examples/*.h,tests/*.c})
 mkdir "$stage/TraaAuth"
 for file in "${sdk[@]}"; do
     [[ -f $file && $(realpath -- "$file") == "$PWD/$file" ]] || { echo "缺少文件或发现链接 $file" >&2; exit 1; }

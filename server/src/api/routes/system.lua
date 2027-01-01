@@ -1,7 +1,7 @@
-local store = require("core.store")
-local auth = require("core.auth")
-local events = require("core.events")
-local channel = require("core.channel")
+local apps_store = require("storage.apps_store")
+local audit = require("storage.audit")
+local auth = require("admin.auth")
+local gateway = require("realtime.gateway")
 
 local route = {}
 
@@ -17,19 +17,20 @@ local function require_owner(http, request)
 end
 
 function route.register(listener, http)
-    -- 系统全局设置
-    listener:route({ path = "/api/system/settings", method = "GET" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/system/settings", method = "GET" },
+        http.handle(function(req)
             local session, status, reason = http.authenticate(req)
             if not session then
                 return nil, status, reason
             end
-            return { brand = store.get_brand() }
-        end, request)
-    end)
+            return { brand = apps_store.get_brand() }
+        end)
+    )
 
-    listener:route({ path = "/api/system/settings", method = "PUT" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/system/settings", method = "PUT" },
+        http.handle(function(req)
             local session, status, reason = require_owner(http, req)
             if not session then
                 return nil, status, reason
@@ -38,15 +39,15 @@ function route.register(listener, http)
             if not body then
                 return nil, bstatus, breason
             end
-            local saved, sstatus, sreason = store.set_brand(body.brand)
+            local saved, sstatus, sreason = apps_store.set_brand(body.brand)
             if saved then
-                events.add(
+                audit.add(
                     "信息",
                     "系统",
                     "已更新品牌名称为「" .. saved.brand .. "」",
                     session.username
                 )
-                events.audit("system", "update_brand", {
+                audit.record("system", "update_brand", {
                     actor = session.username,
                     ip = req.peer and req.peer.host or nil,
                     target = "brand",
@@ -55,12 +56,12 @@ function route.register(listener, http)
                 })
             end
             return saved, sstatus, sreason
-        end, request)
-    end)
+        end)
+    )
 
-    -- 结构化安全审计日志
-    listener:route({ path = "/api/system/audit", method = "GET" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/system/audit", method = "GET" },
+        http.handle(function(req)
             local session, status, reason = require_owner(http, req)
             if not session then
                 return nil, status, reason
@@ -81,7 +82,7 @@ function route.register(listener, http)
             if limit == false then
                 return nil, 400, "条数限制参数无效（允许 1–1000）"
             end
-            return events.read_audit({
+            return audit.read_audit({
                 category = req:query_param("category"),
                 actor = req:query_param("actor"),
                 after = after,
@@ -89,12 +90,12 @@ function route.register(listener, http)
                 to = to,
                 limit = limit,
             })
-        end, request)
-    end)
+        end)
+    )
 
-    -- 系统事件日志
-    listener:route({ path = "/api/system/logs", method = "GET" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/system/logs", method = "GET" },
+        http.handle(function(req)
             local session, status, reason = require_owner(http, req)
             if not session then
                 return nil, status, reason
@@ -104,24 +105,24 @@ function route.register(listener, http)
                 return nil, 400, "日志序号无效"
             end
             local started = http.query_int(req, "started")
-            return events.read({ after = after, started = started ~= false and started or nil })
-        end, request)
-    end)
+            return audit.read({ after = after, started = started ~= false and started or nil })
+        end)
+    )
 
-    -- 服务端公开签名公钥
-    listener:route({ path = "/api/system/signing-key", method = "GET" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/system/signing-key", method = "GET" },
+        http.handle(function(req)
             local session, status, reason = http.authenticate(req)
             if not session then
                 return nil, status, reason
             end
-            return { public_key = channel.pin }
-        end, request)
-    end)
+            return { public_key = gateway.pin }
+        end)
+    )
 
-    -- 管理员账号（静态路径 /password 必须在 /:username 之前注册）
-    listener:route({ path = "/api/system/admins/password", method = "POST" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/system/admins/password", method = "POST" },
+        http.handle(function(req)
             local session, status, reason = http.authenticate(req)
             if not session then
                 return nil, status, reason
@@ -130,23 +131,24 @@ function route.register(listener, http)
             if not body then
                 return nil, bstatus, breason
             end
-            local ip = req.peer and req.peer.host or nil
-            return auth.change_password(session, body, ip)
-        end, request)
-    end)
+            return auth.change_password(session, body, req.peer and req.peer.host or nil)
+        end)
+    )
 
-    listener:route({ path = "/api/system/admins", method = "GET" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/system/admins", method = "GET" },
+        http.handle(function(req)
             local session, status, reason = require_owner(http, req)
             if not session then
                 return nil, status, reason
             end
             return auth.list_users(session)
-        end, request)
-    end)
+        end)
+    )
 
-    listener:route({ path = "/api/system/admins", method = "POST" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/system/admins", method = "POST" },
+        http.handle(function(req)
             local session, status, reason = require_owner(http, req)
             if not session then
                 return nil, status, reason
@@ -155,13 +157,13 @@ function route.register(listener, http)
             if not body then
                 return nil, bstatus, breason
             end
-            local ip = req.peer and req.peer.host or nil
-            return auth.create_user(session, body, ip)
-        end, request)
-    end)
+            return auth.create_user(session, body, req.peer and req.peer.host or nil)
+        end)
+    )
 
-    listener:route({ path = "/api/system/admins/:username", method = "PUT" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/system/admins/:username", method = "PUT" },
+        http.handle(function(req)
             local session, status, reason = require_owner(http, req)
             if not session then
                 return nil, status, reason
@@ -171,21 +173,24 @@ function route.register(listener, http)
                 return nil, bstatus, breason
             end
             body.username = req:stash("username")
-            local ip = req.peer and req.peer.host or nil
-            return auth.update_user(session, body, ip)
-        end, request)
-    end)
+            return auth.update_user(session, body, req.peer and req.peer.host or nil)
+        end)
+    )
 
-    listener:route({ path = "/api/system/admins/:username", method = "DELETE" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/system/admins/:username", method = "DELETE" },
+        http.handle(function(req)
             local session, status, reason = require_owner(http, req)
             if not session then
                 return nil, status, reason
             end
-            local ip = req.peer and req.peer.host or nil
-            return auth.delete_user(session, { username = req:stash("username") }, ip)
-        end, request)
-    end)
+            return auth.delete_user(
+                session,
+                { username = req:stash("username") },
+                req.peer and req.peer.host or nil
+            )
+        end)
+    )
 end
 
 return route

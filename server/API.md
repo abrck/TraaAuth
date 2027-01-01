@@ -6,7 +6,7 @@
 | --- | --- | --- |
 | 桌面端与同源 WebUI | RESTful 管理路由：[auth](src/routes/auth.lua) / [system](src/routes/system.lua) / [apps](src/routes/apps.lua) / [files](src/routes/files.lua) | 服务端系统能力与软件 `manage` 动作 |
 | [C11 SDK](../sdk/c/README.md) 终端 | `GET /api/realtime`，升级为 `traaauth/3` | 软件 `public` 操作 |
-| 服务端自身 | [运行环境](src/core/runtime.lua) | `internal.push` 下发心跳与终态，`internal.close` 清理断线会话 |
+| 服务端自身 | [运行环境](src/engine/runtime.lua) | `internal.push` 下发心跳与终态，`internal.close` 清理断线会话 |
 
 ## 软件项目
 

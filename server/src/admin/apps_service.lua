@@ -1,10 +1,11 @@
+-- 软件生命周期管理服务、声明式动作鉴权及业务派发入口。
 local utf8 = require("utf8")
-local store = require("core.store")
-local auth = require("core.auth")
-local signals = require("core.signals")
-local runtime = require("core.runtime")
-local projects = require("core.projects")
-local events = require("core.events")
+local apps_store = require("storage.apps_store")
+local audit = require("storage.audit")
+local auth = require("admin.auth")
+local runtime = require("engine.runtime")
+local workspace = require("engine.workspace")
+local session_bus = require("realtime.session_bus")
 
 local apps = {}
 
@@ -28,20 +29,20 @@ local function check_revision(app, revision)
 end
 
 function apps.load_projects()
-    for _, app in ipairs(store.list()) do
-        projects.load(app.id)
+    for _, app in ipairs(apps_store.list()) do
+        workspace.load(app.id)
     end
 end
 
 function apps.list(session)
-    local all = store.list()
+    local all = apps_store.list()
     if not session or auth.is_owner(session) then
         return { apps = all }
     end
     local visible = setmetatable({}, { __serialize = "seq" })
     for _, item in ipairs(all) do
         if auth.can_access_app(session, item.id) then
-            table.insert(visible, item)
+            visible[#visible + 1] = item
         end
     end
     return { apps = visible }
@@ -51,7 +52,7 @@ function apps.get(id)
     if type(id) ~= "string" or id == "" then
         return nil, 400, "缺少软件 ID"
     end
-    local app = store.get(id)
+    local app = apps_store.get(id)
     if not app then
         return nil, 404, "软件不存在或已删除"
     end
@@ -69,10 +70,10 @@ function apps.create(name_raw, settings, actor, ip)
     if not options then
         return nil, 400, reason
     end
-    local created, status, creason = projects.create(name, options)
+    local created, status, creason = workspace.create(name, options)
     if created then
-        events.add("信息", "软件", "已创建软件「" .. name .. "」", actor)
-        events.audit("app", "create", {
+        audit.add("信息", "软件", "已创建软件「" .. name .. "」", actor)
+        audit.record("app", "create", {
             actor = actor,
             ip = ip,
             target = created.id,
@@ -83,11 +84,18 @@ function apps.create(name_raw, settings, actor, ip)
     return created, status, creason
 end
 
-function apps.update(id, fields, actor)
+local function resolve_app(id, preloaded_app)
+    if preloaded_app then
+        return preloaded_app
+    end
+    return apps.get(id)
+end
+
+function apps.update(id, fields, actor, preloaded_app)
     if type(fields) ~= "table" then
         return nil, 400, "缺少更新参数"
     end
-    local app, status, reason = apps.get(id)
+    local app, status, reason = resolve_app(id, preloaded_app)
     if not app then
         return nil, status, reason
     end
@@ -137,20 +145,15 @@ function apps.update(id, fields, actor)
         enabled_changed = (app.enabled ~= fields.enabled)
         app.enabled = fields.enabled
     end
-    local saved, wstatus, wreason = store.write(app, reset)
+    local saved, wstatus, wreason = apps_store.write(app, reset)
     if saved then
         if reset or not app.enabled then
-            signals.wake(app.id)
+            session_bus.wake(app.id)
         end
         if changed_name_or_settings then
-            events.add(
-                "信息",
-                "软件",
-                "已更新软件「" .. app.name .. "」的设置",
-                actor
-            )
+            audit.add("信息", "软件", "已更新软件「" .. app.name .. "」的设置", actor)
         elseif enabled_changed then
-            events.add(
+            audit.add(
                 "信息",
                 "软件",
                 (app.enabled and "已启用软件「" or "已停用软件「") .. app.name .. "」",
@@ -161,8 +164,8 @@ function apps.update(id, fields, actor)
     return saved, wstatus, wreason
 end
 
-function apps.delete(id, revision, actor, ip)
-    local app, status, reason = apps.get(id)
+function apps.delete(id, revision, actor, ip, preloaded_app)
+    local app, status, reason = resolve_app(id, preloaded_app)
     if not app then
         return nil, status, reason
     end
@@ -171,11 +174,11 @@ function apps.delete(id, revision, actor, ip)
         return nil, rev_status, rev_reason
     end
     local deleted_name = app.name
-    local result = store.delete(app.id)
-    signals.clear(app.id)
-    projects.unload(app.id)
-    events.add("信息", "软件", "已删除软件「" .. deleted_name .. "」", actor)
-    events.audit("app", "delete", {
+    local result = apps_store.delete(app.id)
+    session_bus.clear(app.id)
+    workspace.unload(app.id)
+    audit.add("信息", "软件", "已删除软件「" .. deleted_name .. "」", actor)
+    audit.record("app", "delete", {
         actor = actor,
         ip = ip,
         target = app.id,
@@ -185,12 +188,8 @@ function apps.delete(id, revision, actor, ip)
     return result
 end
 
--- 依据软件 backend/main.lua 导出的声明式 permissions 表判断动作权限。
 function apps.can_invoke(app, session, action)
-    if not session then
-        return true
-    end
-    if auth.is_owner(session) then
+    if not session or auth.is_owner(session) then
         return true
     end
     local perm = runtime.action_permission(app, action)
@@ -218,13 +217,13 @@ end
 
 function apps.invoke(id, action, input, opts)
     opts = opts or {}
-    local app, status, reason = apps.get(id)
+    local app, status, reason = resolve_app(id, opts.app)
     if not app then
         return nil, status, reason
     end
     local session = opts.session
     if session then
-        if not auth.can_access_app(session, app.id) then
+        if not opts.access_checked and not auth.can_access_app(session, app.id) then
             return nil, 403, "当前账号无权访问该软件"
         end
         if not apps.can_invoke(app, session, action) then
@@ -248,8 +247,8 @@ function apps.invoke(id, action, input, opts)
     return runtime.invoke(app, "manage", action, input, nil, nil, operator)
 end
 
-function apps.diagnostics(id, input, revision)
-    local app, status, reason = apps.get(id)
+function apps.diagnostics(id, input, revision, preloaded_app)
+    local app, status, reason = resolve_app(id, preloaded_app)
     if not app then
         return nil, status, reason
     end
@@ -263,27 +262,27 @@ function apps.diagnostics(id, input, revision)
     return runtime.diagnostics(app, input or {})
 end
 
-function apps.clear_diagnostics(id)
-    local app, status, reason = apps.get(id)
+function apps.clear_diagnostics(id, preloaded_app)
+    local app, status, reason = resolve_app(id, preloaded_app)
     if not app then
         return nil, status, reason
     end
     return runtime.clear_diagnostics(app)
 end
 
-local function dispatch(id, scope, action, input, client, session)
-    local app = store.get(id)
+local function dispatch(id, scope, action, input, client, session, opts)
+    local app = apps_store.get_readonly(id)
     if not app then
         return nil, 404, "软件不存在"
     end
     if not app.enabled then
         return nil, 403, "软件已停用"
     end
-    return runtime.invoke(app, scope, action, input, client, session)
+    return runtime.invoke(app, scope, action, input, client, session, nil, opts)
 end
 
-function apps.public(id, action, input, client, session)
-    return dispatch(id, "public", action, input, client, session)
+function apps.public(id, action, input, client, session, opts)
+    return dispatch(id, "public", action, input, client, session, opts)
 end
 
 function apps.close(id, session, client)
@@ -294,11 +293,9 @@ function apps.push(id, session, client)
     return dispatch(id, "internal", "push", {}, client, session)
 end
 
--- 唤醒可携带下一次等待秒数；连续提示时继续等待，普通唤醒或超时后回到 push。
--- 返回 false 表示同一会话已有等待方。
 local function await(id, watch, resumed)
     while type(resumed) == "number" do
-        resumed = signals.wait(id, watch, resumed)
+        resumed = session_bus.wait(id, watch, resumed)
         if resumed == false then
             break
         end
@@ -306,10 +303,9 @@ local function await(id, watch, resumed)
     return resumed
 end
 
--- follow 来自上一条事件随帧带回的等待计划，先按它等待再进入 push，避免挑战帧后空转一次 push。
 function apps.next_event(id, session, client, follow)
     if follow then
-        if await(id, follow.watch, signals.wait(id, follow.watch, follow.wait)) == false then
+        if await(id, follow.watch, session_bus.wait(id, follow.watch, follow.wait)) == false then
             return nil, 409, "会话已在等待消息"
         end
     end
@@ -318,7 +314,7 @@ function apps.next_event(id, session, client, follow)
         if not result or not result.wait then
             return result, status, reason
         end
-        if await(id, result.watch, signals.wait(id, result.watch, result.wait)) == false then
+        if await(id, result.watch, session_bus.wait(id, result.watch, result.wait)) == false then
             return nil, 409, "会话已在等待消息"
         end
     end

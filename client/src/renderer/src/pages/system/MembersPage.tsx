@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { AlertCircle, Pencil, Plus, Shield, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -92,8 +93,14 @@ function summarizePermissions(user: AdminUser): string {
   return `${scope} · ${caps.length > 0 ? caps.join(' / ') : '仅概览只读'}`
 }
 
-export function MembersTab({ refreshKey = 0 }: { refreshKey?: number }) {
-  const { getCallOptions, currentUser, apps } = useAppStore()
+export function MembersPage({ refreshKey = 0 }: { refreshKey?: number }) {
+  const { getCallOptions, currentUser, apps } = useAppStore(
+    useShallow((s) => ({
+      getCallOptions: s.getCallOptions,
+      currentUser: s.currentUser,
+      apps: s.apps
+    }))
+  )
   const [items, setItems] = useState<AdminUser[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)

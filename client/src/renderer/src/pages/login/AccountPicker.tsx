@@ -33,7 +33,7 @@ function accountAvatarChar(srv: SavedServer): string {
 
 export function AccountPicker({
   accounts,
-  savedCredUrls,
+  savedCredentialKeys,
   quickEnteringKey,
   onQuickLogin,
   onEdit,
@@ -41,7 +41,7 @@ export function AccountPicker({
   onUseOther
 }: {
   accounts: SavedServer[]
-  savedCredUrls: string[]
+  savedCredentialKeys: string[]
   quickEnteringKey: string | null
   onQuickLogin: (srv: SavedServer) => void
   onEdit: (srv: SavedServer) => void
@@ -58,7 +58,7 @@ export function AccountPicker({
             const displayUser = srv.username || srv.name || '管理员'
             const serverLabel = srv.name || srv.brand
             const isBusy = quickEnteringKey === acctKey
-            const hasCred = hasSavedCredentialFor(savedCredUrls, norm, srv.username)
+            const hasCred = hasSavedCredentialFor(savedCredentialKeys, norm, srv.username)
 
             return (
               <ContextMenu key={acctKey}>

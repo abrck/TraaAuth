@@ -142,7 +142,7 @@ export function AccountTab({ onRequestDisconnect }: { onRequestDisconnect: () =>
     isWebMode,
     serverUrl,
     currentUser,
-    savedCredUrls,
+    savedCredentialKeys,
     canRememberCreds,
     getCallOptions,
     closeSettings
@@ -172,7 +172,7 @@ export function AccountTab({ onRequestDisconnect }: { onRequestDisconnect: () =>
         canRememberCreds &&
         serverUrl &&
         currentUser?.username &&
-        hasSavedCredentialFor(savedCredUrls, serverUrl, currentUser.username)
+        hasSavedCredentialFor(savedCredentialKeys, serverUrl, currentUser.username)
       ) {
         await saveAccountCredentials(serverUrl, {
           username: currentUser.username,

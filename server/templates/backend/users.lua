@@ -3,7 +3,7 @@ local entitlement = require("backend.entitlement")
 local sessions = require("backend.sessions")
 local card_types = require("backend.card_types")
 local issuance = require("backend.issuance")
-local shield = require("backend.shield")
+local ratelimit = require("backend.ratelimit")
 local validate = require("backend.validate")
 
 local users = {}
@@ -16,7 +16,6 @@ local REG_IP_PREFIX = "reg_ip:"
 local AUTH_TOKEN_TTL = 300
 local AUTH_FAIL_WINDOW = 300
 local AUTH_FAIL_MAX = 8
-local AUTH_LOCK_SECONDS = 300
 local REG_IP_WINDOW = 3600
 local REG_IP_MAX = 10
 local MAX_USER_LICENSES = 200
@@ -49,31 +48,22 @@ local function require_user(ctx, raw_id)
 end
 
 local function fail_auth(ctx, uname)
-    shield.record_ip_fail(ctx)
-    local key = AUTH_FAIL_PREFIX .. uname
-    local rec = ctx.live.get(key)
-    local first = rec and rec.first or ctx.now
-    local count = (rec and rec.count or 0) + 1
-    if count >= AUTH_FAIL_MAX then
-        ctx.live.set(key, {
-            count = count,
-            first = first,
-            locked_until = ctx.now + AUTH_LOCK_SECONDS,
-        }, AUTH_LOCK_SECONDS, true)
-        ctx.reject(429, "账号尝试次数过多，请稍后再试")
-    end
-    local remaining = math.max(1, first + AUTH_FAIL_WINDOW - ctx.now)
-    ctx.live.set(key, { count = count, first = first }, remaining, true)
+    ratelimit.record_ip_fail(ctx)
+    ratelimit.bump(
+        ctx,
+        AUTH_FAIL_PREFIX .. uname,
+        AUTH_FAIL_WINDOW,
+        AUTH_FAIL_MAX,
+        "账号尝试次数过多，请稍后再试",
+        true
+    )
     ctx.reject(401, "用户名或密码错误")
 end
 
 function users.authenticate_credentials(ctx, username_raw, password_raw)
-    shield.check_ip_lock(ctx)
+    ratelimit.check_ip_lock(ctx)
     local _, uname = validate.normalize_username(ctx, username_raw)
-    local fail_rec = ctx.live.get(AUTH_FAIL_PREFIX .. uname)
-    if fail_rec and fail_rec.locked_until and fail_rec.locked_until > ctx.now then
-        ctx.reject(429, "账号尝试次数过多，请稍后再试")
-    end
+    ratelimit.check(ctx, AUTH_FAIL_PREFIX .. uname, AUTH_FAIL_MAX, "账号尝试次数过多，请稍后再试")
     if type(password_raw) ~= "string" then
         fail_auth(ctx, uname)
     end
@@ -85,8 +75,8 @@ function users.authenticate_credentials(ctx, username_raw, password_raw)
     if not ctx.verify_password(password_raw, user.salt, user.password_hash) then
         fail_auth(ctx, uname)
     end
-    ctx.live.delete(AUTH_FAIL_PREFIX .. uname)
-    shield.clear_ip_fail(ctx)
+    ratelimit.clear(ctx, AUTH_FAIL_PREFIX .. uname)
+    ratelimit.clear_ip_fail(ctx)
     return uname, user
 end
 
@@ -256,18 +246,20 @@ function users.pick_login_license(ctx, uname, license_id)
         if not validate.hex_lower(license_id, 64) then
             ctx.reject(400, "卡密 ID 无效")
         end
-        local card = entitlement.check_license(ctx, license_id)
+        local card, ct = entitlement.check_license(ctx, license_id)
         local role = entitlement.user_role(card, uname)
         if not role then
             ctx.reject(403, "无权使用该授权")
         end
-        return license_id, card, role
+        return license_id, card, role, ct
     end
 
     local accessible = load_accessible_licenses(ctx, uname)
+    local type_map = card_types.map(ctx)
+    local owner_cache = {}
     local best_id, best_card, best_st, best_role
     for _, item in ipairs(accessible) do
-        local usable, st = is_card_usable(ctx, item.card)
+        local usable, st = is_card_usable(ctx, item.card, type_map, owner_cache)
         if usable then
             if
                 not best_id
@@ -280,12 +272,13 @@ function users.pick_login_license(ctx, uname, license_id)
     if not best_id then
         ctx.reject(403, "账号名下暂无可用授权，请先认领或续期卡密")
     end
-    return best_id, best_card, best_role
+    local ct = best_card.card_type_id and type_map[best_card.card_type_id] or nil
+    return best_id, best_card, best_role, ct
 end
 
 local function project_license(ctx, id, card, type_map, include_key, access_role)
     local status = entitlement.license_status(card, ctx.now)
-    local live_sessions = status == "active" and ctx.live.count(id .. ".") or 0
+    local live_sessions = status == "active" and ctx.live.count(sessions.prefix(id)) or 0
     local bound_devices = {}
     for _, d in ipairs(card.devices or {}) do
         local info = card.usage and card.usage[d] or {}
@@ -344,14 +337,14 @@ local function invalidate_user_sessions(ctx, uname, invalidate_owned_all)
 end
 
 local function claim_card_for_user(ctx, uname, key)
-    shield.check_ip_lock(ctx)
+    ratelimit.check_ip_lock(ctx)
     if type(key) ~= "string" or #key < 1 or #key > 128 then
         ctx.reject(400, "请提供有效的卡密")
     end
     local id = ctx.sha256(key)
     local card = ctx.data.get("license:" .. id)
     if not card then
-        shield.record_ip_fail(ctx)
+        ratelimit.record_ip_fail(ctx)
         ctx.reject(403, "卡密无效")
     end
     if card.owner ~= nil then
@@ -379,7 +372,7 @@ local function claim_card_for_user(ctx, uname, key)
     card.owner = uname
     ctx.data.set("license:" .. id, card)
     ctx.data.index_put("owner", uname, id)
-    shield.clear_ip_fail(ctx)
+    ratelimit.clear_ip_fail(ctx)
     return id, card
 end
 
@@ -387,17 +380,29 @@ local function specs_match(target, renew_card)
     return target.card_type_id == renew_card.card_type_id
 end
 
-local function check_and_bump_reg_ip(ctx)
+local function reg_ip_key(ctx)
     local ip = ctx.client and ctx.client.ip
     if type(ip) ~= "string" or ip == "" then
+        return nil
+    end
+    return REG_IP_PREFIX .. ctx.sha256(ip)
+end
+
+local function check_reg_ip(ctx)
+    ratelimit.check(ctx, reg_ip_key(ctx), REG_IP_MAX, "注册过于频繁，请稍后再试")
+end
+
+local function bump_reg_ip(ctx)
+    local key = reg_ip_key(ctx)
+    if not key then
         return
     end
-    local key = REG_IP_PREFIX .. ctx.sha256(ip)
     local rec = ctx.live.get(key)
-    if rec and (rec.count or 0) >= REG_IP_MAX then
-        ctx.reject(429, "注册过于频繁，请稍后再试")
-    end
     local first = rec and rec.first or ctx.now
+    if first + REG_IP_WINDOW <= ctx.now then
+        first = ctx.now
+        rec = nil
+    end
     local remaining = math.max(1, first + REG_IP_WINDOW - ctx.now)
     ctx.live.set(key, { count = (rec and rec.count or 0) + 1, first = first }, remaining)
 end
@@ -457,7 +462,8 @@ function users.register(ctx)
     if policy == "disabled" then
         ctx.reject(403, "当前软件已关闭自助注册")
     end
-    check_and_bump_reg_ip(ctx)
+    -- 先只读检查限流，在 PBKDF2 慢哈希计算完毕后再写入计数，确保 PBKDF2 在非事务态异步让出 COIO 线程池。
+    check_reg_ip(ctx)
 
     local username, uname = validate.normalize_username(ctx, ctx.input.username)
     if ctx.data.get(USER_PREFIX .. uname) then
@@ -468,6 +474,7 @@ function users.register(ctx)
         ctx.reject(400, "注册需要提供有效卡密")
     end
     local user = new_user_record(ctx, username, uname, ctx.input.password)
+    bump_reg_ip(ctx)
     ctx.data.set(USER_PREFIX .. uname, user)
 
     local claimed
@@ -492,7 +499,7 @@ function users.claim_license(ctx)
 end
 
 function users.renew_license(ctx)
-    shield.check_ip_lock(ctx)
+    ratelimit.check_ip_lock(ctx)
     local uname = users.resolve_identity(ctx)
 
     local target_id = ctx.input.license_id
@@ -530,7 +537,7 @@ function users.renew_license(ctx)
     end
     local renew_card = ctx.data.get("license:" .. renew_id)
     if not renew_card then
-        shield.record_ip_fail(ctx)
+        ratelimit.record_ip_fail(ctx)
         ctx.reject(403, "续期卡密无效")
     end
     if renew_card.owner ~= nil then
@@ -584,7 +591,7 @@ function users.renew_license(ctx)
 
     ctx.data.set("license:" .. target_id, target)
     ctx.data.set("license:" .. renew_id, renew_card)
-    shield.clear_ip_fail(ctx)
+    ratelimit.clear_ip_fail(ctx)
     return {
         license = project_license(ctx, target_id, target, card_types.map(ctx), false),
     }
@@ -688,9 +695,9 @@ end
 -- === 管理端接口（纯身份管理 + 归属授权摘要） ===
 
 local function project_user(ctx, uname, user, type_map, owner_cache)
-    local ver = ctx.data.version and ctx.data.version() or nil
+    local ver = ctx.data.version()
     local cache_key = "stat:user:" .. uname
-    local cached = ver ~= nil and ctx.live.get(cache_key) or nil
+    local cached = ctx.live.get(cache_key)
     local summary
     if
         cached
@@ -756,17 +763,23 @@ local function project_user(ctx, uname, user, type_map, owner_cache)
             first_id = first_id,
             last_id = last_id,
         }
-        if ver ~= nil then
-            ctx.live.set(cache_key, summary, 60)
-        end
+        ctx.live.set(cache_key, summary, 60)
     end
 
+    -- 小数量活跃卡直接按卡精准计数，避免单用户首尾 ID 跨度大时全扫整个软件在线会话。
     local live_total = 0
-    if summary.first_id then
-        local counts = ctx.live.counts(summary.first_id .. ".", summary.last_id .. ".")
-        local ids = summary.active_ids
-        for i = 1, #ids do
-            live_total = live_total + (counts[ids[i] .. "."] or 0)
+    local ids = summary.active_ids
+    if ids and #ids > 0 then
+        if #ids <= 10 then
+            for i = 1, #ids do
+                live_total = live_total + ctx.live.count(sessions.prefix(ids[i]))
+            end
+        elseif summary.first_id then
+            local counts =
+                ctx.live.counts(sessions.prefix(summary.first_id), sessions.prefix(summary.last_id))
+            for i = 1, #ids do
+                live_total = live_total + (counts[sessions.prefix(ids[i])] or 0)
+            end
         end
     end
 
@@ -805,13 +818,12 @@ function users.list(ctx)
     local type_map = card_types.map(ctx)
     local owner_cache = {}
 
-    -- 精确用户名 O(1) 直查
     if search ~= "" and after == nil then
         local direct = ctx.data.get(USER_PREFIX .. search)
         if direct then
-            local projected = project_user(ctx, search, direct, type_map, owner_cache)
-            if not status or projected.status == status then
-                return { items = { projected } }
+            local user_status = direct.banned and "banned" or "active"
+            if not status or user_status == status then
+                return { items = { project_user(ctx, search, direct, type_map, owner_cache) } }
             end
         end
     end
@@ -821,13 +833,15 @@ function users.list(ctx)
         local rows, next_cursor = ctx.data.page(USER_PREFIX, cursor)
         for _, row in ipairs(rows) do
             local uname = row.key:sub(#USER_PREFIX + 1)
-            local projected = project_user(ctx, uname, row.value, type_map, owner_cache)
-            local ok_status = not status or projected.status == status
+            local raw_user = row.value
+            -- 先按 status 与 search 过滤，命中后再执行重投影，避免扫描无用用户的持卡与在线数。
+            local user_status = raw_user.banned and "banned" or "active"
+            local ok_status = not status or user_status == status
             local ok_search = search == ""
                 or uname:find(search, 1, true)
-                or (projected.note and projected.note:lower():find(search, 1, true))
+                or (type(raw_user.note) == "string" and raw_user.note:lower():find(search, 1, true))
             if ok_status and ok_search then
-                items[#items + 1] = projected
+                items[#items + 1] = project_user(ctx, uname, raw_user, type_map, owner_cache)
                 if #items >= 20 then
                     return { items = items, after = uname }
                 end

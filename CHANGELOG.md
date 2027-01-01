@@ -4,6 +4,28 @@
 
 ## [未发布]
 
+## [0.4.0] - 2027-01-01
+
+### 架构重组与全链路性能优化
+
+- **服务端热路径与原生库重构（25× 吞吐跃升）**：
+  - 业务沙箱运行时默认启用 LuaJIT 原生 JIT + 环境白名单 + Tarantool C 级 `fiber.set_slice`，移除热路径 `debug.sethook` 与全局标准库覆写；保存前候选试装仍严格运行指令与内存预算钩子，并支持通过 `TRAAUTH_STRICT_SANDBOX=1` 按需开启运行时严格模式。
+  - 临时存储 `application_live` 迁移至 Tarantool 原生 Memtx `any` 字段（零 JSON 编解码）；持久存储 `application_data` 保持字符串格式兼容现有备份并改用 C 级 `json.new()` 校验；引入单纤程惰性事务（只读请求零事务开销）与非事务态原生 COIO 异步 `digest.pbkdf2`（并发 PBKDF2-100K 不再阻塞 TX 线程）。
+  - 加密信道复用每连接方向 `EVP_CIPHER_CTX` 与零重编码 `seal_raw`；`apps_store` 与静态 WebUI（含 ETag/304）驻留内存缓存；实测 64 并发加密 RPC 吞吐从 341 QPS 提升至 **8,818 QPS**（+25.8×），16 线程完整加密登录+登出（`fsync`）从 84 QPS 提升至 **1,057 QPS**（+12.5×）。
+- **实时长连接事件总线推送架构**：
+  - `realtime/session_bus.lua` 引入 8,192 槽环形事件总线，每个 `app_thread` 仅启动 1 条 `wake_pump` 协程订阅 TX 唤醒，所有长连接在本地 `app` 线程休眠，解除每连接对 TX 协程与 `net_msg_max` 槽位的长期占用；200 并发长连接整卡踢下线 P50 收敛延迟从 827 ms 降至 **33.7 ms**（-24.6×），稳态 CPU 下降 59%。
+- **服务端六层目录治理**：
+  - 将原扁平 `server/src/core/`、`server/src/routes/` 与顶层 `apps.lua` 重组为 `infra/`、`storage/`、`engine/`、`realtime/`、`admin/`、`api/` 六层清晰架构；合并 4 处重复空间校验至 `infra/schema.lua`；工作区文件读写全面切至 Tarantool 非阻塞 `fio`；新增 `?include_ui=1` 批量 UI 源码快照接口。
+- **默认软件模板重构与热路径修复**：
+  - 拆分 `ratelimit.lua`、`fingerprint.lua`、`heartbeat.lua`、`dashboard.lua`，移除旧 `catalog.lua`、`calls.lua`、`shield.lua`、`integration.lua`。
+  - 活跃会话键统一加 `sess:` 命名空间前缀；`auth.lua` 仅在卡密字段实际变化时写盘；`issuance.lua` 循环外提卡种与公共属性校验（5,000 卡批量发卡提升至 **10,099 张/秒**，+8.6×）；`users.lua` 先过滤后投影并将 PBKDF2 移至写前以走 COIO 异步（用户列表 P50 从 130 ms 降至 **3.4 ms**，概览 30 天趋势从 135 ms 降至 **2.8 ms**）。
+- **C11 SDK 性能优化与命名规范化**：
+  - HTTP 101 升级由逐字节 `recv` 改为分块预读单次接收并修复 `fd` 锁外读取；握手 32B 公钥与 64B 签名解码改为栈上零堆分配。
+  - 拆分独立 `include/traaauth/json.h`，全部内部符号与宏统一规范为 `traa_detail_` / `TRAA_DETAIL_`，示例构建目标统一为 `example-*`；修复 `TraaAuth-SDK.zip` 打包清单补齐 `include/traaauth/vendor/*.h`。公开 `traa_*` / `TRAA_*` API 与 `traaauth/3` 线协议 100% 向后兼容。
+- **前端批量加载、沙箱瘦身与目录治理**：
+  - 软件页与资源管理器切换为单请求 `include_ui=1` 批量拉取 UI 源码（19–24 次 HTTP 降至 1 次）；移除沙箱内 `@fontsource-variable/inter` 内嵌字体，`sandbox-runtime.css` 从 536 KB 降至 **119 KB**（gzip 18.7 KB），`sandbox-runtime.js` gzip 缩小 62%。
+  - SDK 接入代码改为前端本地即时生成；核心视图切换为 Zustand `useShallow` 细粒度选择器；版本号由 Vite `define` 从 `package.json` 注入；迁移系统页至 `pages/system/{MembersPage,LogsPage}.tsx` 并统一 `WorkspacePageId`、`savedCredentialKeys` 与 `traaauth-client` 命名。
+
 ## [0.3.1] - 2026-12-31
 
 ### 安全防护精简与桌面端安装包瘦身

@@ -1,5 +1,5 @@
 -- RFC 9180 A.2.1 公开测试向量。
-local wire = require("core.wire")
+local wire = require("realtime.protocol")
 local crypto = wire.crypto
 local hpke = wire.hpke
 local function hex(value)

@@ -3,10 +3,10 @@ local fio = require("fio")
 assert(not fio.stat("data") and not fio.stat("resources"), "请使用空白测试目录")
 assert(fio.mkdir("data"))
 box.cfg({ memtx_dir = "data", wal_dir = "data", vinyl_dir = "data" })
-require("core.store").initialize()
-local projects = require("core.projects")
+require("storage.apps_store").initialize()
+local projects = require("engine.workspace")
 projects.initialize()
-local apps = require("apps")
+local apps = require("admin.apps_service")
 local json = require("json")
 
 local app = assert(apps.create("Limits"))
@@ -25,7 +25,7 @@ local spin = [[
         end
         return { total = total }
 ]]
-local updated = replace_once(source, '    manage.integration = lazy("backend.integration")\n', [[
+local updated = replace_once(source, '    manage.devices = lazy("backend.devices", "list")\n', [[
     manage.spin = function(ctx)
 ]] .. spin .. [[
     end
@@ -85,7 +85,10 @@ assert(
     manage_array == 400 and manage_array_reason:find("JSON 对象参数", 1, true),
     tostring(manage_array) .. " " .. tostring(manage_array_reason)
 )
--- 指令预算：同一段循环在 public 用默认 20 万条拒绝，在管理动作可用更大预算完成。
+-- 严格模式下的指令预算：同一段循环在 public 用默认 20 万条拒绝，在管理动作可用更大预算完成。
+require("engine.sandbox").set_strict(true)
+projects.unload(app.id)
+projects.load(app.id)
 local sum = function(n)
     return (n * (n + 1)) / 2
 end

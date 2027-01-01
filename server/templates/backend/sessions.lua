@@ -1,8 +1,16 @@
+-- 活跃会话与近期会话管理：活跃会话统一使用 sess:<license_id>.<session_id> 命名空间隔离。
 local entitlement = require("backend.entitlement")
 local validate = require("backend.validate")
 local defaults = require("config").defaults
 
 local sessions = {}
+
+local SESS_PREFIX = "sess:"
+sessions.PREFIX = SESS_PREFIX
+
+function sessions.prefix(license_id)
+    return SESS_PREFIX .. license_id .. "."
+end
 
 local function timeout(ctx)
     return ctx.settings.session_timeout or defaults.session_timeout
@@ -14,10 +22,10 @@ end
 
 local function load_live_session(ctx)
     local session = ctx.session
-    if type(session) ~= "string" or #session > 146 then
+    if type(session) ~= "string" or #session > 160 then
         return nil
     end
-    local slot, secret = session:match("^([%x]+%.[%a%d]+)%.(%x+)$")
+    local slot, secret = session:match("^(sess:[%x]+%.[%a%d]+)%.(%x+)$")
     if not slot or #secret ~= 64 then
         return nil
     end
@@ -48,7 +56,7 @@ end
 
 function sessions.record(ctx, secret, id, device, lease_timeout, verify_interval, expires, owner)
     local session_id = ctx.random():sub(1, 16)
-    local slot = id .. "." .. session_id
+    local slot = SESS_PREFIX .. id .. "." .. session_id
     local info = {
         id = session_id,
         license = id,
@@ -71,12 +79,13 @@ end
 
 local function start_session(ctx, id, device, expires, owner)
     local secret = ctx.random()
+    local lease_timeout = timeout(ctx)
     local _, slot =
-        sessions.record(ctx, secret, id, device, timeout(ctx), interval(ctx), expires, owner)
+        sessions.record(ctx, secret, id, device, lease_timeout, interval(ctx), expires, owner)
     return {
         session = slot .. "." .. secret,
         expires = expires,
-        valid_for = math.min(timeout(ctx), (expires or math.huge) - ctx.now),
+        valid_for = math.min(lease_timeout, (expires or math.huge) - ctx.now),
     }
 end
 
@@ -87,24 +96,37 @@ local function sync_session_expiry(ctx, slot, live, exp)
     end
 end
 
-local function check_session(ctx)
-    local slot, live = valid_session(ctx)
-    local card = entitlement.check_license(ctx, live.info.license)
+local function validate_session_entitlement(ctx, live, card, ct, reject_on_fail)
     if not live.info.owner then
-        local ct = card.card_type_id and ctx.data.get("card_type:" .. card.card_type_id)
         if card.require_user == true or (ct and ct.require_user == true) then
-            ctx.reject(403, "该授权仅限绑定账号使用，请先注册或登录账号认领")
+            if reject_on_fail then
+                ctx.reject(403, "该授权仅限绑定账号使用，请先注册或登录账号认领")
+            end
+            return false
         end
     end
     if live.info.owner and live.info.owner ~= card.owner then
         if not entitlement.has_member(card, live.info.owner) then
-            ctx.reject(403, "已移出该共享授权")
+            if reject_on_fail then
+                ctx.reject(403, "已移出该共享授权")
+            end
+            return false
         end
         local member = ctx.data.get("user:" .. live.info.owner)
         if not member or member.banned then
-            ctx.reject(403, "账号已封禁")
+            if reject_on_fail then
+                ctx.reject(403, "账号已封禁")
+            end
+            return false
         end
     end
+    return true
+end
+
+local function check_session(ctx)
+    local slot, live = valid_session(ctx)
+    local card, ct = entitlement.check_license(ctx, live.info.license)
+    validate_session_entitlement(ctx, live, card, ct, true)
     sync_session_expiry(ctx, slot, live, card.expires)
     return slot, live, card
 end
@@ -118,11 +140,8 @@ local function try_check(ctx)
     if not card or entitlement.license_status(card, ctx.now) ~= "active" then
         return false
     end
-    local ct = card.card_type_id and ctx.data.get("card_type:" .. card.card_type_id)
+    local ct = card.card_type_id and ctx.data.get("card_type:" .. card.card_type_id) or nil
     if ct and ct.enabled == false then
-        return false
-    end
-    if not live.info.owner and (card.require_user == true or (ct and ct.require_user == true)) then
         return false
     end
     if card.owner then
@@ -131,16 +150,7 @@ local function try_check(ctx)
             return false
         end
     end
-    if live.info.owner and live.info.owner ~= card.owner then
-        if not entitlement.has_member(card, live.info.owner) then
-            return false
-        end
-        local member = ctx.data.get("user:" .. live.info.owner)
-        if not member or member.banned then
-            return false
-        end
-    end
-    return true
+    return validate_session_entitlement(ctx, live, card, ct, false)
 end
 
 function sessions.finish(ctx, info, status)
@@ -177,19 +187,19 @@ local function invalidate_prefix(ctx, prefix, device, owner)
 end
 
 function sessions.invalidate(ctx, id)
-    invalidate_prefix(ctx, id .. ".")
+    invalidate_prefix(ctx, sessions.prefix(id))
 end
 
 function sessions.invalidate_device(ctx, id, device)
-    invalidate_prefix(ctx, id .. ".", device)
+    invalidate_prefix(ctx, sessions.prefix(id), device)
 end
 
 function sessions.invalidate_owner(ctx, id, owner)
-    invalidate_prefix(ctx, id .. ".", nil, owner)
+    invalidate_prefix(ctx, sessions.prefix(id), nil, owner)
 end
 
 function sessions.invalidate_device_owner(ctx, id, device, owner)
-    invalidate_prefix(ctx, id .. ".", device, owner)
+    invalidate_prefix(ctx, sessions.prefix(id), device, owner)
 end
 
 local function session_status(ctx, info, live, card)
@@ -236,7 +246,7 @@ local function sessions_page(ctx, after, license)
         and (
             type(after) ~= "string"
             or after:sub(1, 7) ~= "recent:"
-            or not validate.hex_id(after:sub(8), 16)
+            or not validate.hex_lower(after:sub(8), 16)
         )
     then
         ctx.reject(400, "分页位置无效")
@@ -247,48 +257,42 @@ local function sessions_page(ctx, after, license)
     else
         rows, after = ctx.live.page("recent:", after)
     end
-
-    local licenses, slots, seen = {}, {}, {}
+    local slots, card_keys = {}, {}
     for _, row in ipairs(rows) do
-        local item = row.value
-        if item.license and not seen[item.license] then
-            seen[item.license] = true
-            licenses[#licenses + 1] = "license:" .. item.license
-        end
-        if item.slot and not item.ended then
-            slots[#slots + 1] = item.slot
-        end
+        local info = row.value
+        slots[#slots + 1] = info.slot
+        card_keys[#card_keys + 1] = "license:" .. info.license
     end
-    local cards = ctx.data.get_many(licenses)
-    local online = ctx.live.get_many(slots)
-    for i, row in ipairs(rows) do
-        local item = row.value
-        local card = item.license and cards["license:" .. item.license]
-        local status, ended = session_status(ctx, item, online[item.slot], card)
-        local result = {
-            license = item.license,
-            key = card and card.key,
-            device = item.device,
-            ip = item.ip,
-            id = item.id,
-            started = item.started,
-            touched = item.touched,
-            owner = item.owner or (card and card.owner),
-            verify_interval = item.verify_interval,
-            timeout = item.timeout,
-            deadline = item.deadline,
-            license_expires = item.license_expires,
-            retained_until = item.deadline + 300,
+    local active_map = ctx.live.get_many(slots)
+    local cards = ctx.data.get_many(card_keys)
+    local items = {}
+    for _, row in ipairs(rows) do
+        local info = row.value
+        local card = cards["license:" .. info.license]
+        local status, ended = session_status(ctx, info, active_map[info.slot], card)
+        items[#items + 1] = {
+            id = info.id,
+            license = info.license,
+            key = card and card.key or nil,
+            owner = info.owner or (card and card.owner),
+            device = info.device,
+            ip = info.ip,
+            started = info.started,
+            touched = info.touched,
+            verify_interval = info.verify_interval,
+            timeout = info.timeout,
+            deadline = info.deadline,
+            license_expires = info.license_expires,
+            retained_until = info.deadline + 300,
             status = status,
             ended = ended,
+            online = status == "online",
         }
-        result.online = result.status == "online"
-        rows[i] = result
     end
-    return rows, after
+    return items, after
 end
 
-function sessions.list(ctx)
+local function list_sessions(ctx)
     local license = entitlement.license_filter(ctx)
     local rows, after = sessions_page(ctx, ctx.input.after, license)
     if license and after then
@@ -311,13 +315,13 @@ function sessions.list(ctx)
     return { items = rows, after = after, license = license }
 end
 
-function sessions.disconnect(ctx)
+local function disconnect(ctx)
     local license = ctx.input.license
     if license ~= nil then
         if not validate.hex_lower(license, 64) then
             ctx.reject(400, "卡密 ID 无效")
         end
-        local count = ctx.live.count(license .. ".")
+        local count = ctx.live.count(sessions.prefix(license))
         if count > 0 then
             sessions.invalidate(ctx, license)
         end
@@ -344,19 +348,21 @@ local function logout(ctx)
     return { logged_out = true }
 end
 
-local function close(ctx)
+local function close_session(ctx)
     local slot, live = valid_session(ctx)
     sessions.finish(ctx, live.info, "offline")
     ctx.live.delete(slot)
     return { closed = true }
 end
 
+sessions.timeout = timeout
+sessions.interval = interval
 sessions.start = start_session
 sessions.check = check_session
 sessions.try_check = try_check
-sessions.interval = interval
-sessions.timeout = timeout
+sessions.list = list_sessions
+sessions.disconnect = disconnect
 sessions.logout = logout
-sessions.close = close
+sessions.close = close_session
 
 return sessions

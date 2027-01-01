@@ -22,7 +22,7 @@ import {
   saveSystemBrand,
   updateAdmin
 } from './api'
-import { buildCsv, csvEscapeCell, maskSecret } from './format'
+import { buildCsv, csvEscapeCell } from './format'
 import {
   buildSandboxBootShell,
   buildSoftwareNavItems,
@@ -56,7 +56,6 @@ describe('URL 与格式化工具', () => {
     expect(csvEscapeCell("'already")).toBe("''already")
     expect(csvEscapeCell('hello,world')).toBe('"hello,world"')
     expect(buildCsv(['卡密'], [['=1+1']])).toContain("'=1+1")
-    expect(maskSecret('ABCDEFGH1234')).toBe('•••• 1234')
   })
 })
 

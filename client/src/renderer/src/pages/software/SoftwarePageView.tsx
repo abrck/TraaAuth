@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, AlertTriangle, Code2, RefreshCw } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -16,15 +17,30 @@ import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
 import { ApiError, managementPortFromUrl } from '@/lib/api'
 import { toRelativeResourcePath } from '@/lib/sandbox/pages'
-import {
-  getLoadedSandboxRuntime,
-  loadSandboxRuntime,
-  type SandboxRuntimeModule
-} from '@/lib/sandbox/runtimeLoader'
 import { clearSoftwareUiCache, loadSoftwareUiTree } from '@/lib/sandbox/sourceCache'
 import { handleSandboxRpc, type ConfirmRequest } from './sandbox/rpcHandler'
 import { hasPermission, selectEffectiveDark, useAppStore } from '@/store/useAppStore'
 import type { SoftwarePageMeta, SoftwareSummary } from '@shared/types'
+
+type SandboxCompiler = typeof import('@/lib/sandbox/compiler')
+let cachedCompiler: SandboxCompiler | null = null
+let compilerPromise: Promise<SandboxCompiler> | null = null
+
+function loadSandboxCompiler(): Promise<SandboxCompiler> {
+  if (cachedCompiler) return Promise.resolve(cachedCompiler)
+  if (!compilerPromise) {
+    compilerPromise = import('@/lib/sandbox/compiler')
+      .then((mod) => {
+        cachedCompiler = mod
+        return mod
+      })
+      .catch((err) => {
+        compilerPromise = null
+        throw err
+      })
+  }
+  return compilerPromise
+}
 
 export function SoftwarePageView({
   app,
@@ -58,10 +74,28 @@ export function SoftwarePageView({
     navigateBack,
     navigateForward,
     runWithDraftGuard
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      serverUrl: s.serverUrl,
+      currentUser: s.currentUser,
+      pageFilters: s.pageFilters,
+      uiSourcesRevision: s.uiSourcesRevision,
+      getCallOptions: s.getCallOptions,
+      updateAppSummary: s.updateAppSummary,
+      removeAppSummary: s.removeAppSummary,
+      openResourceAt: s.openResourceAt,
+      setSoftwarePage: s.setSoftwarePage,
+      setPageFilter: s.setPageFilter,
+      openSettings: s.openSettings,
+      openSoftwareSettings: s.openSoftwareSettings,
+      navigateBack: s.navigateBack,
+      navigateForward: s.navigateForward,
+      runWithDraftGuard: s.runWithDraftGuard
+    }))
+  )
 
-  const [sandboxRuntime, setSandboxRuntime] = useState<SandboxRuntimeModule | null>(() =>
-    getLoadedSandboxRuntime()
+  const [sandboxRuntime, setSandboxRuntime] = useState<SandboxCompiler | null>(
+    () => cachedCompiler
   )
   const [uiData, setUiData] = useState<{ key: string; files: Record<string, string> } | null>(null)
   const [loadError, setLoadError] = useState<string | null>(null)
@@ -129,7 +163,7 @@ export function SoftwarePageView({
     setLoadError(null)
     try {
       const [runtime, { files }] = await Promise.all([
-        sandboxRuntime ? Promise.resolve(sandboxRuntime) : loadSandboxRuntime(),
+        sandboxRuntime ? Promise.resolve(sandboxRuntime) : loadSandboxCompiler(),
         loadSoftwareUiTree(getCallOptions(), app.id, app.revision, uiSourcesRevision)
       ])
       if (!sandboxRuntime) setSandboxRuntime(runtime)

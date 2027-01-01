@@ -318,7 +318,7 @@ describe('desktopHost 与 getHost 自动检测', () => {
       getSavedCredentials: vi.fn().mockResolvedValue({ username: 'root', password: 'secret' }),
       saveCredentials: vi.fn().mockResolvedValue(true),
       deleteCredentials: vi.fn().mockResolvedValue(undefined),
-      listSavedCredentialUrls: vi.fn().mockResolvedValue(['http://127.0.0.1:8080::root']),
+      listSavedCredentialKeys: vi.fn().mockResolvedValue(['http://127.0.0.1:8080::root']),
       httpRequest: vi.fn().mockResolvedValue({ ok: true, status: 200, body: '{}' }),
       windowControl: vi.fn().mockResolvedValue({ maximized: true }),
       setWindowMode: vi.fn().mockResolvedValue(undefined),

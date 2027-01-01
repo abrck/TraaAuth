@@ -7,13 +7,42 @@ import {
   pruneNavHistory,
   pushNavEntry,
   serverScopeKey,
-  type SoftwarePageId,
+  type WorkspacePageId,
   type StoreGet,
   type StoreSet,
   type WorkspaceActions
 } from './types'
 
 export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceActions {
+  const stepNav = (delta: -1 | 1): void => {
+    const { navHistory, navIndex, softwarePagesBySoftware, currentUser } = get()
+    for (let i = navIndex + delta; i >= 0 && i < navHistory.length; i += delta) {
+      const target = navHistory[i]
+      if (!target) continue
+      if (isSystemPage(target.softwarePage) && !isOwnerUser(currentUser)) continue
+      if (
+        !isSystemPage(target.softwarePage) &&
+        target.activeSoftwareId &&
+        target.softwarePage.startsWith('page:')
+      ) {
+        const meta = (softwarePagesBySoftware[target.activeSoftwareId] || []).find(
+          (p) => p.id === target.softwarePage
+        )
+        if (meta && !canSeeSoftwarePage(currentUser, meta.perm)) continue
+      }
+      set((state) => ({
+        navIndex: i,
+        activeSoftwareId: target.activeSoftwareId,
+        softwarePage: target.softwarePage,
+        expandedSoftwareIds:
+          !isSystemPage(target.softwarePage) && target.activeSoftwareId
+            ? [target.activeSoftwareId]
+            : state.expandedSoftwareIds
+      }))
+      return
+    }
+  }
+
   return {
     toggleSoftwarePin: async (serverUrl, softwareId) => {
       const key = serverScopeKey(serverUrl)
@@ -100,7 +129,7 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
       const state = get()
       const cachedPages = state.softwarePagesBySoftware[id] || []
       const visiblePages = cachedPages.filter((p) => canSeeSoftwarePage(state.currentUser, p.perm))
-      let defaultTarget: SoftwarePageId = visiblePages[0]?.id || DEFAULT_SOFTWARE_PAGE
+      let defaultTarget: WorkspacePageId = visiblePages[0]?.id || DEFAULT_SOFTWARE_PAGE
       if (page) {
         if (!page.startsWith('page:')) {
           defaultTarget = page
@@ -145,59 +174,9 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
         })
       })),
 
-    navigateBack: () => {
-      const { navHistory, navIndex, softwarePagesBySoftware, currentUser } = get()
-      for (let i = navIndex - 1; i >= 0; i--) {
-        const target = navHistory[i]
-        if (!target) continue
-        if (isSystemPage(target.softwarePage) && !isOwnerUser(currentUser)) continue
-        if (!isSystemPage(target.softwarePage) && target.activeSoftwareId && target.softwarePage.startsWith('page:')) {
-          const meta = (softwarePagesBySoftware[target.activeSoftwareId] || []).find(
-            (p) => p.id === target.softwarePage
-          )
-          if (meta && !canSeeSoftwarePage(currentUser, meta.perm)) {
-            continue
-          }
-        }
-        set((state) => ({
-          navIndex: i,
-          activeSoftwareId: target.activeSoftwareId,
-          softwarePage: target.softwarePage,
-          expandedSoftwareIds:
-            !isSystemPage(target.softwarePage) && target.activeSoftwareId
-              ? [target.activeSoftwareId]
-              : state.expandedSoftwareIds
-        }))
-        return
-      }
-    },
+    navigateBack: () => stepNav(-1),
 
-    navigateForward: () => {
-      const { navHistory, navIndex, softwarePagesBySoftware, currentUser } = get()
-      for (let i = navIndex + 1; i < navHistory.length; i++) {
-        const target = navHistory[i]
-        if (!target) continue
-        if (isSystemPage(target.softwarePage) && !isOwnerUser(currentUser)) continue
-        if (!isSystemPage(target.softwarePage) && target.activeSoftwareId && target.softwarePage.startsWith('page:')) {
-          const meta = (softwarePagesBySoftware[target.activeSoftwareId] || []).find(
-            (p) => p.id === target.softwarePage
-          )
-          if (meta && !canSeeSoftwarePage(currentUser, meta.perm)) {
-            continue
-          }
-        }
-        set((state) => ({
-          navIndex: i,
-          activeSoftwareId: target.activeSoftwareId,
-          softwarePage: target.softwarePage,
-          expandedSoftwareIds:
-            !isSystemPage(target.softwarePage) && target.activeSoftwareId
-              ? [target.activeSoftwareId]
-              : state.expandedSoftwareIds
-        }))
-        return
-      }
-    },
+    navigateForward: () => stepNav(1),
 
     setPageFilter: (page, key, value) =>
       set((state) => ({

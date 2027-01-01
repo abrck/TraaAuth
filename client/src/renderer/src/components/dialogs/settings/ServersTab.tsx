@@ -29,7 +29,7 @@ export function ServersTab() {
     serverUrl,
     currentUser,
     preferences,
-    savedCredUrls,
+    savedCredentialKeys,
     completeLogin,
     removeSavedServer,
     forgetServerCredentials,
@@ -107,7 +107,7 @@ export function ServersTab() {
             const norm = normalizeServerUrl(srv.url)
             const acctKey = serverAccountKey(norm, srv.username)
             const isCurrent = acctKey === currentAccountKey
-            const hasCred = hasSavedCredentialFor(savedCredUrls, norm, srv.username)
+            const hasCred = hasSavedCredentialFor(savedCredentialKeys, norm, srv.username)
             return (
               <Item key={acctKey} variant="outline" size="sm">
                 <ItemContent className="min-w-0">

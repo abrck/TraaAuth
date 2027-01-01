@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useRef, useState } from 'react'
 import { Toaster } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -42,7 +43,22 @@ export function App() {
     runWithDraftGuard,
     confirmGuardedAction,
     cancelGuardedAction
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      initialized: s.initialized,
+      isWebMode: s.isWebMode,
+      connected: s.connected,
+      reauthOpen: s.reauthOpen,
+      dirtyCount: s.dirtyCount,
+      pendingGuardedAction: s.pendingGuardedAction,
+      bootstrap: s.bootstrap,
+      setSystemDark: s.setSystemDark,
+      disconnect: s.disconnect,
+      runWithDraftGuard: s.runWithDraftGuard,
+      confirmGuardedAction: s.confirmGuardedAction,
+      cancelGuardedAction: s.cancelGuardedAction
+    }))
+  )
   const dark = useAppStore(selectEffectiveDark)
   const [confirmCloseWindow, setConfirmCloseWindow] = useState(false)
   const [reauthMounted, setReauthMounted] = useState(reauthOpen)

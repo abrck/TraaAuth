@@ -1,6 +1,8 @@
+-- 设备绑定与已绑定设备列表查询（使用 Tarantool 原生二级索引 bound_license 与 sess: 前缀）。
 local entitlement = require("backend.entitlement")
-local shield = require("backend.shield")
--- 卡密记录（含设备与使用信息）整体受单条 64 KiB 上限约束，留足最坏字段开销后的安全上限。
+local fingerprint = require("backend.fingerprint")
+local sessions = require("backend.sessions")
+
 local MAX_DEVICES = 200
 
 local function device_limit(ctx, card)
@@ -29,7 +31,7 @@ local function resolve_existing(ctx, card, device, factors)
         end
     end
     if factors then
-        return shield.match_bound(ctx, card, factors)
+        return fingerprint.match_bound(ctx, card, factors)
     end
     return nil
 end
@@ -43,13 +45,12 @@ local function bind(ctx, card, device, limit, factors, id, matched_device)
     end
     card.devices, card.usage = card.devices or {}, card.usage or {}
     local target = matched_device or resolve_existing(ctx, card, device, factors)
-    local found = target ~= nil
-    if not found then
+    if not target then
         target = device
         if #card.devices >= limit then
             ctx.reject(403, "绑定设备数已达上限")
         end
-        table.insert(card.devices, target)
+        card.devices[#card.devices + 1] = target
     end
     if id and #card.devices > 0 then
         ctx.data.index_put("bound_license", id, id)
@@ -58,13 +59,11 @@ local function bind(ctx, card, device, limit, factors, id, matched_device)
     info.uses, info.touched, info.ip = info.uses + 1, ctx.now, ctx.client.ip
     card.usage[target] = info
     if factors then
-        shield.merge_profile(card, target, factors)
+        fingerprint.merge_profile(card, target, factors)
     end
     return target
 end
 
--- 游标表示“某张卡已返回 offset 个设备之后继续”，单卡和跨卡页面使用同一格式，
--- 下一项从该卡的第 offset + 1 个设备开始。
 local function cursor(ctx)
     local after = ctx.input.after
     if after == nil then
@@ -87,9 +86,7 @@ local function devices(ctx)
         ctx.reject(400, "分页位置无效")
     end
     local items, used = {}, 0
-    -- 为外层 JSON 和游标留出余量；单个设备项最多约 1 KiB，第一项总能放入空页。
     local limit = 65536 - 256
-    -- 返回下一项序号减一，表示本页在此停止；nil 表示这张卡的设备已全部返回。
     local function add_card(id, card, start)
         local bound = card.devices or {}
         if start > #bound then
@@ -97,7 +94,6 @@ local function devices(ctx)
         end
         local active = entitlement.license_status(card, ctx.now) == "active"
         local effect = entitlement.unbind_effect(ctx, card)
-        -- 在线状态按活跃会话的设备字段汇总，绑定的设备都标记后停止扫描。
         local online = {}
         if active then
             for _, device in ipairs(bound) do
@@ -105,9 +101,9 @@ local function devices(ctx)
             end
             local seen, live_after = 0, nil
             repeat
-                local sessions
-                sessions, live_after = ctx.live.page(id .. ".", live_after)
-                for _, session in ipairs(sessions) do
+                local active_rows
+                active_rows, live_after = ctx.live.page(sessions.prefix(id), live_after)
+                for _, session in ipairs(active_rows) do
                     local device = session.value.info.device
                     if online[device] == false then
                         online[device] = true
@@ -160,7 +156,6 @@ local function devices(ctx)
         end
         index_cursor = { index_key = start_id, doc_key = start_id }
     end
-    -- 通过 Tarantool 原生二级索引 bound_license 直接遍历已绑定设备的卡密，跳过全部未绑定卡密。
     while true do
         local index_rows, next_cursor =
             ctx.data.index_query("bound_license", "", index_cursor, false)

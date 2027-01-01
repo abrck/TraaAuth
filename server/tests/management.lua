@@ -1,4 +1,4 @@
-local apps = require("apps")
+local apps = require("admin.apps_service")
 local function manage(op, fields)
     local result, status, reason
     if op == "create" then
@@ -201,7 +201,7 @@ do
     local now_ts = math.floor(clock.time())
     local past = now_ts - 3600
     local expired_card = checked("issue", { card_type_id = "month" })
-    local records = require("core.data").open(app.id, now_ts)
+    local records = require("storage.app_kv").open(app.id, now_ts)
     local rec = assert(records.get("license:" .. expired_card.id))
     rec.activated = past - 86400
     rec.expires = past
@@ -597,7 +597,7 @@ do
     local batch_app = app
     app = manage("create", { name = "Env Vars App" })
     -- 向该软件项目的 backend/main.lua 添加一个读取 ctx.var / ctx.vars 的自定义动作，验证脚本直读
-    local projects = require("core.projects")
+    local projects = require("engine.workspace")
     local main_path = "/resources/" .. app.id .. "/backend/main.lua"
     local old_main = assert(projects.read_file(app.id, main_path)).text
     local new_main, rep = old_main:gsub(
@@ -1058,7 +1058,7 @@ do
     assert(public("logout", {}, here, s_week.session))
 
     -- 回写 prev_card 到 10 天前（落在 7 天窗口的前一对比周期）
-    local records = require("core.data").open(app.id, now)
+    local records = require("storage.app_kv").open(app.id, now)
     local prev_rec = assert(records.get("license:" .. prev_card.id))
     prev_rec.created = now - 10 * 86400
     prev_rec.activated = now - 10 * 86400

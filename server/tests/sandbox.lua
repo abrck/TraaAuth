@@ -1,6 +1,25 @@
--- 受控执行的内存与指令上限；正常业务调用不受影响。
+-- 默认高性能模式（保持 LuaJIT 全局 JIT 与原生标准库）与可选严格沙箱模式（内存/指令上限）双向验证。
 local reference_gsub = string.gsub
-local sandbox = require("core.sandbox")
+local sandbox = require("engine.sandbox")
+
+-- 默认模式：不禁用 JIT、不猴补全局标准库/字符串元表。
+assert(not sandbox.is_strict(), "默认应为高性能 JIT 模式")
+do
+    local native_rep = string.rep
+    local native_mt_index = getmetatable("").__index
+    local jit_was_on = jit.status()
+    local res = sandbox.limited(function()
+        assert(jit.status() == jit_was_on, "默认模式不应关闭 JIT")
+        assert(string.rep == native_rep, "默认模式不应猴补 string.rep")
+        assert(getmetatable("").__index == native_mt_index, "默认模式不应替换字符串元表")
+        return ("a"):rep(8)
+    end)
+    assert(res == "aaaaaaaa")
+end
+
+-- 启用严格沙箱模式，验证全部指令、内存与病态模式红线。
+sandbox.set_strict(true)
+assert(sandbox.is_strict())
 
 local function limited_error(fn)
     local ok, reason = pcall(sandbox.limited, fn)

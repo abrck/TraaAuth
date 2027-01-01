@@ -1,51 +1,34 @@
+-- 平台软件目录与全局设置存储（applications / system_settings）及内存只读缓存。
 local fio = require("fio")
 local utf8 = require("utf8")
-local data = require("core.data")
-local store = {}
+local schema = require("infra.schema")
+local app_kv = require("storage.app_kv")
+
+local apps_store = {}
 local apps
 local system_settings
+local app_cache = {}
 
-function store.initialize()
-    local format = {
-        { name = "id", type = "string" },
-        { name = "name", type = "string" },
-        { name = "enabled", type = "boolean" },
-        { name = "revision", type = "unsigned" },
-        { name = "settings", type = "map" },
-    }
-    apps = box.space.applications
+local apps_format = {
+    { name = "id", type = "string" },
+    { name = "name", type = "string" },
+    { name = "enabled", type = "boolean" },
+    { name = "revision", type = "unsigned" },
+    { name = "settings", type = "map" },
+}
+
+function apps_store.initialize()
+    apps = schema.assert_space("applications", {
+        temporary = false,
+        format = apps_format,
+        indexes = {
+            { name = "primary", unique = true, parts = { { 1, "string" } } },
+            { name = "name", unique = true, parts = { { 2, "string" } } },
+        },
+    })
     if apps then
-        local saved = apps:format()
-        local unsupported = "不支持此 applications 格式，请使用原版本打开备份"
-        assert(#saved == #format, unsupported)
-        for i, field in ipairs(format) do
-            assert(saved[i].name == field.name and saved[i].type == field.type, unsupported)
-        end
-        -- 已有库的索引缺失、列或唯一性不符时不能靠 if_not_exists 静默保留。
-        assert(apps.engine == "memtx" and apps.temporary == false, unsupported)
-        local primary = apps.index.primary
-        local by_name = apps.index.name
-        assert(
-            primary
-                and primary.unique == true
-                and #primary.parts == 1
-                and primary.parts[1].fieldno == 1
-                and primary.parts[1].type == "string",
-            unsupported
-        )
-        assert(
-            by_name
-                and by_name.unique == true
-                and #by_name.parts == 1
-                and by_name.parts[1].fieldno == 2
-                and by_name.parts[1].type == "string",
-            unsupported
-        )
         for _, row in apps:pairs() do
-            for _, entry in ipairs({
-                "backend/main.lua",
-                "config.lua",
-            }) do
+            for _, entry in ipairs({ "backend/main.lua", "config.lua" }) do
                 local file = fio.lstat("resources/" .. row.id .. "/" .. entry)
                 assert(
                     file and file:is_reg(),
@@ -54,7 +37,7 @@ function store.initialize()
             end
         end
     else
-        apps = box.schema.space.create("applications", { engine = "memtx", format = format })
+        apps = box.schema.space.create("applications", { engine = "memtx", format = apps_format })
     end
     apps:create_index("primary", { parts = { "id" }, if_not_exists = true })
     apps:create_index("name", { parts = { "name" }, unique = true, if_not_exists = true })
@@ -70,10 +53,11 @@ function store.initialize()
         })
     end
     system_settings:create_index("primary", { parts = { "key" }, if_not_exists = true })
-    data.initialize()
+    app_cache = {}
+    app_kv.initialize()
 end
 
-function store.get_brand()
+function apps_store.get_brand()
     local row = system_settings and system_settings:get("brand")
     if row and type(row.value) == "string" and row.value:find("%S") then
         return row.value
@@ -81,7 +65,7 @@ function store.get_brand()
     return "TraaAuth"
 end
 
-function store.set_brand(raw)
+function apps_store.set_brand(raw)
     if type(raw) ~= "string" or raw:find("%c") then
         return nil, 400, "品牌名称格式无效"
     end
@@ -95,8 +79,6 @@ function store.set_brand(raw)
 end
 
 local function summary(row)
-    -- space:get/pairs 每次返回独立解包元组，直接投影字段即可；settings 是其中的
-    -- 新表，不会随元组缓存共享。msgpack 往返是多余的每请求固定工作。
     return {
         id = row.id,
         name = row.name,
@@ -106,7 +88,17 @@ local function summary(row)
     }
 end
 
-function store.list()
+local function clone_summary(item)
+    return {
+        id = item.id,
+        name = item.name,
+        enabled = item.enabled,
+        revision = item.revision,
+        settings = item.settings,
+    }
+end
+
+function apps_store.list()
     local result = setmetatable({}, { __serialize = "seq" })
     for _, row in apps.index.name:pairs() do
         table.insert(result, summary(row))
@@ -114,44 +106,68 @@ function store.list()
     return result
 end
 
-function store.get(id)
+function apps_store.get(id)
+    local cached = app_cache[id]
+    if cached then
+        return clone_summary(cached)
+    end
     local row = apps:get(id)
     if not row then
         return nil
     end
-    return summary(row)
+    local item = summary(row)
+    app_cache[id] = item
+    return clone_summary(item)
 end
 
-function store.create(id, name, settings)
+function apps_store.get_readonly(id)
+    local cached = app_cache[id]
+    if cached then
+        return cached
+    end
+    local row = apps:get(id)
+    if not row then
+        return nil
+    end
+    local item = summary(row)
+    app_cache[id] = item
+    return item
+end
+
+function apps_store.create(id, name, settings)
     if apps.index.name:get(name) then
         return nil, 409, "软件名称已存在"
     end
     local row = apps:insert({ id, name, true, 1, settings })
-    return summary(row)
+    local item = summary(row)
+    app_cache[id] = item
+    return clone_summary(item)
 end
 
-function store.write(app, reset_live)
+function apps_store.write(app, reset_live)
     local existing = apps.index.name:get(app.name)
     if existing and existing.id ~= app.id then
         return nil, 409, "软件名称已存在"
     end
-    return box.atomic(function()
+    local saved = box.atomic(function()
         if reset_live or not app.enabled then
-            data.clear(app.id)
+            app_kv.clear(app.id)
         end
         local row = apps:replace({ app.id, app.name, app.enabled, app.revision + 1, app.settings })
         return summary(row)
     end)
+    app_cache[app.id] = saved
+    return clone_summary(saved)
 end
 
-function store.delete(id)
-    -- 软件行先提交：删除立即生效，清理期间所有请求按软件不存在处理。
+function apps_store.delete(id)
+    app_cache[id] = nil
     box.atomic(function()
-        data.clear(id)
+        app_kv.clear(id)
         apps:delete(id)
     end)
-    data.clear_records(id)
+    app_kv.clear_records(id)
     return { id = id }
 end
 
-return store
+return apps_store

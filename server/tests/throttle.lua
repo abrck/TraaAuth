@@ -1,11 +1,11 @@
 -- 登录握手令牌桶：来源与全局各自限速，超限时与拒绝信封一样直接断开连接。
-local apps = require("apps")
+local apps = require("admin.apps_service")
 local json = require("json")
 local socket = require("socket")
 local uuid = require("uuid")
-local wire = require("core.wire")
+local wire = require("realtime.protocol")
 local proto = require("tests.protocol")
-local throttle = require("core.throttle")
+local throttle = require("infra.throttle")
 local test = require("tests.realtime")
 
 -- 令牌桶补充、积攒上限与 env 解析（TRAAUTH_LOGIN_LIMIT / TRAAUTH_LOGIN_GLOBAL_LIMIT 使用同一规则）。
@@ -26,7 +26,7 @@ do
 end
 
 local app = assert(apps.create("Throttle"))
-local pin = require("core.channel").pin
+local pin = require("realtime.gateway").pin
 local port = test.port
 
 -- 原始握手以便附带 X-Real-IP 模拟不同来源（本套件配置 TRAAUTH_TRUSTED_PROXY=127.0.0.1）。

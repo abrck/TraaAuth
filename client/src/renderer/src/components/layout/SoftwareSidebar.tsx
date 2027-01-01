@@ -13,6 +13,7 @@ import {
   User
 } from 'lucide-react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import { Button } from '@/components/ui/button'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import {
@@ -93,7 +94,27 @@ export function SoftwareSidebar({
     openSettings,
     openSoftwareSettings,
     runWithDraftGuard
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      serverUrl: s.serverUrl,
+      currentUser: s.currentUser,
+      apps: s.apps,
+      activeSoftwareId: s.activeSoftwareId,
+      expandedSoftwareIds: s.expandedSoftwareIds,
+      softwarePage: s.softwarePage,
+      softwarePagesBySoftware: s.softwarePagesBySoftware,
+      softwarePagesLoaded: s.softwarePagesLoaded,
+      getCallOptions: s.getCallOptions,
+      updateAppSummary: s.updateAppSummary,
+      enterSoftware: s.enterSoftware,
+      setSoftwarePage: s.setSoftwarePage,
+      toggleSoftwareExpanded: s.toggleSoftwareExpanded,
+      toggleSoftwarePin: s.toggleSoftwarePin,
+      openSettings: s.openSettings,
+      openSoftwareSettings: s.openSoftwareSettings,
+      runWithDraftGuard: s.runWithDraftGuard
+    }))
+  )
 
   const owner = isOwnerUser(currentUser)
   const inSystemView = isSystemPage(softwarePage)

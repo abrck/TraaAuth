@@ -186,7 +186,7 @@ jobs:
             -DANDROID_PLATFORM=android-21 \
             -DCMAKE_C_STANDARD=11 -DCMAKE_C_EXTENSIONS=OFF \
             -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
-          cmake --build build/sdk-c-android --target first-login first-shield sdk-test sdk-shield
+          cmake --build build/sdk-c-android --target example-login example-shield sdk-test sdk-shield
 
   server-test:
     name: 测试（服务端）

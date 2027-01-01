@@ -65,8 +65,8 @@ function auditResultVariant(result: string): 'destructive' | 'secondary' | 'outl
   return 'outline'
 }
 
-export function LogsTab({ refreshKey = 0 }: { refreshKey?: number }) {
-  const { getCallOptions } = useAppStore()
+export function LogsPage({ refreshKey = 0 }: { refreshKey?: number }) {
+  const getCallOptions = useAppStore((s) => s.getCallOptions)
   const [view, setView] = useState<'logs' | 'audit'>('logs')
   const [items, setItems] = useState<ServerLogItem[]>([])
   const [auditItems, setAuditItems] = useState<SecurityAuditItem[]>([])

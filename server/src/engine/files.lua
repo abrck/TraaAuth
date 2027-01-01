@@ -1,10 +1,11 @@
+-- 软件工作区文件原语：统一采用 Tarantool 协作非阻塞 fio（避免阻塞 TX 事件循环）、安全路径白名单与分片上传。
 local fio = require("fio")
 local digest = require("digest")
 local utf8 = require("utf8")
 local fiber = require("fiber")
 local uuid = require("uuid")
 
-local fs = {}
+local files = {}
 local data_dir = fio.abspath(os.getenv("TRAAUTH_DATA") or "data")
 local max_resource = 8 * 1024 * 1024
 local uploads = {}
@@ -19,7 +20,6 @@ local function hidden(name)
         or lower:match("%.pfx$")
 end
 
--- 桌面端与服务端共用的文件名白名单规则；外部写入的非法名称不发布，避免拖垮整个工作区。
 local unicode_spaces = {
     [" "] = true,
     ["\194\133"] = true,
@@ -43,14 +43,13 @@ local unicode_spaces = {
     ["\227\128\128"] = true,
 }
 
-function fs.visible(name)
+function files.visible(name)
     if type(name) ~= "string" or not utf8.len(name) or hidden(name) then
         return false
     end
     if name:sub(-1) == " " or name:sub(-1) == "." then
         return false
     end
-    -- ASCII 控制字符、路径和通配符，以及 UTF-8 的 C1 控制字符。
     if name:find('[%c/\\:*?"<>|]') or name:find("\194[\128-\159]") then
         return false
     end
@@ -62,15 +61,15 @@ function fs.visible(name)
     return false
 end
 
-function fs.valid_name(name)
-    return type(name) == "string" and #name <= 200 and fs.visible(name)
+function files.valid_name(name)
+    return type(name) == "string" and #name <= 200 and files.visible(name)
 end
 
-function fs.app_root(id)
+function files.app_root(id)
     return "/resources/" .. id .. "/"
 end
 
-function fs.owner(path)
+function files.owner(path)
     if type(path) ~= "string" then
         return nil
     end
@@ -81,23 +80,23 @@ function fs.owner(path)
     return nil
 end
 
-function fs.within(path, root)
+function files.within(path, root)
     return type(path) == "string" and path:sub(1, #root) == root
 end
 
-function fs.editable(path)
+function files.editable(path)
     return type(path) == "string" and path:sub(1, #"/resources/") == "/resources/"
 end
 
-function fs.protected(path)
+function files.protected(path)
     if path == "/resources/" then
         return true
     end
-    local id = fs.owner(path)
+    local id = files.owner(path)
     if not id then
         return false
     end
-    local relative = path:sub(#fs.app_root(id) + 1)
+    local relative = path:sub(#files.app_root(id) + 1)
     return relative == ""
         or relative == "backend/"
         or relative == "ui/"
@@ -105,16 +104,16 @@ function fs.protected(path)
         or relative == "config.lua"
 end
 
-function fs.template_script(path)
+function files.template_script(path)
     return path == "/templates/config.lua" or path:match("^/templates/backend/.+%.lua$") ~= nil
 end
 
-function fs.stamp(stat)
+function files.stamp(stat)
     return ("%s:%s:%.9f"):format(stat.ino, stat.size, stat.mtime)
 end
 
-function fs.scan(directory)
-    local paths, entries = {}, {}
+function files.scan(directory)
+    local paths, entries, sizes = {}, {}, {}
     local stamps = setmetatable({}, { __serialize = "map" })
     local function visit(file, alias)
         if fio.abspath(file) == data_dir then
@@ -128,35 +127,41 @@ function fs.scan(directory)
         if stat:is_dir() then
             name = name .. "/"
             for _, child in ipairs(assert(fio.listdir(file))) do
-                if fs.visible(child) then
+                if files.visible(child) then
                     visit(file .. "/" .. child, name .. child)
                 end
             end
         elseif stat:is_reg() then
-            stamps[name] = fs.stamp(stat)
+            stamps[name] = files.stamp(stat)
+            sizes[name] = stat.size
         else
             return
         end
         paths[name] = file
-        table.insert(entries, name)
+        entries[#entries + 1] = name
     end
     visit(assert(directory))
     table.sort(entries)
-    return paths, entries, stamps
+    return paths, entries, stamps, sizes
 end
 
-function fs.read(path)
-    local file = assert(io.open(path, "rb"))
-    local contents = file:read("*a")
-    file:close()
+function files.read(path, known_size)
+    local fh = assert(fio.open(path, { "O_RDONLY" }))
+    local size = known_size
+    if not size then
+        local stat = fh:stat()
+        size = stat and stat.size or 0
+    end
+    local contents = size > 0 and fh:read(size) or ""
+    fh:close()
+    assert(contents ~= nil, "读取文件失败")
     return contents
 end
 
--- 已索引的单文件操作只复核路径上的目录及文件，仍然拒绝符号链接。
-function fs.indexed_file(path)
+function files.indexed_file(path)
     local file = path:sub(2)
     for name in file:gmatch("[^/]+") do
-        if not fs.visible(name) then
+        if not files.visible(name) then
             return {}
         end
     end
@@ -173,7 +178,7 @@ function fs.indexed_file(path)
     return {}
 end
 
-function fs.version(entries, stamps)
+function files.version(entries, stamps)
     local hashes = {}
     for i, path in ipairs(entries) do
         hashes[i] = path .. ":" .. (stamps[path] or "")
@@ -181,7 +186,7 @@ function fs.version(entries, stamps)
     return digest.sha256_hex(table.concat(hashes, "\n"))
 end
 
-function fs.ensure_dir(path)
+function files.ensure_dir(path)
     local stat = fio.lstat(path)
     if stat then
         assert(stat:is_dir(), "项目目录已被占用 " .. path)
@@ -190,14 +195,14 @@ function fs.ensure_dir(path)
     end
 end
 
-function fs.copy_tree(from, to)
-    fs.ensure_dir(to)
+function files.copy_tree(from, to)
+    files.ensure_dir(to)
     for _, name in ipairs(assert(fio.listdir(from))) do
         local path, dest = from .. "/" .. name, to .. "/" .. name
         local stat = assert(fio.lstat(path))
-        if fs.visible(name) then
+        if files.visible(name) then
             if stat:is_dir() then
-                fs.copy_tree(path, dest)
+                files.copy_tree(path, dest)
             elseif stat:is_reg() and not fio.lstat(dest) then
                 assert(fio.copyfile(path, dest))
             end
@@ -205,7 +210,7 @@ function fs.copy_tree(from, to)
     end
 end
 
-function fs.open(path, paths, binary)
+function files.open(path, paths, binary)
     local file = paths[path]
     if not file or path:sub(-1) == "/" then
         return nil, 404, "找不到文件"
@@ -221,7 +226,7 @@ function fs.open(path, paths, binary)
         end
         return { path = path, size = size, large = true }
     end
-    local bytes = fs.read(file)
+    local bytes = files.read(file, size)
     if binary then
         return { path = path, source = digest.base64_encode(bytes, { nowrap = true }) }
     end
@@ -231,14 +236,14 @@ function fs.open(path, paths, binary)
     return { path = path, text = bytes }
 end
 
-function fs.create(parent, name, folder, paths)
+function files.create(parent, name, folder, paths)
     if type(parent) ~= "string" or parent:sub(-1) ~= "/" or type(folder) ~= "boolean" then
         return nil, 400, "请选择目录"
     end
-    if not fs.valid_name(name) then
+    if not files.valid_name(name) then
         return nil, 400, "名称无效"
     end
-    if not fs.editable(parent) then
+    if not files.editable(parent) then
         return nil, 403, "此目录只读"
     end
     if not paths[parent] then
@@ -262,54 +267,53 @@ function fs.create(parent, name, folder, paths)
     return { path = path .. (folder and "/" or "") }
 end
 
-function fs.replace(file, path, source, validator)
+function files.replace(file, path, source, validator)
     if validator then
         local valid, reason = validator(path, source)
         if not valid then
             return nil, 422, reason
         end
     end
-    -- 隐藏前缀让崩溃遗留的临时文件不进入资源树；仍与目标同目录，rename 原子替换。
     local temp = fio.dirname(file) .. "/." .. fio.basename(file) .. "." .. uuid.str() .. ".tmp"
-    local out = io.open(temp, "wb")
+    local out = fio.open(temp, { "O_WRONLY", "O_CREAT", "O_TRUNC" }, tonumber("644", 8))
     if not out then
         return nil, 422, "无法写入目录"
     end
-    local written = out:write(source)
+    local written = #source == 0 or out:write(source)
     local closed = out:close()
-    if not written or not closed or not os.rename(temp, file) then
-        os.remove(temp)
+    if not written or not closed or not fio.rename(temp, file) then
+        fio.unlink(temp)
         return nil, 422, "保存失败，原文件未替换"
     end
     return { path = path }
 end
 
-function fs.save(path, source, expected, paths, validator)
+function files.save(path, source, expected, paths, validator)
     local file = paths[path]
     if not file or path:sub(-1) == "/" then
         return nil, 404, "找不到文件"
     end
-    if not fs.editable(path) then
+    if not files.editable(path) then
         return nil, 403, "此文件只读"
     end
     if type(source) ~= "string" or not utf8.len(source) or source:find("\0", 1, true) then
         return nil, 400, "请保存 UTF-8 文本"
     end
-    if fs.read(file) ~= expected then
+    if files.read(file) ~= expected then
         return nil, 409, "文件已在外部修改，请保留草稿后重新打开"
     end
     if source == expected then
         return { path = path, unchanged = true }
     end
-    return fs.replace(file, path, source, validator)
+    return files.replace(file, path, source, validator)
 end
 
-function fs.change(op, path, parent, name, paths, check_fn)
+function files.change(op, path, parent, name, paths, check_fn)
     local file = paths[path]
     if not file then
         return nil, 404, "资源不存在"
     end
-    if not fs.editable(path) or fs.protected(path) then
+    if not files.editable(path) or files.protected(path) then
         return nil, 403, "不能修改根目录或入口"
     end
     local folder = path:sub(-1) == "/"
@@ -318,17 +322,17 @@ function fs.change(op, path, parent, name, paths, check_fn)
         if type(parent) ~= "string" or not paths[parent] or parent:sub(-1) ~= "/" then
             return nil, 400, "请选择目录"
         end
-        if not fs.editable(parent) or fs.owner(parent) ~= fs.owner(path) then
+        if not files.editable(parent) or files.owner(parent) ~= files.owner(path) then
             return nil, 403, "不能跨软件移动资源"
         end
-        if not fs.valid_name(name) then
+        if not files.valid_name(name) then
             return nil, 400, "名称无效"
         end
-        if folder and fs.within(parent, path) then
+        if folder and files.within(parent, path) then
             return nil, 400, "不能移入自身或子目录"
         end
         next_path = parent .. name .. (folder and "/" or "")
-        if fs.protected(next_path) or fs.owner(next_path) ~= fs.owner(path) then
+        if files.protected(next_path) or files.owner(next_path) ~= files.owner(path) then
             return nil, 403, "不能替换软件入口或根目录"
         end
         destination = paths[parent] .. "/" .. name
@@ -337,16 +341,16 @@ function fs.change(op, path, parent, name, paths, check_fn)
         end
     end
     local changes = {}
-    local id = fs.owner(path)
-    local root = id and fs.app_root(id)
+    local id = files.owner(path)
+    local root = id and files.app_root(id)
     local function inspect(key)
         local entry = paths[key]
-        if not entry or fs.protected(key) then
+        if not entry or files.protected(key) then
             return nil, "目录包含受保护的资源"
         end
         if key:sub(-1) == "/" then
             for _, child_name in ipairs(assert(fio.listdir(entry))) do
-                if fs.visible(child_name) then
+                if files.visible(child_name) then
                     local child = key .. child_name
                     local ok, issue = inspect(paths[child] and child or child .. "/")
                     if not ok then
@@ -361,7 +365,7 @@ function fs.change(op, path, parent, name, paths, check_fn)
             if next_path then
                 local target = next_path .. key:sub(#path + 1)
                 if root and target:match("%.lua$") then
-                    changes[target:sub(#root + 1)] = fs.read(entry)
+                    changes[target:sub(#root + 1)] = files.read(entry)
                 end
             end
         end
@@ -378,20 +382,20 @@ function fs.change(op, path, parent, name, paths, check_fn)
         end
     end
     if destination then
-        if not os.rename(file, destination) then
+        if not fio.rename(file, destination) then
             return nil, 422, "无法移动资源"
         end
     elseif folder then
         if not fio.rmtree(file) then
             return nil, 422, "无法删除目录"
         end
-    elseif not os.remove(file) then
+    elseif not fio.unlink(file) then
         return nil, 422, "无法删除文件"
     end
     return { path = next_path or path }
 end
 
-function fs.upload_cancel(id)
+function files.upload_cancel(id)
     local item = uploads[id]
     if item then
         uploads[id] = nil
@@ -399,8 +403,7 @@ function fs.upload_cancel(id)
     end
 end
 
--- 每款软件只保留一个未完成的分块上传，半成品不进入工作区。
-function fs.upload_receive(id, request, validator)
+function files.upload_receive(id, request, validator)
     if not id then
         return nil, 403, "请先进入软件"
     end
@@ -408,11 +411,11 @@ function fs.upload_receive(id, request, validator)
     if type(path) ~= "string" then
         return nil, 400, "文件路径无效"
     end
-    if fs.owner(path) ~= id then
+    if files.owner(path) ~= id then
         return nil, 403, "资源不属于当前软件"
     end
     local parent, name = path:match("^(.+/)([^/]+)$")
-    if not fs.valid_name(name) then
+    if not files.valid_name(name) then
         return nil, 400, "名称无效"
     end
     if
@@ -455,7 +458,7 @@ function fs.upload_receive(id, request, validator)
     elseif offset ~= 0 then
         return nil, 409, "请重新导入文件"
     elseif #chunk < size then
-        fs.upload_cancel(id)
+        files.upload_cancel(id)
         local token = uuid.str()
         item = {
             token = token,
@@ -467,7 +470,7 @@ function fs.upload_receive(id, request, validator)
         }
         uploads[id] = item
     else
-        fs.upload_cancel(id)
+        files.upload_cancel(id)
         item = nil
     end
     if item then
@@ -481,23 +484,23 @@ function fs.upload_receive(id, request, validator)
                 uploads[id] = nil
             end
         end)
-        table.insert(item.parts, chunk)
+        item.parts[#item.parts + 1] = chunk
         item.offset = offset + #chunk
         if item.offset < size then
             return { transfer = item.token, offset = item.offset }
         end
-        fs.upload_cancel(id)
+        files.upload_cancel(id)
         chunk = table.concat(item.parts)
     end
-    local root = fs.app_root(id)
-    local paths = fs.scan(root:sub(2, -2))
+    local root = files.app_root(id)
+    local paths = files.scan(root:sub(2, -2))
     if not paths[parent] then
         return nil, 400, "请选择目录"
     end
     local file = paths[parent] .. "/" .. name
     local stat = fio.lstat(file)
     if
-        (stat and (not stat:is_reg() or fs.stamp(stat) ~= request.expected))
+        (stat and (not stat:is_reg() or files.stamp(stat) ~= request.expected))
         or (not stat and request.expected ~= nil)
     then
         return nil, 409, "文件已变化，请刷新后重新导入"
@@ -515,7 +518,7 @@ function fs.upload_receive(id, request, validator)
             return nil, 400, "代码必须是 UTF-8 文本"
         end
     end
-    return fs.replace(file, path, chunk, validator)
+    return files.replace(file, path, chunk, validator)
 end
 
-return fs
+return files

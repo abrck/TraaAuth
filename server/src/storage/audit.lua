@@ -1,5 +1,6 @@
+-- 持久化服务器运行日志（system_events）与独立安全审计日志（security_audit）。
 local clock = require("clock")
-local events = {}
+local audit = {}
 local limit = 2000
 local audit_limit = 10000
 local audit_page_limit = 200
@@ -26,17 +27,17 @@ local function prune_space(target, max_rows)
     local to_delete = {}
     local excess = count - max_rows
     for _, row in target:pairs() do
-        table.insert(to_delete, row.serial)
+        to_delete[#to_delete + 1] = row.serial
         if #to_delete >= excess then
             break
         end
     end
-    for _, key in ipairs(to_delete) do
-        target:delete(key)
+    for i = 1, #to_delete do
+        target:delete(to_delete[i])
     end
 end
 
-function events.initialize()
+function audit.initialize()
     space = box.space.system_events
     if not space then
         space = box.schema.space.create("system_events", {
@@ -54,10 +55,9 @@ function events.initialize()
     space:create_index("primary", { parts = { "serial" }, if_not_exists = true })
     local last = space.index.primary:max()
     local base_serial = last and last.serial or 0
-    -- 把 box.cfg 之前暂存在内存的启动事件持久化写入空间。
     local buffered = {}
     for _, item in pairs(recent) do
-        table.insert(buffered, item)
+        buffered[#buffered + 1] = item
     end
     table.sort(buffered, function(a, b)
         return a.serial < b.serial
@@ -107,7 +107,7 @@ function events.initialize()
     local base_audit_serial = last_audit and last_audit.serial or 0
     local buffered_audit = {}
     for _, item in pairs(audit_recent) do
-        table.insert(buffered_audit, item)
+        buffered_audit[#buffered_audit + 1] = item
     end
     table.sort(buffered_audit, function(a, b)
         return a.serial < b.serial
@@ -131,18 +131,19 @@ function events.initialize()
     prune_space(audit_space, audit_limit)
 end
 
--- 只在核心调用处传入固定摘要和可选操作人。不收集原始异常或密钥。
-function events.add(level, source, message, operator)
+local function write_event_row(s, now, level, source, message, actor)
+    space:replace({ s, now, level, source, message, actor })
+    if s % 64 == 0 then
+        prune_space(space, limit)
+    end
+end
+
+function audit.add(level, source, message, operator)
     local now = math.floor(clock.time() * 1000)
     local actor = optional_str(operator)
     serial = serial + 1
     if space then
-        pcall(function()
-            space:replace({ serial, now, level, source, message, actor })
-            if serial % 64 == 0 then
-                prune_space(space, limit)
-            end
-        end)
+        pcall(write_event_row, serial, now, level, source, message, actor)
         return
     end
     recent[(serial - 1) % limit + 1] = {
@@ -155,8 +156,14 @@ function events.add(level, source, message, operator)
     }
 end
 
--- 结构化安全审计日志，独立空间保存，不被普通运维事件冲刷。
-function events.audit(category, action, opts)
+local function write_audit_row(s, now, cat, act, actor, ip, target, result, detail)
+    audit_space:replace({ s, now, cat, act, actor, ip, target, result, detail })
+    if s % 64 == 0 then
+        prune_space(audit_space, audit_limit)
+    end
+end
+
+function audit.record(category, action, opts)
     if type(category) ~= "string" or category == "" or type(action) ~= "string" or action == "" then
         return
     end
@@ -171,22 +178,7 @@ function events.audit(category, action, opts)
     local detail = type(opts.detail) == "string" and opts.detail:sub(1, 512) or ""
     audit_serial = audit_serial + 1
     if audit_space then
-        pcall(function()
-            audit_space:replace({
-                audit_serial,
-                now,
-                cat,
-                act,
-                actor,
-                ip,
-                target,
-                result,
-                detail,
-            })
-            if audit_serial % 64 == 0 then
-                prune_space(audit_space, audit_limit)
-            end
-        end)
+        pcall(write_audit_row, audit_serial, now, cat, act, actor, ip, target, result, detail)
         return
     end
     audit_recent[(audit_serial - 1) % audit_limit + 1] = {
@@ -202,7 +194,9 @@ function events.audit(category, action, opts)
     }
 end
 
-function events.read_audit(query)
+audit.audit = audit.record
+
+function audit.read_audit(query)
     query = type(query) == "table" and query or {}
     local after = query.after
     if type(after) == "nil" then
@@ -297,7 +291,7 @@ function events.read_audit(query)
     return { first = first, items = items }
 end
 
-function events.read(request)
+function audit.read(request)
     local after = request.after
     if type(after) == "nil" then
         after = 0
@@ -312,14 +306,14 @@ function events.read(request)
         local iter_opts = after > 0 and { iterator = "GT" } or nil
         local key = after > 0 and after or nil
         for _, row in space.index.primary:pairs(key, iter_opts) do
-            table.insert(items, {
+            items[#items + 1] = {
                 serial = row.serial,
                 time = row.time,
                 level = row.level,
                 source = row.source,
                 message = row.message,
                 operator = row.operator,
-            })
+            }
             if #items >= 500 then
                 break
             end
@@ -332,9 +326,9 @@ function events.read(request)
     local first = math.max(1, serial - limit + 1)
     local items = setmetatable({}, { __serialize = "seq" })
     for i = math.max(after + 1, first), serial do
-        table.insert(items, recent[(i - 1) % limit + 1])
+        items[#items + 1] = recent[(i - 1) % limit + 1]
     end
     return { started = started, first = first, items = items }
 end
 
-return events
+return audit

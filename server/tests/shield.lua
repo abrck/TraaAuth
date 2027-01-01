@@ -1,6 +1,6 @@
 -- 服务端安全原语（抗漂移模糊硬件指纹、单 IP 认证防爆破冷却）与 Tarantool 原生二级索引联调测试。
-local apps = require("apps")
-local channel = require("core.channel")
+local apps = require("admin.apps_service")
+local channel = require("realtime.gateway")
 local rt = require("tests.realtime")
 
 local pin = assert(channel.pin)

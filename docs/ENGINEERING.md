@@ -8,7 +8,7 @@
 
 管理员可以在运行中修改页面、配置和 Lua 规则。升级时把当前模板复制到所有软件，会覆盖这些定制。
 
-[创建项目](../server/src/core/projects.lua)时复制模板。之后按软件 ID 加载自己的项目。保存前核对原文和依赖，校验失败时保留上次可用实例。验证时先创建 A，再改模板、创建 B，确认 A 不受影响。详见 [ADR-0001](adr/0001-fully-editable-app-projects.md)。
+[创建项目](../server/src/engine/workspace.lua)时复制模板。之后按软件 ID 加载自己的项目。保存前核对原文和依赖，校验失败时保留上次可用实例。验证时先创建 A，再改模板、创建 B，确认 A 不受影响。详见 [ADR-0001](adr/0001-fully-editable-app-projects.md)。
 
 [项目隔离测试](../server/tests/projects.lua) · [升级前检查](RELEASE.md#升级前检查)
 
@@ -21,13 +21,13 @@
 | 服务器响应晚于窗口切换 | 通过 `HostAdapter` 与 RESTful 客户端严格校验 `traaauth/2` 响应，软件作用域由路径 `:id` 显式隔离 | [协议客户端](../client/src/renderer/src/lib/api/http.ts) |
 | 表格翻页后行号改变 | 勾选与详情按卡密/记录业务标识关联，不按行索引绑定 | [卡密管理](../server/templates/ui/pages/licenses.tsx) |
 | 页面沙箱安全与热更新 | 业务页面运行在严格隔离的 `sandbox="allow-scripts allow-forms"` iframe 中，仅通过 `useTraa()` / `window.traa` 访问当前软件作用域，切走即销毁 | [页面沙箱宿主](../client/src/renderer/src/pages/software/SoftwarePageView.tsx) · [沙箱运行时](../client/src/sandbox/runtime.tsx) |
-| 业务异常含敏感信息 | 公开响应、软件诊断和服务器日志分别控制可见内容 | [错误记录](../server/src/core/events.lua) · [诊断测试](../server/tests/diagnostics.lua) |
+| 业务异常含敏感信息 | 公开响应、软件诊断和服务器日志分别控制可见内容 | [错误记录](../server/src/storage/audit.lua) · [诊断测试](../server/tests/diagnostics.lua) |
 
 ## 为什么授权判断只在 Lua 业务里
 
 每款软件可以有不同的卡密、账密和解绑策略。若桌面、终端和核心各做一次判定，更改策略就需要同步发布多个程序。
 
-[核心](../server/src/core/runtime.lua)负责事务、沙箱限额、作用域和资源生命周期。[业务入口](../server/templates/backend/main.lua)注册管理与终端操作并声明 `permissions`，SDK 负责连接、确认与心跳续验。详见 [ADR-0002](adr/0002-restful-management-api-and-declarative-permissions.md) 与 [ADR-0004](adr/0004-unified-identity-and-entitlement-model.md)。
+[核心](../server/src/engine/runtime.lua)负责事务、沙箱限额、作用域和资源生命周期。[业务入口](../server/templates/backend/main.lua)注册管理与终端操作并声明 `permissions`，SDK 负责连接、确认与心跳续验。详见 [ADR-0002](adr/0002-restful-management-api-and-declarative-permissions.md) 与 [ADR-0004](adr/0004-unified-identity-and-entitlement-model.md)。
 
 接口变更时，同步核对[协议](../server/API.md)与 [C11 SDK](../sdk/c/README.md)。
 

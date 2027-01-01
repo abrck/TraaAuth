@@ -43,7 +43,7 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
         startupServerUrl: info.startupServerUrl,
         systemDark: info.systemDark,
         canRememberCreds: canRemember,
-        savedCredUrls: savedUrls
+        savedCredentialKeys: savedUrls
       }
 
       if (host.isDesktop) {
@@ -192,7 +192,7 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
       } else if (cred === null) {
         await removeAccountCredentials(normalized, nextUser)
       }
-      const savedCredUrls = await host.credentials.listKeys()
+      const savedCredentialKeys = await host.credentials.listKeys()
       const current = get().preferences.servers
       const existing = current.find(
         (s) => serverAccountKey(s.url, s.username) === (prevKey || nextKey)
@@ -209,7 +209,7 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
         const k = serverAccountKey(s.url, s.username)
         return k !== nextKey && k !== prevKey
       })
-      set({ savedCredUrls })
+      set({ savedCredentialKeys })
       await get().updatePreferences({
         servers: [merged, ...others]
       })
@@ -220,7 +220,7 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
       const normalized = normalizeServerUrl(url)
       const targetKey = serverAccountKey(normalized, username)
       await removeAccountCredentials(normalized, username)
-      const savedCredUrls = await host.credentials.listKeys()
+      const savedCredentialKeys = await host.credentials.listKeys()
       const filtered = get().preferences.servers.filter(
         (s) => serverAccountKey(s.url, s.username) !== targetKey
       )
@@ -233,7 +233,7 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
       }
       const wasLast = get().preferences.lastAccountKey === targetKey
       const nextFallback = filtered[0]
-      set({ savedCredUrls })
+      set({ savedCredentialKeys })
       await get().updatePreferences({
         servers: filtered,
         lastAccountKey: wasLast
@@ -248,8 +248,8 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
 
     forgetServerCredentials: async (url, username) => {
       await removeAccountCredentials(url, username)
-      const savedCredUrls = await getHost().credentials.listKeys()
-      set({ savedCredUrls })
+      const savedCredentialKeys = await getHost().credentials.listKeys()
+      set({ savedCredentialKeys })
     },
 
     completeLogin: async ({
@@ -267,7 +267,7 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
       if (!webMode && saveCreds && get().canRememberCreds) {
         await saveAccountCredentials(normalized, saveCreds)
       }
-      const savedCredUrls = webMode ? [] : await host.credentials.listKeys()
+      const savedCredentialKeys = webMode ? [] : await host.credentials.listKeys()
       const targetSoftwareId = apps[0]?.id ?? null
 
       const acctKey = webMode ? '' : serverAccountKey(normalized, user.username)
@@ -286,7 +286,7 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
         currentUser: user,
         brand: brand || 'TraaAuth',
         apps,
-        savedCredUrls,
+        savedCredentialKeys,
         activeSoftwareId: targetSoftwareId,
         expandedSoftwareIds: targetSoftwareId ? [targetSoftwareId] : [],
         softwarePage: DEFAULT_SOFTWARE_PAGE,
@@ -303,7 +303,7 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
       })
 
       if (!webMode && normalized) {
-        const hasSaved = hasSavedCredentialFor(savedCredUrls, normalized, user.username)
+        const hasSaved = hasSavedCredentialFor(savedCredentialKeys, normalized, user.username)
         await get().saveServerRecord({
           url: normalized,
           name: existingServer?.name || serverName,
@@ -354,8 +354,8 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
       if (!isWebMode && saveCreds && canRememberCreds) {
         await saveAccountCredentials(serverUrl, saveCreds)
       }
-      const savedCredUrls = isWebMode ? [] : await getHost().credentials.listKeys()
-      set({ sessionToken: token, currentUser: user, reauthOpen: false, savedCredUrls })
+      const savedCredentialKeys = isWebMode ? [] : await getHost().credentials.listKeys()
+      set({ sessionToken: token, currentUser: user, reauthOpen: false, savedCredentialKeys })
     },
 
     getCallOptions: () => ({

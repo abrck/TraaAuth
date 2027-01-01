@@ -1,6 +1,6 @@
 {
-  "name": "traaauth-desktop",
-  "version": "0.3.1",
+  "name": "traaauth-client",
+  "version": "0.4.0",
   "private": true,
   "description": "TraaAuth 现代桌面管理端（Electron + React + TypeScript）",
   "author": "TraaAuth Contributors <noreply@traaauth.org>",

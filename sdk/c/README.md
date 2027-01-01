@@ -10,7 +10,7 @@ C11 SDK 采用行业标准的 **`stb` / `sokol` 风格纯头文件多模块组�
 - **[Monocypher 4.0.2](https://monocypher.org/)**（`BSD-2-Clause OR CC0-1.0`，已裁剪掉未使用的 Argon2i/BLAKE2b/Elligator）：提供 X25519、Ed25519、RFC 8439 ChaCha20-Poly1305 AEAD、SHA-512 与内存擦除。
 - **[Cesanta mjson 1.2.7](https://github.com/cesanta/mjson)**（`MIT`）：零堆分配 JSONPath 解析与 `%Q` 格式化输出。
 
-内部按内聚职责拆分为 5 个实现模块：[`platform.h`](include/traaauth/platform.h)、[`crypto.h`](include/traaauth/crypto.h)、[`net.h`](include/traaauth/net.h)、[`fingerprint.h`](include/traaauth/fingerprint.h) 与 [`client.h`](include/traaauth/client.h)。
+内部按内聚职责拆分为 6 个实现模块：[`platform.h`](include/traaauth/platform.h)、[`crypto.h`](include/traaauth/crypto.h)、[`json.h`](include/traaauth/json.h)、[`net.h`](include/traaauth/net.h)、[`fingerprint.h`](include/traaauth/fingerprint.h) 与 [`client.h`](include/traaauth/client.h)。
 
 ## 协议与跨平台支持
 

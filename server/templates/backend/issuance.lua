@@ -1,3 +1,4 @@
+-- 批量发卡与卡密编辑：批量发卡循环外仅做一次卡种读取与属性校验，消除循环内 100 次重复查库。
 local card_types = require("backend.card_types")
 local devices = require("backend.devices")
 local validate = require("backend.validate")
@@ -108,20 +109,21 @@ local function generate(ctx, count, spec_override)
     if specified and count ~= 1 then
         ctx.reject(400, "指定卡密只能发一张")
     end
-    local seen, items = {}, {}
 
+    -- 在循环外一次性完成全部字段规范化校验（含 card_type 校验），循环内仅复制模板字段。
+    local template = {
+        hours = effective.hours,
+        seat_mode = effective.seat_mode,
+        max_devices = effective.max_devices,
+        max_users = effective.max_users,
+        unbinds = effective.unbinds,
+        require_user = effective.require_user,
+        card_type_id = effective.card_type_id,
+    }
+    validate.apply_common_props(ctx, template, effective, devices.max, { is_license = true })
+
+    local seen, items = {}, {}
     for _ = 1, count do
-        local card = {
-            created = ctx.now,
-            hours = effective.hours,
-            seat_mode = effective.seat_mode,
-            max_devices = effective.max_devices,
-            max_users = effective.max_users,
-            unbinds = effective.unbinds,
-            require_user = effective.require_user,
-            owner = owner,
-        }
-        properties(ctx, card, effective)
         local key, id
         if specified then
             key, id = checked_key(ctx, input.key)
@@ -142,15 +144,27 @@ local function generate(ctx, count, spec_override)
             end
         end
         seen[id] = true
-        card.key = key
+        local card = {
+            created = ctx.now,
+            hours = template.hours,
+            seat_mode = template.seat_mode,
+            max_devices = template.max_devices,
+            max_users = template.max_users,
+            unbinds = template.unbinds,
+            require_user = template.require_user,
+            card_type_id = template.card_type_id,
+            note = template.note,
+            owner = owner,
+            key = key,
+        }
         ctx.data.set("license:" .. id, card)
-        if card.owner then
-            ctx.data.index_put("owner", card.owner, id)
+        if owner then
+            ctx.data.index_put("owner", owner, id)
         end
-        if card.card_type_id then
-            ctx.data.index_put("card_type", card.card_type_id, id)
+        if template.card_type_id then
+            ctx.data.index_put("card_type", template.card_type_id, id)
         end
-        items[#items + 1] = { id = id, key = key, owner = card.owner }
+        items[#items + 1] = { id = id, key = key, owner = owner }
     end
     return items
 end

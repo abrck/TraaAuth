@@ -1,8 +1,9 @@
+-- 实时心跳挑战（push）与客户端续验确认（confirm）。
 local sessions = require("backend.sessions")
 
-local calls = {}
+local heartbeat = {}
 
-function calls.push(ctx)
+function heartbeat.push(ctx)
     local slot, live = sessions.check(ctx)
     local info = live.info
     local remaining = info.deadline - ctx.now
@@ -28,7 +29,7 @@ function calls.push(ctx)
     }
 end
 
-function calls.confirm(ctx)
+function heartbeat.confirm(ctx)
     local slot, live = sessions.check(ctx)
     if type(ctx.input.challenge) ~= "string" or live.challenge ~= ctx.input.challenge then
         ctx.reject(409, "验证请求无效或已处理")
@@ -45,4 +46,4 @@ function calls.confirm(ctx)
     return { valid_for = math.min(lease_timeout, (expires or math.huge) - ctx.now) }
 end
 
-return calls
+return heartbeat

@@ -1,8 +1,11 @@
+-- 管理端身份认证、成员管理与 RBAC 权限服务（admin_users / admin_sessions）。
 local digest = require("digest")
 local clock = require("clock")
 local fio = require("fio")
 local log = require("log")
-local events = require("core.events")
+local crypto = require("infra.crypto")
+local schema = require("infra.schema")
+local audit = require("storage.audit")
 
 local auth = {}
 
@@ -10,6 +13,7 @@ local users_space
 local sessions_space
 local setup_token
 local setup_token_strict = false
+local user_cache = {}
 
 local SESSION_TTL = 7 * 86400
 local PBKDF2_ITERATIONS = 100000
@@ -26,14 +30,8 @@ local function now_sec()
     return math.floor(clock.realtime())
 end
 
-local function hex_encode(bytes)
-    return (bytes:gsub(".", function(c)
-        return string.format("%02x", c:byte())
-    end))
-end
-
 local function random_hex(n)
-    return hex_encode(digest.urandom(n))
+    return digest.urandom(n):hex()
 end
 
 local function sha256_hex(value)
@@ -41,7 +39,7 @@ local function sha256_hex(value)
 end
 
 local function hash_password(password, salt)
-    return hex_encode(digest.pbkdf2(password, salt, PBKDF2_ITERATIONS, 32))
+    return digest.pbkdf2(password, salt, PBKDF2_ITERATIONS, 32):hex()
 end
 
 local function is_loopback(ip)
@@ -61,21 +59,7 @@ local function read_secret_env(value_env, file_env)
     return os.getenv(value_env)
 end
 
-local function constant_equal(left, right)
-    if type(left) ~= "string" or type(right) ~= "string" then
-        return false
-    end
-    local diff = 0
-    local length = math.max(#left, #right)
-    for i = 1, length do
-        local a = left:byte(i) or 0
-        local b = right:byte(i) or 0
-        if a ~= b then
-            diff = diff + 1
-        end
-    end
-    return diff == 0 and #left == #right
-end
+local constant_equal = crypto.equal
 
 local function validate_username(raw)
     if type(raw) ~= "string" then
@@ -142,7 +126,7 @@ local function normalize_permissions(role, raw)
         for _, id in ipairs(raw.app_ids) do
             if type(id) == "string" and #id > 0 and #id <= 64 and not seen[id] then
                 seen[id] = true
-                table.insert(out.app_ids, id)
+                out.app_ids[#out.app_ids + 1] = id
                 if #out.app_ids >= 200 then
                     break
                 end
@@ -200,6 +184,9 @@ function auth.can_access_app(session, app_id)
     if perms.all_apps then
         return true
     end
+    if session.app_id_set then
+        return session.app_id_set[app_id] == true
+    end
     if type(perms.app_ids) == "table" then
         for _, id in ipairs(perms.app_ids) do
             if id == app_id then
@@ -208,6 +195,35 @@ function auth.can_access_app(session, app_id)
         end
     end
     return false
+end
+
+local function cached_user_view(user_id)
+    local entry = user_cache[user_id]
+    if entry then
+        return entry
+    end
+    local user = users_space:get(user_id)
+    if not user then
+        return nil
+    end
+    local projected = project_user(user)
+    local app_set = {}
+    if type(projected.permissions.app_ids) == "table" then
+        for _, id in ipairs(projected.permissions.app_ids) do
+            app_set[id] = true
+        end
+    end
+    entry = {
+        enabled = user.enabled,
+        user_id = user.id,
+        username = user.username,
+        role = user.role,
+        permissions = projected.permissions,
+        app_id_set = app_set,
+        user = projected,
+    }
+    user_cache[user_id] = entry
+    return entry
 end
 
 local function active_owner_count(exclude_id)
@@ -224,24 +240,25 @@ local function revoke_user_sessions(user_id, keep_token_hash)
     local to_delete = {}
     for _, s in sessions_space.index.user_id:pairs(user_id) do
         if s.token_hash ~= keep_token_hash then
-            table.insert(to_delete, s.token_hash)
+            to_delete[#to_delete + 1] = s.token_hash
         end
     end
-    for _, key in ipairs(to_delete) do
-        sessions_space:delete(key)
+    for i = 1, #to_delete do
+        sessions_space:delete(to_delete[i])
     end
 end
 
 local function prune_expired_sessions()
     local now = now_sec()
     local expired = {}
-    for _, s in sessions_space:pairs() do
-        if s.expires_at <= now then
-            table.insert(expired, s.token_hash)
+    for _, s in sessions_space.index.expires_at:pairs(now, { iterator = "LE" }) do
+        expired[#expired + 1] = s.token_hash
+        if #expired >= 256 then
+            break
         end
     end
-    for _, key in ipairs(expired) do
-        sessions_space:delete(key)
+    for i = 1, #expired do
+        sessions_space:delete(expired[i])
     end
 end
 
@@ -257,20 +274,15 @@ function auth.initialize()
         { name = "updated_at", type = "unsigned" },
         { name = "permissions", type = "map", is_nullable = true },
     }
-    users_space = box.space.admin_users
+    users_space = schema.assert_space("admin_users", {
+        temporary = false,
+        format = users_format,
+    })
     if not users_space then
         users_space = box.schema.space.create("admin_users", {
             engine = "memtx",
             format = users_format,
         })
-    else
-        local unsupported = "不支持此 admin_users 格式，请使用原版本打开备份"
-        assert(users_space.engine == "memtx" and users_space.temporary == false, unsupported)
-        local saved = users_space:format()
-        assert(#saved == #users_format, unsupported)
-        for i, field in ipairs(users_format) do
-            assert(saved[i].name == field.name and saved[i].type == field.type, unsupported)
-        end
     end
     users_space:create_index("primary", { parts = { "id" }, if_not_exists = true })
     users_space:create_index(
@@ -297,10 +309,13 @@ function auth.initialize()
         "user_id",
         { parts = { "user_id" }, unique = false, if_not_exists = true }
     )
-
+    sessions_space:create_index(
+        "expires_at",
+        { parts = { "expires_at" }, unique = false, if_not_exists = true }
+    )
+    user_cache = {}
     prune_expired_sessions()
 
-    -- 若尚无管理员且提供了环境变量/秘钥文件，自动初始化首个超级管理员。
     setup_token = nil
     setup_token_strict = false
     if users_space:len() == 0 then
@@ -371,12 +386,8 @@ function auth.reset_password_cli(username_raw, password_raw)
         })
         revoke_user_sessions(row.id)
     end)
-    events.add(
-        "警告",
-        "认证",
-        "通过本机 CLI 重置了管理员密码：" .. row.username,
-        "cli"
-    )
+    user_cache[row.id] = nil
+    audit.add("警告", "认证", "通过本机 CLI 重置了管理员密码：" .. row.username, "cli")
     return row.username
 end
 
@@ -443,8 +454,8 @@ function auth.setup(username_raw, password_raw, ip, provided_token)
     end
     setup_token = nil
     setup_token_strict = false
-    events.add("信息", "认证", "首个超级管理员已初始化")
-    events.audit("auth", "setup", {
+    audit.add("信息", "认证", "首个超级管理员已初始化")
+    audit.record("auth", "setup", {
         actor = username,
         ip = ip,
         target = row.id,
@@ -469,8 +480,8 @@ function auth.login(username_raw, password_raw, ip)
     local row = users_space.index.username:get(username)
     if not row then
         hash_password(password_raw, "00000000000000000000000000000000")
-        events.add("警告", "认证", "管理端登录校验未通过")
-        events.audit("auth", "login", {
+        audit.add("警告", "认证", "管理端登录校验未通过")
+        audit.record("auth", "login", {
             actor = username ~= "" and username or nil,
             ip = ip,
             result = "failure",
@@ -480,8 +491,8 @@ function auth.login(username_raw, password_raw, ip)
     end
     local computed = hash_password(password_raw, row.salt)
     if not constant_equal(computed, row.password_hash) then
-        events.add("警告", "认证", "管理端登录校验未通过")
-        events.audit("auth", "login", {
+        audit.add("警告", "认证", "管理端登录校验未通过")
+        audit.record("auth", "login", {
             actor = row.username,
             ip = ip,
             target = row.id,
@@ -491,7 +502,7 @@ function auth.login(username_raw, password_raw, ip)
         return nil, 401, "用户名或密码错误"
     end
     if not row.enabled then
-        events.audit("auth", "login", {
+        audit.record("auth", "login", {
             actor = row.username,
             ip = ip,
             target = row.id,
@@ -502,8 +513,8 @@ function auth.login(username_raw, password_raw, ip)
     end
     prune_expired_sessions()
     local token, expires_at = create_session(row)
-    events.add("信息", "认证", "成员 " .. row.username .. " 已登录")
-    events.audit("auth", "login", {
+    audit.add("信息", "认证", "成员 " .. row.username .. " 已登录")
+    audit.record("auth", "login", {
         actor = row.username,
         ip = ip,
         target = row.id,
@@ -531,22 +542,22 @@ function auth.verify_token(raw_token)
         sessions_space:delete(token_hash)
         return nil
     end
-    local user = users_space:get(session.user_id)
-    if not user or not user.enabled then
+    local entry = cached_user_view(session.user_id)
+    if not entry or not entry.enabled then
         sessions_space:delete(token_hash)
         return nil
     end
     if session.expires_at - now < SESSION_TTL / 2 then
         sessions_space:update(token_hash, { { "=", 6, now + SESSION_TTL } })
     end
-    local projected = project_user(user)
     return {
         token_hash = token_hash,
-        user_id = user.id,
-        username = user.username,
-        role = user.role,
-        permissions = projected.permissions,
-        user = projected,
+        user_id = entry.user_id,
+        username = entry.username,
+        role = entry.role,
+        permissions = entry.permissions,
+        app_id_set = entry.app_id_set,
+        user = entry.user,
     }
 end
 
@@ -563,7 +574,7 @@ function auth.list_users(session)
     end
     local list = setmetatable({}, { __serialize = "seq" })
     for _, row in users_space.index.username:pairs() do
-        table.insert(list, project_user(row))
+        list[#list + 1] = project_user(row)
     end
     return { items = list }
 end
@@ -601,8 +612,8 @@ function auth.create_user(session, input, ip)
         now,
         perms,
     })
-    events.add("信息", "成员", "已创建成员账号 " .. username, session.username)
-    events.audit("admin", "create", {
+    audit.add("信息", "成员", "已创建成员账号 " .. username, session.username)
+    audit.record("admin", "create", {
         actor = session.username,
         ip = ip,
         target = username,
@@ -669,16 +680,17 @@ function auth.update_user(session, input, ip)
         now_sec(),
         next_perms,
     })
+    user_cache[target.id] = nil
     if revoke_all then
         revoke_user_sessions(target.id, target.id == session.user_id and session.token_hash or nil)
     end
-    events.add(
+    audit.add(
         "信息",
         "成员",
         "已更新成员 " .. target.username .. " 的配置或权限",
         session.username
     )
-    events.audit("admin", "update", {
+    audit.record("admin", "update", {
         actor = session.username,
         ip = ip,
         target = target.username,
@@ -708,8 +720,9 @@ function auth.delete_user(session, input, ip)
     end
     revoke_user_sessions(target.id)
     users_space:delete(target.id)
-    events.add("信息", "成员", "已删除成员账号 " .. target.username, session.username)
-    events.audit("admin", "delete", {
+    user_cache[target.id] = nil
+    audit.add("信息", "成员", "已删除成员账号 " .. target.username, session.username)
+    audit.record("admin", "delete", {
         actor = session.username,
         ip = ip,
         target = target.username,
@@ -733,7 +746,7 @@ function auth.change_password(session, input, ip)
     if
         not constant_equal(hash_password(input.current_password, target.salt), target.password_hash)
     then
-        events.audit("auth", "change_password", {
+        audit.record("auth", "change_password", {
             actor = target.username,
             ip = ip,
             target = target.username,
@@ -758,14 +771,10 @@ function auth.change_password(session, input, ip)
         now_sec(),
         normalize_permissions(target.role, target.permissions),
     })
+    user_cache[target.id] = nil
     revoke_user_sessions(target.id, session.token_hash)
-    events.add(
-        "信息",
-        "认证",
-        "成员 " .. target.username .. " 修改了登录密码",
-        target.username
-    )
-    events.audit("auth", "change_password", {
+    audit.add("信息", "认证", "成员 " .. target.username .. " 修改了登录密码", target.username)
+    audit.record("auth", "change_password", {
         actor = target.username,
         ip = ip,
         target = target.username,

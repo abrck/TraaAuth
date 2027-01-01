@@ -13,13 +13,13 @@ export type SettingsTabId = 'general' | 'account' | 'servers' | 'about'
 
 export type SystemPageId = 'system:members' | 'system:logs'
 
-export type SoftwarePageId =
+export type WorkspacePageId =
   | 'resources'
   | 'diagnostics'
   | SystemPageId
   | `page:${string}`
 
-export function isSystemPage(page: SoftwarePageId): page is SystemPageId {
+export function isSystemPage(page: WorkspacePageId): page is SystemPageId {
   return page === 'system:members' || page === 'system:logs'
 }
 
@@ -33,7 +33,7 @@ export interface PendingResourceTarget {
 
 export interface NavEntry {
   activeSoftwareId: string | null
-  softwarePage: SoftwarePageId
+  softwarePage: WorkspacePageId
 }
 
 export interface AppDataState {
@@ -44,7 +44,7 @@ export interface AppDataState {
   startupServerUrl: string | null
   systemDark: boolean
   canRememberCreds: boolean
-  savedCredUrls: string[]
+  savedCredentialKeys: string[]
   preferences: HostPreferences
 
   webNeedsSetup: boolean
@@ -60,7 +60,7 @@ export interface AppDataState {
   apps: SoftwareSummary[]
   activeSoftwareId: string | null
   expandedSoftwareIds: string[]
-  softwarePage: SoftwarePageId
+  softwarePage: WorkspacePageId
   navHistory: NavEntry[]
   navIndex: number
   pageFilters: Record<string, Record<string, string>>
@@ -115,9 +115,9 @@ export interface WorkspaceActions {
   refreshApps: () => Promise<SoftwareSummary[]>
   updateAppSummary: (app: SoftwareSummary) => void
   removeAppSummary: (id: string) => void
-  enterSoftware: (id: string, page?: SoftwarePageId) => void
+  enterSoftware: (id: string, page?: WorkspacePageId) => void
   toggleSoftwareExpanded: (id: string) => void
-  setSoftwarePage: (page: SoftwarePageId, filters?: Record<string, string>) => void
+  setSoftwarePage: (page: WorkspacePageId, filters?: Record<string, string>) => void
   navigateBack: () => void
   navigateForward: () => void
   setPageFilter: (page: string, key: string, value: string) => void

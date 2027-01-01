@@ -1,17 +1,17 @@
--- 在空白服务端测试目录运行，依次传入 first-login 和 sdk-parallel 的绝对路径。
+-- 在空白服务端测试目录运行，依次传入 example-login 和 sdk-parallel 的绝对路径。
 local fio = require("fio")
 local fiber = require("fiber")
 local popen = require("popen")
-local exe = assert(arg[1], "请指定 first-login 路径")
+local exe = assert(arg[1], "请指定 example-login 路径")
 local parallel = assert(arg[2], "请指定 sdk-parallel 路径")
 assert(not fio.stat("resources") and fio.mkdir("data"))
 box.cfg({ app_threads = 2, memtx_dir = "data", wal_dir = "data", vinyl_dir = "data", log_level = 3 })
-require("core.store").initialize()
-require("core.channel").initialize()
-local projects = require("core.projects")
+require("storage.apps_store").initialize()
+require("realtime.gateway").initialize()
+local projects = require("engine.workspace")
 projects.initialize()
-local apps = require("apps")
-require("core.http").start_public("127.0.0.1", 8081, apps)
+local apps = require("admin.apps_service")
+require("realtime.gateway").start("127.0.0.1", 8081, apps)
 local app = assert(apps.create("C11", {
     description = "",
     verify_interval = 1,
@@ -23,12 +23,12 @@ local source = old:gsub(
     "public = {",
     [[public = {
         echo = function(ctx)
-            sessions.check(ctx)
+            require("backend.sessions").check(ctx)
             if ctx.input.deny == 1 then ctx.reject(403, ctx.input.value) end
             return {value=ctx.input.value}
         end,
         whoami = function(ctx)
-            local _, live = sessions.check(ctx)
+            local _, live = require("backend.sessions").check(ctx)
             return {id=live.info.id}
         end,]]
 )
@@ -43,7 +43,7 @@ local opts = {
         TRAAUTH_APP_ID = app.id,
         TRAAUTH_DEVICE_ID = "sdk-c-test",
         TRAAUTH_URL = "http://127.0.0.1:8081",
-        TRAAUTH_PUBLIC_KEY = require("core.channel").pin,
+        TRAAUTH_PUBLIC_KEY = require("realtime.gateway").pin,
     },
 }
 local function rejected(action, expected)

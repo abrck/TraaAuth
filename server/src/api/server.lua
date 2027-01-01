@@ -1,14 +1,15 @@
+-- 管理端 HTTP 服务器：统一 JSON 响应包装、Bearer/Cookie 认证与内存预加载同源 WebUI 托管。
 local server = require("http.server")
 local json = require("json")
 local log = require("log")
 local fio = require("fio")
-local events = require("core.events")
-local channel = require("core.channel")
-local threads = require("threads")
-local socket = require("socket")
+local digest = require("digest")
 local clock = require("clock")
+local audit = require("storage.audit")
+local auth = require("admin.auth")
 
 local http = {}
+local static_cache = {}
 
 local SESSION_COOKIE = "traa_session"
 
@@ -85,7 +86,7 @@ function http.reply(handler, request)
     local ok, result, status, reason, extra_headers = pcall(handler, request)
     if not ok then
         log.error("请求处理失败: %s", tostring(result))
-        events.add("错误", "请求", "请求处理失败")
+        audit.add("错误", "请求", "请求处理失败")
         return http.response(500, { error = "服务端处理失败" })
     end
     if not result then
@@ -96,6 +97,13 @@ function http.reply(handler, request)
         )
     end
     return http.response(200, { protocol = "traaauth/2", data = result }, extra_headers)
+end
+
+-- 路由注册期一次性包装处理器，避免每请求新建匿名闭包。
+function http.handle(handler)
+    return function(request)
+        return http.reply(handler, request)
+    end
 end
 
 function http.extract_token(request)
@@ -128,14 +136,14 @@ function http.session_cookie(request, value, max_age)
         "Max-Age=" .. tostring(max_age),
     }
     if proto == "https" then
-        table.insert(parts, "Secure")
+        parts[#parts + 1] = "Secure"
     end
     return table.concat(parts, "; ")
 end
 
 function http.authenticate(request)
     local token = http.extract_token(request)
-    local session = require("core.auth").verify_token(token)
+    local session = auth.verify_token(token)
     if not session then
         return nil, 401, "登录已失效，请重新登录"
     end
@@ -174,7 +182,56 @@ function http.query_int(request, name)
     return n
 end
 
-local function read_static_file(web_root, req_path)
+local function preload_static_tree(web_root)
+    static_cache = {}
+    if not web_root then
+        return
+    end
+    local function walk(dir, prefix)
+        local entries = fio.listdir(dir)
+        if not entries then
+            return
+        end
+        for _, name in ipairs(entries) do
+            local full = dir .. "/" .. name
+            local rel = prefix .. "/" .. name
+            local stat = fio.lstat(full)
+            if stat then
+                if stat:is_dir() then
+                    walk(full, rel)
+                elseif stat:is_reg() and stat.size <= 8 * 1024 * 1024 then
+                    local fh = fio.open(full, { "O_RDONLY" })
+                    if fh then
+                        local body = fh:read(stat.size)
+                        fh:close()
+                        if body then
+                            local ext = (rel:match("%.([A-Za-z0-9]+)$") or ""):lower()
+                            local content_type = MIME_TYPES[ext] or "application/octet-stream"
+                            local cache_control = rel:sub(1, 8) == "/assets/"
+                                    and "public, max-age=31536000, immutable"
+                                or "no-cache"
+                            local etag = '"' .. digest.sha256_hex(body):sub(1, 16) .. '"'
+                            static_cache[rel] = {
+                                etag = etag,
+                                headers = {
+                                    ["content-type"] = content_type,
+                                    ["cache-control"] = cache_control,
+                                    ["etag"] = etag,
+                                    ["x-content-type-options"] = "nosniff",
+                                    ["x-frame-options"] = "DENY",
+                                },
+                                body = body,
+                            }
+                        end
+                    end
+                end
+            end
+        end
+    end
+    walk(web_root, "")
+end
+
+local function read_static_file(web_root, req_path, if_none_match)
     if not web_root then
         return nil
     end
@@ -185,47 +242,24 @@ local function read_static_file(web_root, req_path)
     if clean:find("\0", 1, true) or clean:find("\\", 1, true) or clean:find("..", 1, true) then
         return nil
     end
-    local candidate = fio.abspath(web_root .. clean)
-    local prefix = web_root:sub(-1) == "/" and web_root or (web_root .. "/")
-    if candidate:sub(1, #prefix) ~= prefix then
+    local item = static_cache[clean]
+    if not item and (clean:match("/[^/%.]+$") or clean == "/index.html") then
+        item = static_cache["/index.html"]
+    end
+    if not item then
         return nil
     end
-    local stat = fio.lstat(candidate)
-    if not stat or not stat:is_reg() then
-        -- 对无扩展名的 SPA 前端路径回退至 index.html
-        if clean:match("/[^/%.]+$") or clean == "/index.html" then
-            candidate = fio.abspath(web_root .. "/index.html")
-            stat = fio.lstat(candidate)
-            if not stat or not stat:is_reg() then
-                return nil
-            end
-            clean = "/index.html"
-        else
-            return nil
-        end
+    if if_none_match and if_none_match == item.etag then
+        return {
+            status = 304,
+            headers = item.headers,
+            body = "",
+        }
     end
-    local fh = fio.open(candidate, { "O_RDONLY" })
-    if not fh then
-        return nil
-    end
-    local body = fh:read(stat.size)
-    fh:close()
-    if not body then
-        return nil
-    end
-    local ext = (clean:match("%.([A-Za-z0-9]+)$") or ""):lower()
-    local content_type = MIME_TYPES[ext] or "application/octet-stream"
-    local cache_control = clean:sub(1, 8) == "/assets/" and "public, max-age=31536000, immutable"
-        or "no-cache"
     return {
         status = 200,
-        headers = {
-            ["content-type"] = content_type,
-            ["cache-control"] = cache_control,
-            ["x-content-type-options"] = "nosniff",
-            ["x-frame-options"] = "DENY",
-        },
-        body = body,
+        headers = item.headers,
+        body = item.body,
     }
 end
 
@@ -234,18 +268,19 @@ local function register_routes(listener, web_root)
         return http.response(200, { ok = true })
     end)
 
-    require("routes.auth").register(listener, http)
-    require("routes.system").register(listener, http)
-    require("routes.files").register(listener, http)
-    require("routes.apps").register(listener, http)
+    require("api.routes.auth").register(listener, http)
+    require("api.routes.system").register(listener, http)
+    require("api.routes.workspace").register(listener, http)
+    require("api.routes.apps").register(listener, http)
 
     if web_root then
+        preload_static_tree(web_root)
         local function serve_web(request)
             local path = request.path or "/"
             if path:sub(1, 5) == "/api/" or path == "/health" then
                 return http.response(404, { error = "接口不存在" })
             end
-            local res = read_static_file(web_root, path)
+            local res = read_static_file(web_root, path, request.headers["if-none-match"])
             if not res then
                 return http.response(404, { error = "资源不存在" })
             end
@@ -259,78 +294,6 @@ local function register_routes(listener, web_root)
         listener:route({ path = "/*path", method = "GET" }, serve_web)
         listener:route({ path = "/*path", method = "HEAD" }, serve_web)
     end
-end
-
-local function valid_ip(value)
-    if type(value) ~= "string" then
-        return false
-    end
-    if value:match("^%d+%.%d+%.%d+%.%d+$") then
-        for part in value:gmatch("%d+") do
-            if #part > 3 or tonumber(part) > 255 then
-                return false
-            end
-        end
-        return true
-    end
-    if #value > 45 or not value:find(":", 1, true) or not value:match("^[%x:%.]+$") then
-        return false
-    end
-    local _, doubled = value:gsub("::", "")
-    return doubled <= 1
-end
-
-function http.start_public(host, port, apps)
-    channel.bind(apps)
-    threads.eval("app", [[require('core.http').listen_public(...)]], { host, port })
-    log.info("TraaAuth 软件接口正在监听 %s:%d", host, port)
-    events.add("信息", "网络", "软件接口已启动")
-end
-
-function http.listen_public(host, port)
-    channel.offer()
-    local proxy = os.getenv("TRAAUTH_TRUSTED_PROXY")
-    local function invoke(_, request)
-        if request.method == "GET" and request.path == "/health" then
-            return http.response(200, { ok = true })
-        end
-        if request.method ~= "GET" or request.path ~= "/api/realtime" then
-            return http.response(404, { error = "接口不存在" })
-        end
-        local headers = request.headers
-        if
-            (headers.upgrade or ""):lower() ~= "traaauth/3"
-            or not ("," .. (headers.connection or ""):lower() .. ","):match(",%s*upgrade%s*,")
-            or headers["transfer-encoding"]
-            or tonumber(headers["content-length"] or "0") ~= 0
-        then
-            return http.response(400, { error = "请升级实时连接" })
-        end
-        local peer = request.peer or {}
-        local client = { ip = peer.host }
-        if proxy and proxy ~= "" and peer.host == proxy then
-            local forwarded = request.headers["x-real-ip"]
-            if type(forwarded) == "string" and valid_ip(forwarded) then
-                client.ip = forwarded
-            end
-        end
-        channel.serve(request.s, client)
-        return server.DETACHED
-    end
-    local listener = server.new(host, port, {
-        log_requests = false,
-        handler = invoke,
-        idle_timeout = 20,
-    })
-    listener.tcp_server_f = function(address, number, options)
-        options.prepare = function(sock)
-            assert(sock:setsockopt("SOL_SOCKET", "SO_REUSEADDR", true))
-            assert(sock:setsockopt("SOL_SOCKET", "SO_REUSEPORT", true))
-            return 4096
-        end
-        return socket.tcp_server(address, number, options)
-    end
-    assert(listener:start())
 end
 
 local function resolve_web_root()
@@ -351,10 +314,10 @@ function http.start(host, port)
     assert(listener:start())
     if web_root then
         log.info("TraaAuth 管理接口与 WebUI 正在监听 %s:%d (%s)", host, port, web_root)
-        events.add("信息", "网络", "TCP 管理接口与 WebUI 已启动")
+        audit.add("信息", "网络", "TCP 管理接口与 WebUI 已启动")
     else
         log.info("TraaAuth 管理接口正在监听 %s:%d", host, port)
-        events.add("信息", "网络", "TCP 管理接口已启动")
+        audit.add("信息", "网络", "TCP 管理接口已启动")
     end
 end
 

@@ -4,9 +4,9 @@ local clock = require("clock")
 assert(not fio.stat("data") and not fio.stat("resources"), "请使用空白测试目录")
 assert(fio.mkdir("data"))
 box.cfg({ memtx_dir = "data", wal_dir = "data", vinyl_dir = "data" })
-require("core.store").initialize()
-require("core.projects").initialize()
-local apps = require("apps")
+require("storage.apps_store").initialize()
+require("engine.workspace").initialize()
+local apps = require("admin.apps_service")
 
 local function create(name)
     return assert(apps.create(name, {
@@ -43,7 +43,7 @@ do
     local ct16 =
         assert(invoke(app, "save_card_type", { name = "16设备卡", max_devices = 16 })).item
     local card = assert(invoke(app, "issue", { card_type_id = ct16.id }))
-    local runtime = require("core.runtime")
+    local runtime = require("engine.runtime")
     local started, waits, lowest = {}, {}, math.huge
     for i = 1, 16 do
         started[i] = { session = login(app, card, "client-" .. i), at = clock.time() }
@@ -163,7 +163,7 @@ print("Dual devices, targeted verify renewal, logout, disconnect, isolation veri
 
 -- 稳态验证的频率优化：verify 帧带回等待计划，确认的唤醒携带下一次间隔。
 do
-    local runtime = require("core.runtime")
+    local runtime = require("engine.runtime")
     local app = create("Pacing")
     local pacing_card = assert(invoke(app, "issue", { card_type_id = "permanent" }))
     local session = login(app, pacing_card, "pacing")
@@ -202,7 +202,7 @@ end
 -- 卡密先到期后，概览、卡密、会话、设备与终端结果一致。
 local c = create("Session C")
 local short = assert(invoke(c, "issue", { card_type_id = "month" }))
-local records = require("core.data").open(c.id, clock.time())
+local records = require("storage.app_kv").open(c.id, clock.time())
 local record = assert(records.get("license:" .. short.id))
 record.activated = math.floor(clock.time())
 record.expires = record.activated + 2

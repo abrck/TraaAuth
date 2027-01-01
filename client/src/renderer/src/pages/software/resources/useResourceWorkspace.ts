@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import { getHost } from '@/host'
 import {
   ApiError,
@@ -11,7 +12,9 @@ import {
   saveResourceFile,
   uploadResourceChunked
 } from '@/lib/api'
+import { bytesToBase64 } from '@/lib/format'
 import {
+  clearSoftwareUiCache,
   discoverSoftwarePagePaths,
   isUiSourceFile,
   parseSoftwarePageMeta,
@@ -60,7 +63,17 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
     setSoftwarePages,
     bumpUiSourcesRevision,
     setDirtyCount
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      getCallOptions: s.getCallOptions,
+      updateAppSummary: s.updateAppSummary,
+      pendingResourceTarget: s.pendingResourceTarget,
+      clearPendingResourceTarget: s.clearPendingResourceTarget,
+      setSoftwarePages: s.setSoftwarePages,
+      bumpUiSourcesRevision: s.bumpUiSourcesRevision,
+      setDirtyCount: s.setDirtyCount
+    }))
+  )
 
   const rootPrefix = `/resources/${appId}/`
 
@@ -84,9 +97,14 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [debouncedDrafts, setDebouncedDrafts] = useState<Record<string, string>>({})
 
-  const refreshPagesIndex = useCallback(
-    async (nextEntries: string[]) => {
+  const applyPagesFromSnapshot = useCallback(
+    async (nextEntries: string[], uiFiles?: Record<string, string>) => {
       const paths = discoverSoftwarePagePaths(appId, nextEntries)
+      if (uiFiles && typeof uiFiles === 'object') {
+        const metas = paths.map((p) => parseSoftwarePageMeta(appId, p, uiFiles[p] || ''))
+        setSoftwarePages(appId, sortSoftwarePages(metas))
+        return
+      }
       const metas = await Promise.all(
         paths.map(async (p) => {
           try {
@@ -105,17 +123,20 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
   const loadTree = useCallback(async () => {
     setTreeLoading(true)
     try {
-      const snap = await fetchAppFiles(getCallOptions(), appId, { index_only: true })
+      const snap = await fetchAppFiles(getCallOptions(), appId, {
+        index_only: true,
+        include_ui: true
+      })
       const nextEntries = Array.isArray(snap.entries) ? snap.entries : []
       setEntries(nextEntries)
       setProjectError(snap.project_error || null)
-      void refreshPagesIndex(nextEntries)
+      void applyPagesFromSnapshot(nextEntries, snap.ui_files)
     } catch (err) {
       toast.error(err instanceof ApiError ? err.message : '加载资源目录失败')
     } finally {
       setTreeLoading(false)
     }
-  }, [getCallOptions, appId, refreshPagesIndex])
+  }, [getCallOptions, appId, applyPagesFromSnapshot])
 
   useEffect(() => {
     setTabs([])
@@ -321,8 +342,9 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
       )
       if (res.app) updateAppSummary(res.app)
       if (isUiSourceFile(appId, activeTab.path)) {
+        clearSoftwareUiCache(appId)
         bumpUiSourcesRevision()
-        void refreshPagesIndex(entries)
+        void loadTree()
         toast.success('已保存并热刷新')
       } else {
         toast.success('已保存并动态生效')
@@ -370,9 +392,7 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
       }
       try {
         const bytes = new Uint8Array(await file.arrayBuffer())
-        let bin = ''
-        for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i])
-        await uploadBase64ToDir(file.name, btoa(bin), targetDir)
+        await uploadBase64ToDir(file.name, bytesToBase64(bytes), targetDir)
       } catch (err) {
         toast.error(err instanceof ApiError ? err.message : `上传 ${file.name} 失败`)
       }

@@ -1,5 +1,5 @@
-local apps = require("apps")
-local projects = require("core.projects")
+local apps = require("admin.apps_service")
+local projects = require("engine.workspace")
 local json = require("json")
 
 -- 验证 GET /api/login 返回品牌与初始化状态、匿名管理端点拒绝以及软件页面隔离。

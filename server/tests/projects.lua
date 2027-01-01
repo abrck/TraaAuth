@@ -1,6 +1,6 @@
-local apps = require("apps")
-local projects = require("core.projects")
-local runtime = require("core.runtime")
+local apps = require("admin.apps_service")
+local projects = require("engine.workspace")
+local runtime = require("engine.runtime")
 
 local alpha = assert(apps.create("Alpha"))
 local beta = assert(apps.create("Beta"))
@@ -27,7 +27,7 @@ local function inspect(app)
         "backend/main.lua",
         "backend/hooks.lua",
         "backend/auth.lua",
-        "backend/calls.lua",
+        "backend/heartbeat.lua",
         "config.lua",
     }) do
         assert(snap.stamps[root(app) .. file], file)
@@ -607,7 +607,7 @@ return {
         { ip = "198.51.100.1" }
     )
     assert(not deny_login and dl_code == 403 and dl_msg == "维护模式拦截")
-    local _, live_store = require("core.data").open(hook_app.id, require("clock").time())
+    local _, live_store = require("storage.app_kv").open(hook_app.id, require("clock").time())
     assert(live_store.get("hook_reject_mark").hits == 1)
 
     -- 2c. 洋葱顺序与响应改写：

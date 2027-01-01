@@ -253,7 +253,7 @@ function registerIpc(): void {
   ipcMain.handle('traa:delete-cred', (_event, key: string) => {
     deleteSavedCredentials(key)
   })
-  ipcMain.handle('traa:list-saved-cred-urls', () => listSavedCredentialKeys())
+  ipcMain.handle('traa:list-saved-cred-keys', () => listSavedCredentialKeys())
 
   ipcMain.handle('traa:http-request', (_event, options: HttpRequestOptions) =>
     performHttpRequest(options)

@@ -39,15 +39,16 @@ static int hpke_open_test(const unsigned char enc[32],
                           const unsigned char pkR[32],
                           const unsigned char* info, size_t info_len,
                           const unsigned char* ct, size_t ct_len,
-                          unsigned char* pt, traa_hpke_ctx* out_ctx) {
+                          unsigned char* pt, traa_detail_hpke_ctx* out_ctx) {
     static const unsigned char kem[5]= {'K', 'E', 'M', 0x00, 0x20};
     unsigned char dh[32], prk[32], kctx[64], ss[32];
     crypto_x25519(dh, skR, enc);
     memcpy(kctx, enc, 32);
     memcpy(kctx + 32, pkR, 32);
-    if (!traa_hpke_extract(kem, 5, NULL, 0, "eae_prk", dh, 32, prk) ||
-        !traa_hpke_expand(kem, 5, prk, "shared_secret", kctx, 64, ss, 32) ||
-        !traa_hpke_schedule(out_ctx, ss, info, info_len))
+    if (!traa_detail_hpke_extract(kem, 5, NULL, 0, "eae_prk", dh, 32, prk) ||
+        !traa_detail_hpke_expand(kem, 5, prk, "shared_secret", kctx, 64, ss,
+                                 32) ||
+        !traa_detail_hpke_schedule(out_ctx, ss, info, info_len))
         return 0;
     crypto_aead_ctx aead;
     crypto_aead_init_ietf(&aead, out_ctx->key, out_ctx->base_nonce);
@@ -69,8 +70,8 @@ static int make_signed_offer(const unsigned char sk[64],
     unsigned char sig[64];
     crypto_ed25519_sign(sig, sk, msg, off + (size_t)digits);
     char k64[64], s64[128], exp_s[32];
-    traa_b64_encode(k64, pub, 32);
-    traa_b64_encode(s64, sig, 64);
+    traa_detail_b64_encode(k64, pub, 32);
+    traa_detail_b64_encode(s64, sig, 64);
     snprintf(exp_s, sizeof(exp_s), "%lld", expires);
     int n=
         mjson_snprintf(out, cap, "{\"key\":%Q,\"signature\":%Q,\"expires\":%s}",
@@ -148,59 +149,66 @@ static int crypto_cases(void) {
     CHECK(crypto_aead_read(&aead, dec, tag, aad, sizeof(aad), ct, plen) != 0);
 
     size_t n= 0;
-    unsigned char* raw= traa_b64_decode("TQ==", 4, &n);
+    unsigned char* raw= traa_detail_b64_decode("TQ==", 4, &n);
     CHECK(raw && n == 1 && raw[0] == 'M');
     TRAA_FREE(raw);
-    CHECK(!traa_b64_decode("AB==", 4, &n) && !traa_b64_decode("A A=", 4, &n) &&
-          !traa_b64_decode("AAA", 3, &n) && !traa_b64_decode("", 0, &n));
+    CHECK(!traa_detail_b64_decode("AB==", 4, &n) &&
+          !traa_detail_b64_decode("A A=", 4, &n) &&
+          !traa_detail_b64_decode("AAA", 3, &n) &&
+          !traa_detail_b64_decode("", 0, &n));
 
     unsigned char s2[32], pin[32], sk2[64];
-    CHECK(traa_random_bytes(s2, 32));
+    CHECK(traa_detail_random_bytes(s2, 32));
     crypto_ed25519_key_pair(sk2, pin, s2);
-    traa_wire w;
+    traa_detail_wire w;
     memset(&w, 0, sizeof(w));
     memcpy(w.pin, pin, 32);
     char offer[512];
     CHECK(make_signed_offer(sk2, pin, (long long)time(NULL) + 60, offer,
                             sizeof(offer)));
-    CHECK(traa_verify_offer(&w, offer, (int)strlen(offer)) &&
+    CHECK(traa_detail_verify_offer(&w, offer, (int)strlen(offer)) &&
           !memcmp(w.receiver, pin, 32));
     CHECK(make_signed_offer(sk2, pin, (long long)time(NULL) - 1, offer,
                             sizeof(offer)));
-    CHECK(!traa_verify_offer(&w, offer, (int)strlen(offer)));
+    CHECK(!traa_detail_verify_offer(&w, offer, (int)strlen(offer)));
 
     unsigned char rsk[32], rpk[32], enc[32];
-    CHECK(traa_random_bytes(rsk, 32));
+    CHECK(traa_detail_random_bytes(rsk, 32));
     crypto_x25519_public_key(rpk, rsk);
     const char* login= "{\"version\":3}";
     static const unsigned char info[]= "TraaAuth/3 login";
-    traa_hpke_ctx snd, rcv;
+    traa_detail_hpke_ctx snd, rcv;
     unsigned char sealed[64], opened[64];
-    CHECK(traa_hpke_setup_sender(&snd, enc, rpk, info, sizeof(info) - 1));
-    CHECK(traa_hpke_seal(&snd, (const unsigned char*)login, strlen(login),
-                         sealed));
+    CHECK(
+        traa_detail_hpke_setup_sender(&snd, enc, rpk, info, sizeof(info) - 1));
+    CHECK(traa_detail_hpke_seal(&snd, (const unsigned char*)login,
+                                strlen(login), sealed));
     CHECK(hpke_open_test(enc, rsk, rpk, info, sizeof(info) - 1, sealed,
                          strlen(login) + 16, opened, &rcv));
     CHECK(!memcmp(opened, login, strlen(login)));
     sealed[0]^= 1;
-    traa_hpke_ctx rcv2;
+    traa_detail_hpke_ctx rcv2;
     CHECK(!hpke_open_test(enc, rsk, rpk, info, sizeof(info) - 1, sealed,
                           strlen(login) + 16, opened, &rcv2));
 
-    CHECK(traa_hpke_export(&snd, traa_aad_c2s, sizeof(traa_aad_c2s) - 1,
-                           w.tx_key, 32));
-    CHECK(traa_hpke_export(&snd, traa_aad_s2c, sizeof(traa_aad_s2c) - 1,
-                           w.rx_key, 32));
-    traa_wire peer;
+    CHECK(traa_detail_hpke_export(&snd, traa_detail_aad_c2s,
+                                  sizeof(traa_detail_aad_c2s) - 1, w.tx_key,
+                                  32));
+    CHECK(traa_detail_hpke_export(&snd, traa_detail_aad_s2c,
+                                  sizeof(traa_detail_aad_s2c) - 1, w.rx_key,
+                                  32));
+    traa_detail_wire peer;
     memset(&peer, 0, sizeof(peer));
-    CHECK(traa_hpke_export(&rcv, traa_aad_c2s, sizeof(traa_aad_c2s) - 1,
-                           peer.tx_key, 32));
-    CHECK(traa_hpke_export(&rcv, traa_aad_s2c, sizeof(traa_aad_s2c) - 1,
-                           peer.rx_key, 32));
+    CHECK(traa_detail_hpke_export(&rcv, traa_detail_aad_c2s,
+                                  sizeof(traa_detail_aad_c2s) - 1, peer.tx_key,
+                                  32));
+    CHECK(traa_detail_hpke_export(&rcv, traa_detail_aad_s2c,
+                                  sizeof(traa_detail_aad_s2c) - 1, peer.rx_key,
+                                  32));
     unsigned char frame[64];
     memcpy(frame, "hello aead", 10);
-    CHECK(traa_wire_cipher(&w, 0, 1, frame, 10));
-    CHECK(traa_wire_cipher(&peer, 0, 0, frame, 10) &&
+    CHECK(traa_detail_wire_cipher(&w, 0, 1, frame, 10));
+    CHECK(traa_detail_wire_cipher(&peer, 0, 0, frame, 10) &&
           !memcmp(frame, "hello aead", 10));
     return 0;
 }
@@ -228,27 +236,29 @@ static int json_and_protocol_cases(traa_client* c) {
     const char bad5[]= "{\"a\":Infinity}";
     const char bad6[]= "{\"a\":1e999}";
     const char bad7[]= "{\"a\":\"\xff\"}";
-    CHECK(!traa_json_valid_object(bad1, sizeof(bad1) - 1));
-    CHECK(!traa_json_valid_object(bad2, sizeof(bad2) - 1));
-    CHECK(!traa_json_valid_object(bad3, sizeof(bad3) - 1));
-    CHECK(!traa_json_valid_object(bad4, sizeof(bad4) - 1));
-    CHECK(!traa_json_valid_object(bad5, sizeof(bad5) - 1));
-    CHECK(!traa_json_valid_object(bad6, sizeof(bad6) - 1));
-    CHECK(!traa_json_valid_object(bad7, sizeof(bad7) - 1));
-    CHECK(traa_json_valid_object("{\"a\":1} \t\r\n", 11));
-    CHECK(traa_json_valid_object(sample, strlen(sample)));
+    CHECK(!traa_detail_json_valid_object(bad1, sizeof(bad1) - 1));
+    CHECK(!traa_detail_json_valid_object(bad2, sizeof(bad2) - 1));
+    CHECK(!traa_detail_json_valid_object(bad3, sizeof(bad3) - 1));
+    CHECK(!traa_detail_json_valid_object(bad4, sizeof(bad4) - 1));
+    CHECK(!traa_detail_json_valid_object(bad5, sizeof(bad5) - 1));
+    CHECK(!traa_detail_json_valid_object(bad6, sizeof(bad6) - 1));
+    CHECK(!traa_detail_json_valid_object(bad7, sizeof(bad7) - 1));
+    CHECK(traa_detail_json_valid_object("{\"a\":1} \t\r\n", 11));
+    CHECK(traa_detail_json_valid_object(sample, strlen(sample)));
 
     int64_t dup= 0;
     const char* dups= "{\"a\":1,\"a\":2}";
-    CHECK(traa_json_obj_i64(dups, (int)strlen(dups), "a", &dup) && dup == 2);
+    CHECK(traa_detail_json_obj_i64(dups, (int)strlen(dups), "a", &dup) &&
+          dup == 2);
 
     const char* closed= "{\"type\":\"closed\",\"status\":403,\"error\":\"x\"}";
-    CHECK(traa_handle_message(c, closed, (int)strlen(closed)) == 403);
+    CHECK(traa_detail_handle_message(c, closed, (int)strlen(closed)) == 403);
     const char* closed_bad= "{\"type\":\"closed\",\"status\":200}";
-    CHECK(traa_handle_message(c, closed_bad, (int)strlen(closed_bad)) ==
+    CHECK(traa_detail_handle_message(c, closed_bad, (int)strlen(closed_bad)) ==
           TRAA_VERIFY);
     const char* non_hex= "{\"type\":\"verify\",\"challenge\":\"zz\"}";
-    CHECK(traa_handle_message(c, non_hex, (int)strlen(non_hex)) == TRAA_VERIFY);
+    CHECK(traa_detail_handle_message(c, non_hex, (int)strlen(non_hex)) ==
+          TRAA_VERIFY);
 
     char* out= NULL;
     CHECK(traa_call(c, "test", "{}", &out) == TRAA_SESSION && !out);
@@ -260,9 +270,9 @@ static int json_and_protocol_cases(traa_client* c) {
     oversized[16383]= '"';
     oversized[16384]= '}';
     oversized[16385]= 0;
-    traa_a64_store(&c->deadline, traa_now_ms() + 5000);
+    traa_detail_a64_store(&c->deadline, traa_detail_now_ms() + 5000);
     CHECK(traa_call(c, "test", oversized, &out) == TRAA_INVALID && !out);
-    traa_a64_store(&c->deadline, 0);
+    traa_detail_a64_store(&c->deadline, 0);
     return 0;
 }
 

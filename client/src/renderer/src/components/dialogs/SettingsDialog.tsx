@@ -1,6 +1,7 @@
 import React from 'react'
 import { Info, Server, SlidersHorizontal, User } from 'lucide-react'
-import { cn } from 'cn'
+import { useShallow } from 'zustand/react/shallow'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Dialog, DialogContent, DialogDescription, DialogTitle } from '@/components/ui/dialog'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -15,7 +16,15 @@ export function SettingsDialog({ onRequestDisconnect }: { onRequestDisconnect: (
     settingsTab,
     openSettings,
     closeSettings
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      isWebMode: s.isWebMode,
+      settingsDialogOpen: s.settingsDialogOpen,
+      settingsTab: s.settingsTab,
+      openSettings: s.openSettings,
+      closeSettings: s.closeSettings
+    }))
+  )
 
   const navItems: Array<{ id: SettingsTabId; label: string; icon: React.ReactNode }> = [
     { id: 'general', label: '通用', icon: <SlidersHorizontal data-icon="inline-start" /> },

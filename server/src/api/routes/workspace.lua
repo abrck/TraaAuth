@@ -1,6 +1,6 @@
-local auth = require("core.auth")
-local store = require("core.store")
-local projects = require("core.projects")
+local auth = require("admin.auth")
+local apps_store = require("storage.apps_store")
+local workspace = require("engine.workspace")
 
 local route = {}
 
@@ -10,7 +10,7 @@ local function require_app_session(http, request, need_resources)
         return nil, status, reason
     end
     local id = request:stash("id")
-    if not store.get(id) then
+    if not apps_store.get_readonly(id) then
         return nil, 404, "软件不存在或已删除"
     end
     if not auth.can_access_app(session, id) then
@@ -31,9 +31,9 @@ local function is_ui_path(id, path)
 end
 
 function route.register(listener, http)
-    -- 读取文件内容（无 resources 权限的成员允许读取当前软件 ui/ 下的页面与前端模块）
-    listener:route({ path = "/api/apps/:id/files/content", method = "GET" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id/files/content", method = "GET" },
+        http.handle(function(req)
             local session, id, reason = require_app_session(http, req, false)
             if not session then
                 return nil, id, reason
@@ -45,13 +45,13 @@ function route.register(listener, http)
             if not auth.can(session, "resources") and not is_ui_path(id, path) then
                 return nil, 403, "当前账号没有资源管理权限"
             end
-            return projects.read_file(id, path, http.query_bool(req, "binary"))
-        end, request)
-    end)
+            return workspace.read_file(id, path, http.query_bool(req, "binary"))
+        end)
+    )
 
-    -- 保存文本文件（原文冲突 409、试装校验失败 422）
-    listener:route({ path = "/api/apps/:id/files/content", method = "PUT" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id/files/content", method = "PUT" },
+        http.handle(function(req)
             local session, id, reason = require_app_session(http, req, true)
             if not session then
                 return nil, id, reason
@@ -60,13 +60,13 @@ function route.register(listener, http)
             if not body then
                 return nil, bstatus, breason
             end
-            return projects.save_file(id, body.path, body.source, body.expected, session.username)
-        end, request)
-    end)
+            return workspace.save_file(id, body.path, body.source, body.expected, session.username)
+        end)
+    )
 
-    -- 移动或重命名文件/目录
-    listener:route({ path = "/api/apps/:id/files/move", method = "POST" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id/files/move", method = "POST" },
+        http.handle(function(req)
             local session, id, reason = require_app_session(http, req, true)
             if not session then
                 return nil, id, reason
@@ -75,13 +75,13 @@ function route.register(listener, http)
             if not body then
                 return nil, bstatus, breason
             end
-            return projects.move_entry(id, body.path, body.parent, body.name, session.username)
-        end, request)
-    end)
+            return workspace.move_entry(id, body.path, body.parent, body.name, session.username)
+        end)
+    )
 
-    -- 分片上传二进制或资源文件
-    listener:route({ path = "/api/apps/:id/files/upload", method = "POST" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id/files/upload", method = "POST" },
+        http.handle(function(req)
             local session, id, reason = require_app_session(http, req, true)
             if not session then
                 return nil, id, reason
@@ -90,27 +90,29 @@ function route.register(listener, http)
             if not body then
                 return nil, bstatus, breason
             end
-            return projects.upload_chunk(id, body, session.username)
-        end, request)
-    end)
+            return workspace.upload_chunk(id, body, session.username)
+        end)
+    )
 
-    -- 获取软件工作区快照（支持 ?version=...&index_only=1）
-    listener:route({ path = "/api/apps/:id/files", method = "GET" }, function(request)
-        return http.reply(function(req)
+    -- 获取软件工作区快照（支持 ?version=...&index_only=1&include_ui=1 一次批量下发 ui/ 文本）
+    listener:route(
+        { path = "/api/apps/:id/files", method = "GET" },
+        http.handle(function(req)
             local session, id, reason = require_app_session(http, req, false)
             if not session then
                 return nil, id, reason
             end
-            return projects.snapshot(id, {
+            return workspace.snapshot(id, {
                 version = req:query_param("version"),
                 index_only = http.query_bool(req, "index_only"),
+                include_ui = http.query_bool(req, "include_ui"),
             })
-        end, request)
-    end)
+        end)
+    )
 
-    -- 新建文件或目录
-    listener:route({ path = "/api/apps/:id/files", method = "POST" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id/files", method = "POST" },
+        http.handle(function(req)
             local session, id, reason = require_app_session(http, req, true)
             if not session then
                 return nil, id, reason
@@ -119,13 +121,19 @@ function route.register(listener, http)
             if not body then
                 return nil, bstatus, breason
             end
-            return projects.create_entry(id, body.parent, body.name, body.folder, session.username)
-        end, request)
-    end)
+            return workspace.create_entry(
+                id,
+                body.parent,
+                body.name,
+                body.folder,
+                session.username
+            )
+        end)
+    )
 
-    -- 删除文件或目录（支持 ?path=... 或 JSON body { path }）
-    listener:route({ path = "/api/apps/:id/files", method = "DELETE" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id/files", method = "DELETE" },
+        http.handle(function(req)
             local session, id, reason = require_app_session(http, req, true)
             if not session then
                 return nil, id, reason
@@ -141,9 +149,9 @@ function route.register(listener, http)
             if type(path) ~= "string" or path == "" then
                 return nil, 400, "缺少文件路径"
             end
-            return projects.delete_entry(id, path, session.username)
-        end, request)
-    end)
+            return workspace.delete_entry(id, path, session.username)
+        end)
+    )
 end
 
 return route

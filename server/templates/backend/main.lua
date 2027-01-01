@@ -1,6 +1,6 @@
 -- 按动作惰性加载业务模块，避免单次公开/心跳请求重复解析整个后台模块树。
-local sessions = require("backend.sessions")
 local hooks = require("backend.hooks")
+local defaults = require("config").defaults
 
 local scope = require("traaauth").scope
 local eager = not scope
@@ -24,8 +24,8 @@ end
 local manage
 if not scope or scope == "manage" then
     manage = {
-        dashboard = lazy("backend.catalog", "dashboard"),
-        licenses = lazy("backend.catalog", "licenses"),
+        dashboard = lazy("backend.dashboard", "dashboard"),
+        licenses = lazy("backend.licenses", "list"),
         issue = lazy("backend.licenses", "issue"),
         issue_many = lazy("backend.licenses", "issue_many"),
         edit_license = lazy("backend.licenses", "edit_license"),
@@ -39,12 +39,16 @@ if not scope or scope == "manage" then
         save_card_type = lazy("backend.card_types", "save"),
         toggle_card_type = lazy("backend.card_types", "toggle"),
         delete_card_type = lazy("backend.card_types", "delete"),
-        policy_defaults = lazy("backend.licenses", "policy_defaults"),
-        sessions = sessions.list,
+        policy_defaults = function()
+            return {
+                verify_interval = defaults.verify_interval,
+                session_timeout = defaults.session_timeout,
+            }
+        end,
+        sessions = lazy("backend.sessions", "list"),
     }
     manage.devices = lazy("backend.devices", "list")
-    manage.disconnect = sessions.disconnect
-    manage.integration = lazy("backend.integration")
+    manage.disconnect = lazy("backend.sessions", "disconnect")
     manage.vars_list = lazy("backend.vars", "list")
     manage.vars_set = lazy("backend.vars", "set")
     manage.vars_toggle = lazy("backend.vars", "toggle")
@@ -88,7 +92,6 @@ local permissions = {
     devices = "sessions",
     unbind = "sessions",
     disconnect = "sessions",
-    integration = "settings",
     policy_defaults = "settings",
     vars_list = "settings",
     vars_set = "settings",
@@ -100,7 +103,10 @@ return {
     manage = manage,
     permissions = permissions,
     hooks = hooks,
-    internal = { push = lazy("backend.calls", "push"), close = sessions.close },
+    internal = {
+        push = lazy("backend.heartbeat", "push"),
+        close = lazy("backend.sessions", "close"),
+    },
     public = {
         authenticate = lazy("backend.users", "authenticate"),
         login = lazy("backend.auth", "login"),
@@ -111,8 +117,8 @@ return {
         remove_member = lazy("backend.users", "public_remove_member"),
         change_password = lazy("backend.users", "change_password"),
         unbind = lazy("backend.auth", "unbind"),
-        confirm = lazy("backend.calls", "confirm"),
-        logout = sessions.logout,
+        confirm = lazy("backend.heartbeat", "confirm"),
+        logout = lazy("backend.sessions", "logout"),
         vars = lazy("backend.vars", "public_read"),
     },
 }

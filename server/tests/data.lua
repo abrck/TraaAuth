@@ -2,7 +2,7 @@ local fio = require("fio")
 assert(not fio.stat("data") and not fio.stat("resources"), "请使用空白测试目录")
 assert(fio.mkdir("data"))
 box.cfg({ memtx_dir = "data", wal_dir = "data", vinyl_dir = "data" })
-local app_store = require("core.store")
+local app_store = require("storage.apps_store")
 do
     local incompatible = box.schema.space.create("applications", {
         format = {
@@ -73,9 +73,9 @@ do
 end
 app_store.initialize()
 assert(#box.space.applications:format() == 5)
-local projects = require("core.projects")
+local projects = require("engine.workspace")
 projects.initialize()
-local apps = require("apps")
+local apps = require("admin.apps_service")
 local json = require("json")
 
 local function call(app, op, input, action)
@@ -156,7 +156,7 @@ local _, code_empty = apps.invoke(a.id, "empty_page", {}, { revision = a.revisio
 assert(code_empty == 422)
 
 do
-    local data = require("core.data")
+    local data = require("storage.app_kv")
     local now = require("clock").time()
     local records, live = data.open(a.id, now)
     local _, other = data.open(b.id, now)
@@ -219,7 +219,7 @@ do
         "hmac_sha256 mismatch: " .. tostring(hmac_res.hex)
     )
 
-    local data = require("core.data")
+    local data = require("storage.app_kv")
     local now = require("clock").time()
     local rec_a = data.open(a.id, now)
     local rec_b = data.open(b.id, now)
@@ -314,7 +314,7 @@ assert(box.space.application_index:count({ b.id }) == 0)
 
 do
     local app = assert(apps.create("Finite data"))
-    local data = require("core.data")
+    local data = require("storage.app_kv")
     local records, live = data.open(app.id, require("clock").time())
     assert(not pcall(records.set, "nanv", 0 / 0))
     assert(not pcall(records.set, "infv", 1 / 0))
@@ -344,7 +344,7 @@ do
     assert(s3 == 400 and tostring(r3):find("有效的 JSON 参数", 1, true), tostring(r3))
     local _, s4, r4 = apps.invoke(app.id, "dashboard", { v = 0 / 0 }, { revision = app.revision })
     assert(s4 == 400 and tostring(r4):find("有效的 JSON 参数", 1, true), tostring(r4))
-    require("core.store").delete(app.id)
+    require("storage.apps_store").delete(app.id)
     print("NaN/Inf and non-UTF-8 data rejected at storage and response boundaries")
 end
 
@@ -364,7 +364,7 @@ do
 end
 
 do
-    local channel = require("core.channel")
+    local channel = require("realtime.gateway")
     local bad = box.schema.space.create("service_identity", {
         format = {
             { name = "name", type = "string" },

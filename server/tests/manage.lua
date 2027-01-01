@@ -205,7 +205,6 @@ do
         "devices",
         "sessions",
         "disconnect",
-        "integration",
         "policy_defaults",
     }) do
         req("POST", "/api/apps/" .. second.id .. "/invoke/" .. action, {}, 403, member_token)

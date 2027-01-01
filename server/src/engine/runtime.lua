@@ -1,33 +1,31 @@
+-- 软件脚本执行引擎：按软件版本复用编译后的 scope 环境、惰性事务、声明式权限缓存与运行诊断。
 local utf8 = require("utf8")
 local fiber = require("fiber")
-local wire = require("core.wire")
-local crypto = wire.crypto
-local tarantool_crypto = require("crypto")
+local digest = require("digest")
 local json = require("json")
 local clock = require("clock")
-local data = require("core.data")
+local crypto = require("infra.crypto")
+local app_kv = require("storage.app_kv")
+local sandbox = require("engine.sandbox")
+local diagnostics = require("engine.diagnostics")
+local session_bus = require("realtime.session_bus")
+local gateway = require("realtime.gateway")
+
 local runtime = {}
-local sandbox = require("core.sandbox")
-local report = require("core.diagnostics")
-local signals = require("core.signals")
-local channel = require("core.channel")
 local limited, limited_with, compile, reject =
     sandbox.limited, sandbox.limited_with, sandbox.compile, sandbox.reject
-local templates, resources, permissions_cache, scope_cache = {}, {}, {}, {}
--- 终端业务输入 16 KiB；管理 invoke 最多 256 KiB JSON 信封。管理侧批量动作（概览、批量会话失效）
--- 在同类 16 MiB 堆限制下允许最多 600 万条指令，并把 Tarantool 默认 1 秒的 fiber slice 错误时限
--- 设为单次请求固定 4 秒（set_slice 重置而非 extend 累积）；两者都是有界预算，结果仍在 64 KiB 以内。
+local templates, resources, permissions_cache, scope_cache, app_helpers = {}, {}, {}, {}, {}
+
 local public_input_limit = 16 * 1024
 local manage_input_limit = 256 * 1024
 local manage_instructions = 6000000
-local manage_slice = 4
+local manage_slice = { warn = 2, err = 4 }
+local PBKDF2_ITERATIONS = 100000
 
--- 返回给管理端/软件的文本不携带内部源码绝对路径与行号；诊断与日志保留原文。
 local function public_reason(value)
     return (tostring(value):gsub("/[%w_./%-]+%.lua:%d+: ", ""))
 end
 
--- 编译结果与文件版本共存。每次请求仍然使用独立的环境和模块实例。
 local function cached(app)
     local files = resources[app.id]
     local main = files and files["backend/main.lua"]
@@ -44,14 +42,14 @@ local function environment(id, files, scope)
     return sandbox.environment(files or resources[id] or (not id and templates) or {}, scope, id)
 end
 
--- 由工作区在事务外同步，只允许按当前软件的相对路径读取文本。
 function runtime.index(id, files)
     local previous = resources[id]
     resources[id] = files
     permissions_cache[id] = nil
     scope_cache[id] = nil
+    app_helpers[id] = nil
     if previous and previous["config.lua"] ~= files["config.lua"] then
-        signals.wake(id)
+        session_bus.wake(id)
     end
 end
 
@@ -104,53 +102,46 @@ function runtime.settings(id, value, previous, files)
     return result.options, result.reason, result.reset
 end
 
--- 指令钩子下逐字节跨 FFI 转换开销很大，统一在 Lua 中展开十六进制。
-local hex = {}
-for byte = 0, 255 do
-    hex[string.char(byte)] = string.format("%02x", byte)
-end
 local function sha256(value)
-    return (crypto.sha256(value):gsub(".", hex))
+    return crypto.sha256_hex(value)
 end
+
 local function hmac_sha256(key, message)
     assert(type(key) == "string" and #key <= 1024, "HMAC 密钥格式无效")
     assert(type(message) == "string" and #message <= 65536, "HMAC 消息格式无效")
-    return tarantool_crypto.hmac.sha256_hex(key, message)
+    return crypto.hmac_hex(key, message)
 end
+
 local function random()
-    return (crypto.random(32):gsub(".", hex))
+    return digest.urandom(32):hex()
 end
 
 local function json_size(value)
     return #json.encode(value)
 end
+
 local function json_object()
     return setmetatable({}, { __serialize = "map" })
 end
+
 local function random_bytes()
-    return crypto.random(80)
+    return digest.urandom(80)
 end
 
-local PBKDF2_ITERATIONS = 100000
 local function hash_password(password, salt)
     assert(type(password) == "string" and #password <= 256, "密码格式无效")
     assert(type(salt) == "string" and #salt >= 16 and #salt <= 128, "盐值格式无效")
-    return (crypto.pbkdf2(password, salt, PBKDF2_ITERATIONS):gsub(".", hex))
+    if box.is_in_txn() then
+        return crypto.pbkdf2_sync(password, salt, PBKDF2_ITERATIONS):hex()
+    end
+    return crypto.pbkdf2(password, salt, PBKDF2_ITERATIONS):hex()
 end
 
 local function verify_password(password, salt, expected)
     if type(password) ~= "string" or type(salt) ~= "string" or type(expected) ~= "string" then
         return false
     end
-    local computed = hash_password(password, salt)
-    local diff = 0
-    local length = math.max(#computed, #expected)
-    for i = 1, length do
-        if (computed:byte(i) or 0) ~= (expected:byte(i) or 0) then
-            diff = diff + 1
-        end
-    end
-    return diff == 0 and #computed == #expected
+    return crypto.equal(hash_password(password, salt), expected)
 end
 
 local function validate_project(chunk, id, files)
@@ -161,21 +152,21 @@ local function validate_project(chunk, id, files)
 end
 
 local function evaluate_project(chunk, id, files)
-    local ok, result = pcall(limited, validate_project, chunk, id, files)
+    local ok, result =
+        pcall(sandbox.limited_strict, sandbox.default_instructions, validate_project, chunk, id, files)
     if not ok then
         return nil, public_reason(result)
     end
     return result
 end
 
--- 在候选文件表中一次试装整个操作，目录改名不能留下半更新的依赖。
 local function candidate(current, changes)
     local files = table.copy(current)
     for path, source in pairs(changes) do
         if source == false then
             files[path] = nil
         else
-            local chunk, reason = compile(source, path)
+            local chunk, reason = compile(source, path, true)
             if not chunk then
                 return nil, reason
             end
@@ -190,21 +181,15 @@ function runtime.check_change(app, changes, current)
     if not files then
         return nil, issue
     end
-    local config = changes["config.lua"] ~= nil
-    return runtime.check_project(app, files, config)
+    return runtime.check_project(app, files, changes["config.lua"] ~= nil)
 end
 
--- 编辑和磁盘重扫走同一个试装入口，运行中的资源表不参与候选依赖解析。
 function runtime.check_project(app, files, config)
     local main = files["backend/main.lua"]
     if not main then
         return nil, "找不到 backend/main.lua"
     end
-    local chunk, reason = main.chunk
-    if not chunk then
-        chunk, reason = compile(main.text, "backend/main.lua")
-        main.chunk = chunk
-    end
+    local chunk, reason = compile(main.text, "backend/main.lua", true)
     if not chunk then
         return nil, reason
     end
@@ -212,7 +197,6 @@ function runtime.check_project(app, files, config)
     if not valid then
         return nil, error_message
     end
-    -- 配置保存按部署路径试加载默认选项，与模板编辑使用同一套校验，避免错误配置直接上线。
     if config then
         local defaults, _, problem = runtime.defaults(app.id, files)
         if not defaults then
@@ -226,7 +210,6 @@ function runtime.check_project(app, files, config)
     return true
 end
 
--- 以新软件实际使用的目录解析依赖。磁盘操作成功后才发布整组模板。
 function runtime.prepare(changes, initial)
     local relative = {}
     for path, source in pairs(changes) do
@@ -257,14 +240,22 @@ function runtime.prepare(changes, initial)
     end
 end
 
-local function before_manage(env, app, action, input)
-    policy(env).before_manage({
-        action = action,
-        input = input,
-        settings = app.settings,
-        enabled = app.enabled,
-        reject = reject,
-    })
+local function load_scope(app, scope)
+    local per_app = scope_cache[app.id]
+    local entry = per_app and per_app[scope]
+    if entry then
+        return entry
+    end
+    local env = environment(app.id, nil, scope)
+    local rules = scope == "manage" and policy(env) or nil
+    local actions, scope_hooks = sandbox.handlers(cached(app), env, scope)
+    entry = { env = env, rules = rules, actions = actions, hooks = scope_hooks }
+    if not per_app then
+        per_app = {}
+        scope_cache[app.id] = per_app
+    end
+    per_app[scope] = entry
+    return entry
 end
 
 function runtime.action_permission(app, action)
@@ -304,32 +295,40 @@ function runtime.action_permission(app, action)
 end
 
 function runtime.diagnostics(app, input)
-    local ok, issue =
-        pcall(limited, before_manage, environment(app.id), app, "diagnostics_list", input)
+    local ok, issue = pcall(limited, function()
+        local entry = load_scope(app, "manage")
+        entry.rules.before_manage({
+            action = "diagnostics_list",
+            input = input,
+            settings = app.settings,
+            enabled = app.enabled,
+            reject = reject,
+        })
+    end)
     if not ok then
         if type(issue) == "table" and issue.reject == reject then
             return nil, issue.status, issue.reason
         end
         return nil, 422, "无法检查运行诊断权限"
     end
-    return report.list(app.id)
+    return diagnostics.list(app.id)
 end
 
 function runtime.clear_diagnostics(app)
-    report.clear(app.id)
+    diagnostics.clear(app.id)
     return { cleared = true }
 end
 
 local function invoke_fn(fn, issue, env, app_id, ...)
     if issue then
-        return report.call(fn, ..., env, resources[app_id], issue)
+        return diagnostics.call(fn, ..., env, resources[app_id], issue)
     end
     return fn(...)
 end
 
 local function invoke_after_fn(fn, ctx, result, issue, env, app_id)
     if issue then
-        return report.call(function(c)
+        return diagnostics.call(function(c)
             return fn(c, result)
         end, ctx, env, resources[app_id], issue)
     end
@@ -382,25 +381,55 @@ local function run_after_entry(entry, ctx, result, issue, env, app_id)
     return result
 end
 
-local function load_scope(app, scope)
-    local per_app = scope_cache[app.id]
-    local entry = per_app and per_app[scope]
-    if entry then
-        return entry
+local function get_app_helpers(app_id, records)
+    local cached_helpers = app_helpers[app_id]
+    if cached_helpers then
+        return cached_helpers
     end
-    local env = environment(app.id, nil, scope)
-    local rules = scope == "manage" and policy(env) or nil
-    local actions, scope_hooks = sandbox.handlers(cached(app), env, scope)
-    entry = { env = env, rules = rules, actions = actions, hooks = scope_hooks }
-    if not per_app then
-        per_app = {}
-        scope_cache[app.id] = per_app
+    local read_resource = sandbox.reader(resources[app_id])
+    local function read_var(key)
+        if type(key) ~= "string" or #key < 1 or #key > 64 or not key:match("^[%w_%-%.]+$") then
+            return nil
+        end
+        local entry = records.get("var:" .. key)
+        if type(entry) == "table" and entry.enabled ~= false and type(entry.value) == "string" then
+            return entry.value
+        end
+        return nil
     end
-    per_app[scope] = entry
-    return entry
+    local function read_vars()
+        local result = json_object()
+        local after, count = nil, 0
+        for _ = 1, 10 do
+            local rows, cursor = records.page("var:", after)
+            for _, row in ipairs(rows) do
+                local entry = row.value
+                if
+                    type(entry) == "table"
+                    and entry.enabled ~= false
+                    and type(entry.value) == "string"
+                then
+                    local name = type(entry.key) == "string" and entry.key or row.key:sub(5)
+                    result[name] = entry.value
+                    count = count + 1
+                    if count >= 100 then
+                        return result
+                    end
+                end
+            end
+            if not cursor then
+                break
+            end
+            after = cursor
+        end
+        return result
+    end
+    cached_helpers = { read_resource = read_resource, var = read_var, vars = read_vars }
+    app_helpers[app_id] = cached_helpers
+    return cached_helpers
 end
 
-local function dispatch(app, scope, action, ctx, issue)
+local function dispatch(app, scope, action, ctx, issue, return_json)
     local entry = load_scope(app, scope)
     local env = entry.env
     if scope == "manage" then
@@ -430,19 +459,48 @@ local function dispatch(app, scope, action, ctx, issue)
         result = run_after_entry(after_hooks["*"], ctx, result, issue, env, app.id)
     end
     assert(type(result) == "table", "操作必须返回 JSON 对象")
-    local encoded = json.encode(result)
+    local encoded = app_kv.encode_strict(result)
     assert(
-        #encoded <= 65536 and utf8.len(encoded) and data.finite_json(encoded),
+        encoded and #encoded <= 65536 and utf8.len(encoded),
         "操作结果超过 64 KiB、编码无效或包含非有限数值"
     )
+    if return_json then
+        return encoded
+    end
     return result
 end
 
-local function transaction(scope, fn, ...)
-    -- 退出计数钩子后再提交事务。拒绝和执行异常都会撤销本次写入。
-    local ok, result = pcall(box.atomic, fn, ...)
+local lazy_tx_fibers = {}
+local function lazy_tx_hook()
+    if lazy_tx_fibers[fiber.id()] and not box.is_in_txn() then
+        box.begin()
+    end
+end
+app_kv.set_write_hook(lazy_tx_hook)
+
+local function run_with_lazy_tx(scope, fn, ...)
+    local fid = fiber.id()
+    local outer = lazy_tx_fibers[fid]
+    lazy_tx_fibers[fid] = true
+    local ok, result = pcall(fn, ...)
+    lazy_tx_fibers[fid] = outer
     if ok then
+        if not outer and box.is_in_txn() then
+            local commit_ok, commit_err = pcall(box.commit)
+            if not commit_ok then
+                if box.is_in_txn() then
+                    pcall(box.rollback)
+                end
+                if scope == "manage" then
+                    return nil, 422, public_reason(commit_err)
+                end
+                return nil, 500, "软件处理失败"
+            end
+        end
         return result
+    end
+    if not outer and box.is_in_txn() then
+        pcall(box.rollback)
     end
     if type(result) == "table" and result.reject == reject then
         return nil, result.status, result.reason
@@ -457,7 +515,6 @@ local function is_object(input)
     if type(input) ~= "table" then
         return false
     end
-    -- JSON 数组解码后只有整数键；对象键都是字符串（空数组与空对象都为空表，按空对象处理）。
     for key in pairs(input) do
         if type(key) ~= "string" then
             return false
@@ -466,42 +523,32 @@ local function is_object(input)
     return true
 end
 
-function runtime.invoke(app, scope, action, input, client, session, operator)
+function runtime.invoke(app, scope, action, input, client, session, operator, opts)
     if type(action) ~= "string" or not is_object(input) then
         return nil, 400, "请提供操作名和 JSON 对象参数"
     end
-    local limited_bytes = scope == "manage" and manage_input_limit or public_input_limit
-    local encoded_input = json.encode(input)
-    if not data.finite_json(encoded_input) then
-        return nil, 400, "请提供操作名和有效的 JSON 参数"
+    local trusted_input = opts and opts.trusted_input == true
+    local return_json = opts and opts.return_json == true
+    if not trusted_input then
+        local limited_bytes = scope == "manage" and manage_input_limit or public_input_limit
+        local encoded_input = app_kv.encode_strict(input)
+        if not encoded_input then
+            return nil, 400, "请提供操作名和有效的 JSON 参数"
+        end
+        if #encoded_input > limited_bytes then
+            return nil,
+                400,
+                "请提供操作名和 "
+                    .. (scope == "manage" and "256 KiB" or "16 KiB")
+                    .. " 以内的 JSON 参数"
+        end
     end
-    if #encoded_input > limited_bytes then
-        return nil,
-            400,
-            "请提供操作名和 "
-                .. (scope == "manage" and "256 KiB" or "16 KiB")
-                .. " 以内的 JSON 参数"
-    end
-    local issue = scope ~= "manage" and {}
-    local notifications = {}
+    local issue = scope ~= "manage" and {} or nil
+    local notifications
     local reject_live = {}
-    -- 这里只绑定本次请求的宿主能力。所有业务代码和数据访问仍在受限事务内执行。
     local now = clock.time()
-    local records, live = data.open(app.id, now)
-    local raw_live_set = live.set
-    local raw_live_delete = live.delete
-    live.set = function(key, value, ttl, on_reject)
-        raw_live_set(key, value, ttl)
-        if on_reject == true and #reject_live < 4 then
-            reject_live[#reject_live + 1] = { op = "set", key = key, value = value, ttl = ttl }
-        end
-    end
-    live.delete = function(key, on_reject)
-        raw_live_delete(key)
-        if on_reject == true and #reject_live < 4 then
-            reject_live[#reject_live + 1] = { op = "delete", key = key }
-        end
-    end
+    local records, live = app_kv.open(app.id, now, reject_live)
+    local helpers = get_app_helpers(app.id, records)
     local ctx = {
         id = app.id,
         name = app.name,
@@ -512,61 +559,23 @@ function runtime.invoke(app, scope, action, input, client, session, operator)
         session = session,
         operator = scope == "manage" and operator or nil,
         now = now,
-        public_key = channel.pin,
+        public_key = gateway.pin,
         json_size = json_size,
         json_object = json_object,
         notify = function(id, wait)
             if type(id) == "string" then
-                -- 可选 wait 为该会话下一次检查前的等待秒数，随唤醒交给等待方。
+                if not notifications then
+                    notifications = {}
+                end
                 notifications[id] = type(wait) == "number" and wait or true
             end
         end,
         data = records,
         live = live,
-        -- 软件脚本直接读取已启用的环境变量（含 internal/auth/public 全部作用域，停用后返回 nil）。
-        var = function(key)
-            if type(key) ~= "string" or #key < 1 or #key > 64 or not key:match("^[%w_%-%.]+$") then
-                return nil
-            end
-            local entry = records.get("var:" .. key)
-            if
-                type(entry) == "table"
-                and entry.enabled ~= false
-                and type(entry.value) == "string"
-            then
-                return entry.value
-            end
-            return nil
-        end,
-        vars = function()
-            local result = json_object()
-            local after, count = nil, 0
-            for _ = 1, 10 do
-                local rows, cursor = records.page("var:", after)
-                for _, row in ipairs(rows) do
-                    local entry = row.value
-                    if
-                        type(entry) == "table"
-                        and entry.enabled ~= false
-                        and type(entry.value) == "string"
-                    then
-                        local name = type(entry.key) == "string" and entry.key or row.key:sub(5)
-                        result[name] = entry.value
-                        count = count + 1
-                        if count >= 100 then
-                            return result
-                        end
-                    end
-                end
-                if not cursor then
-                    break
-                end
-                after = cursor
-            end
-            return result
-        end,
+        var = helpers.var,
+        vars = helpers.vars,
         client = client or {},
-        read_resource = sandbox.reader(resources[app.id]),
+        read_resource = helpers.read_resource,
         reject = reject,
         sha256 = sha256,
         hmac_sha256 = hmac_sha256,
@@ -577,10 +586,8 @@ function runtime.invoke(app, scope, action, input, client, session, operator)
     }
     local result, status, reason
     if scope == "manage" then
-        -- 指令钩子只在 Lua 中逐条计数；存储与索引调用检查的是 fiber slice。每次请求显式设为固定上限，
-        -- 不沿用 extend_slice（同一 fiber 连续不让出时会累积，跨请求叠加会放大单次阻塞）。
-        fiber.set_slice({ warn = manage_slice, err = manage_slice })
-        result, status, reason = transaction(
+        fiber.set_slice(manage_slice)
+        result, status, reason = run_with_lazy_tx(
             scope,
             limited_with,
             manage_instructions,
@@ -589,30 +596,35 @@ function runtime.invoke(app, scope, action, input, client, session, operator)
             scope,
             action,
             ctx,
-            issue
+            issue,
+            return_json
         )
+        sandbox.reset_slice()
     else
         result, status, reason =
-            transaction(scope, limited, dispatch, app, scope, action, ctx, issue)
+            run_with_lazy_tx(scope, limited, dispatch, app, scope, action, ctx, issue, return_json)
     end
     if result then
-        for id, wait in pairs(notifications) do
-            signals.wake(app.id, id, type(wait) == "number" and wait or nil)
+        if notifications then
+            for id, wait in pairs(notifications) do
+                session_bus.wake(app.id, id, type(wait) == "number" and wait or nil)
+            end
         end
     elseif status and status >= 400 and status < 500 and #reject_live > 0 then
-        for _, item in ipairs(reject_live) do
+        local _, fresh_live = app_kv.open(app.id, now)
+        for i = 1, #reject_live do
+            local item = reject_live[i]
             if item.op == "delete" then
-                pcall(raw_live_delete, item.key)
+                pcall(fresh_live.delete, item.key)
             else
-                pcall(raw_live_set, item.key, item.value, item.ttl)
+                pcall(fresh_live.set, item.key, item.value, item.ttl)
             end
         end
     end
     if status == 500 and issue and issue.message then
-        -- 已命中具名处理函数且事务已回滚。诊断写入失败不能影响公开响应。
         issue.action = #action <= 128 and action or "自定义操作"
         issue.revision = app.revision
-        pcall(report.remember, app.id, issue)
+        pcall(diagnostics.remember, app.id, issue)
     end
     return result, status, reason
 end
@@ -621,7 +633,8 @@ function runtime.remove(id)
     resources[id] = nil
     permissions_cache[id] = nil
     scope_cache[id] = nil
-    report.clear(id)
+    app_helpers[id] = nil
+    diagnostics.clear(id)
 end
 
 return runtime

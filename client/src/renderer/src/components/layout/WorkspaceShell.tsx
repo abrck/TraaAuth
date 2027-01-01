@@ -2,6 +2,7 @@ import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRe
 import { usePanelRef } from 'react-resizable-panels'
 import { RefreshCw } from 'lucide-react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -81,7 +82,34 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
     updatePreferences,
     openSettings,
     runWithDraftGuard
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      serverUrl: s.serverUrl,
+      currentUser: s.currentUser,
+      apps: s.apps,
+      activeSoftwareId: s.activeSoftwareId,
+      expandedSoftwareIds: s.expandedSoftwareIds,
+      softwarePage: s.softwarePage,
+      navHistory: s.navHistory,
+      navIndex: s.navIndex,
+      preferences: s.preferences,
+      softwarePagesBySoftware: s.softwarePagesBySoftware,
+      softwarePagesLoaded: s.softwarePagesLoaded,
+      uiSourcesRevision: s.uiSourcesRevision,
+      settingsDialogOpen: s.settingsDialogOpen,
+      softwareSettingsTargetId: s.softwareSettingsTargetId,
+      getCallOptions: s.getCallOptions,
+      removeAppSummary: s.removeAppSummary,
+      enterSoftware: s.enterSoftware,
+      setSoftwarePage: s.setSoftwarePage,
+      navigateBack: s.navigateBack,
+      navigateForward: s.navigateForward,
+      setSoftwarePages: s.setSoftwarePages,
+      updatePreferences: s.updatePreferences,
+      openSettings: s.openSettings,
+      runWithDraftGuard: s.runWithDraftGuard
+    }))
+  )
 
   const canManageSoftware = hasPermission(currentUser, 'software_manage')
   const canEditSettings = hasPermission(currentUser, 'settings')

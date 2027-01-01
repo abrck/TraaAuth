@@ -151,6 +151,7 @@ export interface WorkspaceFilesSnapshot {
   version?: string
   entries?: string[]
   stamps?: Record<string, string>
+  ui_files?: Record<string, string>
   project_error?: string
 }
 

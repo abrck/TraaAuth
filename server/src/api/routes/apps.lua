@@ -1,6 +1,6 @@
-local auth = require("core.auth")
-local store = require("core.store")
-local apps = require("apps")
+local auth = require("admin.auth")
+local apps_store = require("storage.apps_store")
+local apps = require("admin.apps_service")
 
 local route = {}
 
@@ -11,7 +11,7 @@ local function require_app_access(http, request, opts)
         return nil, status, reason
     end
     local id = request:stash("id")
-    local app = store.get(id)
+    local app = apps_store.get(id)
     if not app then
         return nil, 404, "软件不存在或已删除"
     end
@@ -25,19 +25,20 @@ local function require_app_access(http, request, opts)
 end
 
 function route.register(listener, http)
-    -- 软件列表与创建
-    listener:route({ path = "/api/apps", method = "GET" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps", method = "GET" },
+        http.handle(function(req)
             local session, status, reason = http.authenticate(req)
             if not session then
                 return nil, status, reason
             end
             return apps.list(session)
-        end, request)
-    end)
+        end)
+    )
 
-    listener:route({ path = "/api/apps", method = "POST" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps", method = "POST" },
+        http.handle(function(req)
             local session, status, reason = http.authenticate(req)
             if not session then
                 return nil, status, reason
@@ -49,14 +50,18 @@ function route.register(listener, http)
             if not body then
                 return nil, bstatus, breason
             end
-            local ip = req.peer and req.peer.host or nil
-            return apps.create(body.name, body.settings, session.username, ip)
-        end, request)
-    end)
+            return apps.create(
+                body.name,
+                body.settings,
+                session.username,
+                req.peer and req.peer.host or nil
+            )
+        end)
+    )
 
-    -- 运行诊断路由
-    listener:route({ path = "/api/apps/:id/diagnostics", method = "GET" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id/diagnostics", method = "GET" },
+        http.handle(function(req)
             local session, app, reason = require_app_access(http, req, {
                 capability = "resources",
                 denied_message = "当前账号没有查看运行诊断权限",
@@ -68,12 +73,13 @@ function route.register(listener, http)
             if rstatus then
                 return nil, rstatus, rreason
             end
-            return apps.diagnostics(app.id, {}, rev)
-        end, request)
-    end)
+            return apps.diagnostics(app.id, {}, rev, app)
+        end)
+    )
 
-    listener:route({ path = "/api/apps/:id/diagnostics", method = "DELETE" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id/diagnostics", method = "DELETE" },
+        http.handle(function(req)
             local session, app, reason = require_app_access(http, req, {
                 capability = "resources",
                 denied_message = "当前账号没有管理运行诊断权限",
@@ -81,13 +87,13 @@ function route.register(listener, http)
             if not session then
                 return nil, app, reason
             end
-            return apps.clear_diagnostics(app.id)
-        end, request)
-    end)
+            return apps.clear_diagnostics(app.id, app)
+        end)
+    )
 
-    -- 软件可编辑业务动作调用
-    listener:route({ path = "/api/apps/:id/invoke/:action", method = "POST" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id/invoke/:action", method = "POST" },
+        http.handle(function(req)
             local session, app, reason = require_app_access(http, req)
             if not session then
                 return nil, app, reason
@@ -101,25 +107,28 @@ function route.register(listener, http)
                 return nil, rstatus, rreason
             end
             return apps.invoke(app.id, req:stash("action"), body, {
+                app = app,
+                access_checked = true,
                 revision = rev,
                 session = session,
             })
-        end, request)
-    end)
+        end)
+    )
 
-    -- 单个软件详情、更新与删除
-    listener:route({ path = "/api/apps/:id", method = "GET" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id", method = "GET" },
+        http.handle(function(req)
             local session, app, reason = require_app_access(http, req)
             if not session then
                 return nil, app, reason
             end
             return app
-        end, request)
-    end)
+        end)
+    )
 
-    listener:route({ path = "/api/apps/:id", method = "PUT" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id", method = "PUT" },
+        http.handle(function(req)
             local session, app, reason = require_app_access(http, req, {
                 capability = "settings",
                 denied_message = "当前账号没有修改软件设置权限",
@@ -138,12 +147,13 @@ function route.register(listener, http)
             if rev ~= nil then
                 body.revision = rev
             end
-            return apps.update(app.id, body, session.username)
-        end, request)
-    end)
+            return apps.update(app.id, body, session.username, app)
+        end)
+    )
 
-    listener:route({ path = "/api/apps/:id", method = "DELETE" }, function(request)
-        return http.reply(function(req)
+    listener:route(
+        { path = "/api/apps/:id", method = "DELETE" },
+        http.handle(function(req)
             local session, app, reason = require_app_access(http, req, {
                 capability = "software_manage",
                 denied_message = "当前账号没有删除软件权限",
@@ -159,10 +169,15 @@ function route.register(listener, http)
             if rstatus then
                 return nil, rstatus, rreason
             end
-            local ip = req.peer and req.peer.host or nil
-            return apps.delete(app.id, rev, session.username, ip)
-        end, request)
-    end)
+            return apps.delete(
+                app.id,
+                rev,
+                session.username,
+                req.peer and req.peer.host or nil,
+                app
+            )
+        end)
+    )
 end
 
 return route

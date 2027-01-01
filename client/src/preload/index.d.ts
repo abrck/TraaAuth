@@ -20,7 +20,7 @@ export interface TraaHostApi {
   getSavedCredentials: (url: string) => Promise<SavedCredentials | null>
   saveCredentials: (url: string, cred: SavedCredentials) => Promise<boolean>
   deleteCredentials: (url: string) => Promise<void>
-  listSavedCredentialUrls: () => Promise<string[]>
+  listSavedCredentialKeys: () => Promise<string[]>
   httpRequest: (options: HttpRequestOptions) => Promise<HttpResponsePayload>
   windowControl: (
     action: 'minimize' | 'toggle-maximize' | 'close' | 'force-close'

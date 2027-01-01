@@ -29,7 +29,7 @@ export function LoginPage() {
     webNeedsSetup,
     autoLoginError,
     canRememberCreds,
-    savedCredUrls,
+    savedCredentialKeys,
     preferences,
     completeLogin,
     saveServerRecord,
@@ -295,7 +295,7 @@ export function LoginPage() {
         {view === 'picker' && !isWebMode ? (
           <AccountPicker
             accounts={sortedAccounts}
-            savedCredUrls={savedCredUrls}
+            savedCredentialKeys={savedCredentialKeys}
             quickEnteringKey={quickEnteringKey}
             onQuickLogin={(srv) => void handleQuickLogin(srv)}
             onEdit={openEditView}

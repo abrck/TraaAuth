@@ -1,5 +1,7 @@
 -- 授权状态、卡密检查和解绑策略只在软件自己的业务目录中定义。
 -- 全系统以 license:<id> 作为唯一授权真源，User 仅表示身份归属。
+local validate = require("backend.validate")
+
 local entitlement = {}
 
 function entitlement.license_status(card, now)
@@ -21,8 +23,9 @@ function entitlement.license_status(card, now)
     return "unused"
 end
 
-function entitlement.check_license(ctx, id)
-    local card = ctx.data.get("license:" .. id)
+-- 返回 card, card_type（若配置了卡种），避免调用方二次读取同一卡密与卡种。
+function entitlement.check_license(ctx, id, preloaded_card)
+    local card = preloaded_card or ctx.data.get("license:" .. id)
     if not card then
         ctx.reject(403, "授权无效")
     end
@@ -36,8 +39,9 @@ function entitlement.check_license(ctx, id)
     elseif status == "expired" then
         ctx.reject(403, "授权已到期")
     end
+    local ct
     if card.card_type_id then
-        local ct = ctx.data.get("card_type:" .. card.card_type_id)
+        ct = ctx.data.get("card_type:" .. card.card_type_id)
         if ct and ct.enabled == false then
             ctx.reject(403, "该卡种已停用")
         end
@@ -48,7 +52,7 @@ function entitlement.check_license(ctx, id)
             ctx.reject(403, "账号已封禁")
         end
     end
-    return card
+    return card, ct
 end
 
 function entitlement.has_member(card, uname)
@@ -76,24 +80,29 @@ function entitlement.user_role(card, uname)
     return nil
 end
 
-function entitlement.resolve_entitlements(ctx, card, type_map)
+function entitlement.resolve_entitlements(ctx, card, type_map, preloaded_ct)
     if not card or not card.card_type_id then
         return nil
     end
-    local ct = (type_map and type_map[card.card_type_id])
-        or ctx.data.get("card_type:" .. card.card_type_id)
+    if preloaded_ct ~= nil then
+        return preloaded_ct and preloaded_ct.entitlements or nil
+    end
+    if type_map ~= nil then
+        local ct = type_map[card.card_type_id]
+        return ct and ct.entitlements or nil
+    end
+    local ct = ctx.data.get("card_type:" .. card.card_type_id)
     return ct and ct.entitlements or nil
 end
 
 function entitlement.license_filter(ctx)
     local id = ctx.input.license
-    if id ~= nil and (type(id) ~= "string" or #id ~= 64 or id:find("[^0-9a-f]")) then
+    if id ~= nil and not validate.hex_lower(id, 64) then
         ctx.reject(400, "卡密 ID 无效")
     end
     return id
 end
 
--- 列表提示和实际解绑使用同一份策略结果。第二个返回值为有效期调整秒数，重置时为 nil。
 function entitlement.unbind_effect(ctx, card)
     local policy = ctx.settings.unbind_policy
     if policy == "reset" then

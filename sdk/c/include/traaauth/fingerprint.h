@@ -15,7 +15,7 @@
 #include <sys/utsname.h>
 #endif
 
-static int traa_hash_factor(const char* raw, char out[65]) {
+static int traa_detail_hash_factor(const char* raw, char out[65]) {
     if (!raw)
         return 0;
     while (*raw && isspace((unsigned char)*raw))
@@ -42,11 +42,11 @@ static int traa_hash_factor(const char* raw, char out[65]) {
 }
 
 #if defined(_WIN32)
-#define TRAA_SMBIOS_SIG 0x52534D42u
+#define TRAA_DETAIL_SMBIOS_SIG 0x52534D42u
 
-static const char* traa_smbios_str(const unsigned char* base,
-                                   const unsigned char* end,
-                                   unsigned char idx) {
+static const char* traa_detail_smbios_str(const unsigned char* base,
+                                          const unsigned char* end,
+                                          unsigned char idx) {
     if (!idx || base >= end)
         return NULL;
     const unsigned char* p= base;
@@ -61,14 +61,14 @@ static const char* traa_smbios_str(const unsigned char* base,
     return (p < end && *p) ? (const char*)p : NULL;
 }
 
-static void traa_win_smbios(char out_board[65]) {
-    UINT need= GetSystemFirmwareTable(TRAA_SMBIOS_SIG, 0, NULL, 0);
+static void traa_detail_win_smbios(char out_board[65]) {
+    UINT need= GetSystemFirmwareTable(TRAA_DETAIL_SMBIOS_SIG, 0, NULL, 0);
     if (need < 16 || need > 262144)
         return;
     unsigned char* buf= (unsigned char*)TRAA_MALLOC(need);
     if (!buf)
         return;
-    UINT got= GetSystemFirmwareTable(TRAA_SMBIOS_SIG, 0, buf, need);
+    UINT got= GetSystemFirmwareTable(TRAA_DETAIL_SMBIOS_SIG, 0, buf, need);
     if (got >= 16) {
         size_t tlen= (size_t)buf[4] | ((size_t)buf[5] << 8) |
                      ((size_t)buf[6] << 16) | ((size_t)buf[7] << 24);
@@ -100,9 +100,9 @@ static void traa_win_smbios(char out_board[65]) {
                              u[15]);
                 }
             } else if (type == 2 && slen >= 8) {
-                const char* s= traa_smbios_str(strs, send, p[7]);
+                const char* s= traa_detail_smbios_str(strs, send, p[7]);
                 if (s && *s && !ser[0])
-                    traa_strcopy(ser, sizeof(ser), s);
+                    traa_detail_strcopy(ser, sizeof(ser), s);
             }
             if (type == 127 || next + 2 > end)
                 break;
@@ -112,19 +112,19 @@ static void traa_win_smbios(char out_board[65]) {
         if (uuid[0] && ser[0])
             snprintf(comb, sizeof(comb), "%s|%s", uuid, ser);
         else if (uuid[0])
-            traa_strcopy(comb, sizeof(comb), uuid);
+            traa_detail_strcopy(comb, sizeof(comb), uuid);
         else if (ser[0])
-            traa_strcopy(comb, sizeof(comb), ser);
+            traa_detail_strcopy(comb, sizeof(comb), ser);
         if (comb[0])
-            traa_hash_factor(comb, out_board);
+            traa_detail_hash_factor(comb, out_board);
         crypto_wipe(comb, sizeof(comb));
     }
     crypto_wipe(buf, need);
     TRAA_FREE(buf);
 }
 
-static int traa_win_reg_str(const char* subkey, const char* name, char* buf,
-                            size_t cap) {
+static int traa_detail_win_reg_str(const char* subkey, const char* name,
+                                   char* buf, size_t cap) {
     HKEY key= NULL;
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE, subkey, 0, KEY_READ | KEY_WOW64_64KEY,
                       &key) != ERROR_SUCCESS)
@@ -139,7 +139,7 @@ static int traa_win_reg_str(const char* subkey, const char* name, char* buf,
     return ok;
 }
 #else
-static int traa_read_line(const char* path, char* buf, size_t cap) {
+static int traa_detail_read_line(const char* path, char* buf, size_t cap) {
     FILE* fp= fopen(path, "r");
     if (!fp)
         return 0;
@@ -160,13 +160,14 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
     char raw[512];
 
 #if defined(_WIN32)
-    if (traa_win_reg_str("SOFTWARE\\Microsoft\\Cryptography", "MachineGuid",
-                         raw, sizeof(raw)))
-        traa_hash_factor(raw, out->machine_guid);
-    traa_win_smbios(out->board);
-    if (traa_win_reg_str("HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
-                         "ProcessorNameString", raw, sizeof(raw)))
-        traa_hash_factor(raw, out->cpu);
+    if (traa_detail_win_reg_str("SOFTWARE\\Microsoft\\Cryptography",
+                                "MachineGuid", raw, sizeof(raw)))
+        traa_detail_hash_factor(raw, out->machine_guid);
+    traa_detail_win_smbios(out->board);
+    if (traa_detail_win_reg_str(
+            "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0",
+            "ProcessorNameString", raw, sizeof(raw)))
+        traa_detail_hash_factor(raw, out->cpu);
     char root[4]= "C:\\", windir[MAX_PATH]= {0};
     if (GetWindowsDirectoryA(windir, (UINT)sizeof(windir)) >= 3 &&
         windir[1] == ':')
@@ -175,7 +176,7 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
     if (GetVolumeInformationA(root, NULL, 0, &vol, NULL, NULL, NULL, 0) &&
         vol) {
         snprintf(raw, sizeof(raw), "vol:%08lx", (unsigned long)vol);
-        traa_hash_factor(raw, out->disk);
+        traa_detail_hash_factor(raw, out->disk);
     }
     HKEY tkey= NULL;
     if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
@@ -187,7 +188,7 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
             sz > 0) {
             if (type == REG_SZ) {
                 raw[sz]= '\0';
-                traa_hash_factor(raw, out->tpm);
+                traa_detail_hash_factor(raw, out->tpm);
             } else if (type == REG_BINARY) {
                 traa_hash_region(raw, (size_t)sz, out->tpm);
             }
@@ -207,39 +208,41 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
     if (sysctlbyname("machdep.cpu.brand_string", raw, &len, NULL, 0) == 0 &&
         len > 0) {
         raw[len]= '\0';
-        traa_hash_factor(raw, out->cpu);
+        traa_detail_hash_factor(raw, out->cpu);
     } else {
         len= sizeof(raw) - 1;
         if (sysctlbyname("hw.machine", raw, &len, NULL, 0) == 0 && len > 0) {
             raw[len]= '\0';
-            traa_hash_factor(raw, out->cpu);
+            traa_detail_hash_factor(raw, out->cpu);
         }
     }
 #elif defined(__ANDROID__)
     char prop[PROP_VALUE_MAX + 1];
     if (__system_property_get("ro.hardware", prop) > 0)
-        traa_hash_factor(prop, out->cpu);
+        traa_detail_hash_factor(prop, out->cpu);
 #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||   \
     defined(__DragonFly__)
     size_t len= sizeof(raw) - 1;
     if (sysctlbyname("kern.hostuuid", raw, &len, NULL, 0) == 0 && len > 0) {
         raw[len]= '\0';
-        traa_hash_factor(raw, out->machine_guid);
-    } else if (traa_read_line("/etc/hostid", raw, sizeof(raw))) {
-        traa_hash_factor(raw, out->machine_guid);
+        traa_detail_hash_factor(raw, out->machine_guid);
+    } else if (traa_detail_read_line("/etc/hostid", raw, sizeof(raw))) {
+        traa_detail_hash_factor(raw, out->machine_guid);
     }
     len= sizeof(raw) - 1;
     if (sysctlbyname("hw.model", raw, &len, NULL, 0) == 0 && len > 0) {
         raw[len]= '\0';
-        traa_hash_factor(raw, out->cpu);
+        traa_detail_hash_factor(raw, out->cpu);
     }
 #else
-    if (traa_read_line("/etc/machine-id", raw, sizeof(raw)) ||
-        traa_read_line("/var/lib/dbus/machine-id", raw, sizeof(raw)))
-        traa_hash_factor(raw, out->machine_guid);
-    if (traa_read_line("/sys/class/dmi/id/board_serial", raw, sizeof(raw)) ||
-        traa_read_line("/sys/class/dmi/id/product_uuid", raw, sizeof(raw)))
-        traa_hash_factor(raw, out->board);
+    if (traa_detail_read_line("/etc/machine-id", raw, sizeof(raw)) ||
+        traa_detail_read_line("/var/lib/dbus/machine-id", raw, sizeof(raw)))
+        traa_detail_hash_factor(raw, out->machine_guid);
+    if (traa_detail_read_line("/sys/class/dmi/id/board_serial", raw,
+                              sizeof(raw)) ||
+        traa_detail_read_line("/sys/class/dmi/id/product_uuid", raw,
+                              sizeof(raw)))
+        traa_detail_hash_factor(raw, out->board);
     FILE* fp= fopen("/proc/cpuinfo", "r");
     if (fp) {
         char line[512];
@@ -249,7 +252,7 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
                                  !strncmp(line, "Processor", 9))) {
                 char* col= strchr(line, ':');
                 if (col) {
-                    traa_hash_factor(col + 1, out->cpu);
+                    traa_detail_hash_factor(col + 1, out->cpu);
                     break;
                 }
             }
@@ -260,20 +263,20 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
                                  "/sys/block/sda/device/serial",
                                  "/sys/block/vda/serial"};
     for (size_t i= 0; i < sizeof(disks) / sizeof(*disks); i++)
-        if (traa_read_line(disks[i], raw, sizeof(raw)) &&
-            traa_hash_factor(raw, out->disk))
+        if (traa_detail_read_line(disks[i], raw, sizeof(raw)) &&
+            traa_detail_hash_factor(raw, out->disk))
             break;
     if (!out->cpu[0]) {
         struct utsname u;
         if (uname(&u) == 0 && u.machine[0]) {
             snprintf(raw, sizeof(raw), "%s|%s", u.sysname, u.machine);
-            traa_hash_factor(raw, out->cpu);
+            traa_detail_hash_factor(raw, out->cpu);
         }
     }
 #endif
 
     if (host_id && *host_id) {
-        if (!traa_hash_factor(host_id, out->machine_guid)) {
+        if (!traa_detail_hash_factor(host_id, out->machine_guid)) {
             crypto_wipe(raw, sizeof(raw));
             return 0;
         }
@@ -287,10 +290,10 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
 #if defined(_WIN32)
         DWORD hlen= (DWORD)sizeof(host);
         if (!GetComputerNameA(host, &hlen))
-            traa_strcopy(host, sizeof(host), "unknown");
+            traa_detail_strcopy(host, sizeof(host), "unknown");
 #else
         if (gethostname(host, sizeof(host) - 1) != 0 || !host[0])
-            traa_strcopy(host, sizeof(host), "unknown");
+            traa_detail_strcopy(host, sizeof(host), "unknown");
 #endif
         n= snprintf(comb, sizeof(comb), "v1:host:%s", host);
     }

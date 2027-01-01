@@ -10,7 +10,7 @@ import {
   type ApiCallOptions
 } from '@/lib/api'
 import { copyText } from '@/lib/format'
-import { hasPermission, type SoftwarePageId } from '@/store/useAppStore'
+import { hasPermission, type WorkspacePageId } from '@/store/useAppStore'
 import type { AdminUser, SoftwarePageMeta, SoftwareSettings, SoftwareSummary } from '@shared/types'
 
 export interface ConfirmRequest {
@@ -27,7 +27,7 @@ export interface SandboxRpcContext {
   askConfirm: (req: ConfirmRequest) => Promise<boolean>
   updateAppSummary: (app: SoftwareSummary) => void
   removeAppSummary: (id: string) => void
-  setSoftwarePage: (page: SoftwarePageId, filters?: Record<string, string>) => void
+  setSoftwarePage: (page: WorkspacePageId, filters?: Record<string, string>) => void
   setPageFilter: (page: string, key: string, value: string) => void
   openResourceAt: (path: string, line?: number) => void
   openSoftwareSettings: (softwareId: string) => void
@@ -159,10 +159,10 @@ export async function handleSandboxRpc(
         }
       }
       if (rawPage) {
-        const target: SoftwarePageId =
+        const target: WorkspacePageId =
           rawPage === 'resources' || rawPage === 'diagnostics' || rawPage.startsWith('page:')
-            ? (rawPage as SoftwarePageId)
-            : (`page:${rawPage}` as SoftwarePageId)
+            ? (rawPage as WorkspacePageId)
+            : (`page:${rawPage}` as WorkspacePageId)
         ctx.setSoftwarePage(target, filters)
       }
       return { result: true }

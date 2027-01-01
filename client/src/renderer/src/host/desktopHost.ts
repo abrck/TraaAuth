@@ -15,7 +15,7 @@ export function createDesktopHost(bridge: TraaHostApi): HostAdapter {
       get: (key) => bridge.getSavedCredentials(key),
       save: (key, cred) => bridge.saveCredentials(key, cred),
       remove: (key) => bridge.deleteCredentials(key),
-      listKeys: () => bridge.listSavedCredentialUrls()
+      listKeys: () => bridge.listSavedCredentialKeys()
     },
     files: {
       openFile: (opts) => bridge.openFile(opts),
