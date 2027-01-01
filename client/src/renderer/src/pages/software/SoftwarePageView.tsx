@@ -15,7 +15,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import { ApiError, managementPortFromUrl } from '@/lib/api'
+import { getApiErrorMessage, managementPortFromUrl } from '@/lib/api'
 import { toRelativeResourcePath } from '@/lib/sandbox/pages'
 import { clearSoftwareUiCache, loadSoftwareUiTree } from '@/lib/sandbox/sourceCache'
 import { handleSandboxRpc, type ConfirmRequest } from './sandbox/rpcHandler'
@@ -148,8 +148,6 @@ export function SoftwarePageView({
     [sandboxRuntime, channelId]
   )
 
-  const iframeKey = channelId
-
   useEffect(() => {
     setSandboxReady(false)
   }, [channelId])
@@ -169,7 +167,7 @@ export function SoftwarePageView({
       if (!sandboxRuntime) setSandboxRuntime(runtime)
       setUiData({ key: `${app.id}:${app.revision}:${uiSourcesRevision}`, files })
     } catch (err) {
-      setLoadError(err instanceof ApiError ? err.message : '读取页面源码失败')
+      setLoadError(getApiErrorMessage(err, '读取页面源码失败'))
     }
   }, [sandboxRuntime, getCallOptions, app.id, app.revision, uiSourcesRevision])
 

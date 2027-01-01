@@ -1,10 +1,12 @@
--- 软件脚本执行引擎：按软件版本复用编译后的 scope 环境、惰性事务、声明式权限缓存与运行诊断。
+-- 软件脚本执行引擎：按软件版本复用编译后的 scope 环境、惰性事务、声明式权限缓存与零闭包运行诊断。
 local utf8 = require("utf8")
 local fiber = require("fiber")
 local digest = require("digest")
 local json = require("json")
 local clock = require("clock")
 local crypto = require("infra.crypto")
+local env_util = require("infra.env")
+local schema = require("infra.schema")
 local app_kv = require("storage.app_kv")
 local sandbox = require("engine.sandbox")
 local diagnostics = require("engine.diagnostics")
@@ -20,7 +22,6 @@ local public_input_limit = 16 * 1024
 local manage_input_limit = 256 * 1024
 local manage_instructions = 6000000
 local manage_slice = { warn = 2, err = 4 }
-local PBKDF2_ITERATIONS = 100000
 
 local function public_reason(value)
     return (tostring(value):gsub("/[%w_./%-]+%.lua:%d+: ", ""))
@@ -120,9 +121,7 @@ local function json_size(value)
     return #json.encode(value)
 end
 
-local function json_object()
-    return setmetatable({}, { __serialize = "map" })
-end
+local json_object = schema.map
 
 local function random_bytes()
     return digest.urandom(80)
@@ -132,9 +131,9 @@ local function hash_password(password, salt)
     assert(type(password) == "string" and #password <= 256, "密码格式无效")
     assert(type(salt) == "string" and #salt >= 16 and #salt <= 128, "盐值格式无效")
     if box.is_in_txn() then
-        return crypto.pbkdf2_sync(password, salt, PBKDF2_ITERATIONS):hex()
+        return crypto.pbkdf2_sync(password, salt, crypto.PBKDF2_ITERATIONS):hex()
     end
-    return crypto.pbkdf2(password, salt, PBKDF2_ITERATIONS):hex()
+    return crypto.pbkdf2(password, salt, crypto.PBKDF2_ITERATIONS):hex()
 end
 
 local function verify_password(password, salt, expected)
@@ -278,15 +277,7 @@ function runtime.action_permission(app, action)
         cached_perms = {}
         if valid and type(declared) == "table" then
             for name, rule in pairs(declared) do
-                if type(rule) == "table" then
-                    local copy = {}
-                    for i, cap in ipairs(rule) do
-                        copy[i] = cap
-                    end
-                    cached_perms[name] = copy
-                else
-                    cached_perms[name] = rule
-                end
+                cached_perms[name] = type(rule) == "table" and table.copy(rule) or rule
             end
         end
         permissions_cache[app.id] = cached_perms
@@ -319,64 +310,54 @@ function runtime.clear_diagnostics(app)
     return { cleared = true }
 end
 
-local function invoke_fn(fn, issue, env, app_id, ...)
-    if issue then
-        return diagnostics.call(fn, ..., env, resources[app_id], issue)
+local function invoke_fn(fn, holder, env, app_id, ...)
+    if holder then
+        return diagnostics.call(fn, env, resources[app_id], holder, ...)
     end
     return fn(...)
 end
 
-local function invoke_after_fn(fn, ctx, result, issue, env, app_id)
-    if issue then
-        return diagnostics.call(function(c)
-            return fn(c, result)
-        end, ctx, env, resources[app_id], issue)
+local function step_before(fn, ctx, holder, env, app_id)
+    assert(type(fn) == "function", "before 钩子必须是函数")
+    local replaced = invoke_fn(fn, holder, env, app_id, ctx)
+    if replaced ~= nil then
+        assert(type(replaced) == "table", "before 钩子若返回值必须是输入参数对象")
+        ctx.input = replaced
     end
-    return fn(ctx, result)
 end
 
-local function run_before_entry(entry, ctx, issue, env, app_id)
+local function run_before_entry(entry, ctx, holder, env, app_id)
     if not entry then
         return
     end
-    local function step(fn)
-        assert(type(fn) == "function", "before 钩子必须是函数")
-        local replaced = invoke_fn(fn, issue, env, app_id, ctx)
-        if replaced ~= nil then
-            assert(
-                type(replaced) == "table",
-                "before 钩子若返回值必须是输入参数对象"
-            )
-            ctx.input = replaced
-        end
-    end
     if type(entry) == "function" then
-        step(entry)
+        step_before(entry, ctx, holder, env, app_id)
     else
-        for _, fn in ipairs(entry) do
-            step(fn)
+        for i = 1, #entry do
+            step_before(entry[i], ctx, holder, env, app_id)
         end
     end
 end
 
-local function run_after_entry(entry, ctx, result, issue, env, app_id)
+local function step_after(fn, ctx, result, holder, env, app_id)
+    assert(type(fn) == "function", "after 钩子必须是函数")
+    local replaced = invoke_fn(fn, holder, env, app_id, ctx, result)
+    if replaced ~= nil then
+        assert(type(replaced) == "table", "after 钩子若返回值必须是 JSON 对象")
+        return replaced
+    end
+    return result
+end
+
+local function run_after_entry(entry, ctx, result, holder, env, app_id)
     if not entry then
         return result
     end
-    local function step(fn)
-        assert(type(fn) == "function", "after 钩子必须是函数")
-        local replaced = invoke_after_fn(fn, ctx, result, issue, env, app_id)
-        if replaced ~= nil then
-            assert(type(replaced) == "table", "after 钩子若返回值必须是 JSON 对象")
-            result = replaced
-        end
-    end
     if type(entry) == "function" then
-        step(entry)
-    else
-        for _, fn in ipairs(entry) do
-            step(fn)
-        end
+        return step_after(entry, ctx, result, holder, env, app_id)
+    end
+    for i = 1, #entry do
+        result = step_after(entry[i], ctx, result, holder, env, app_id)
     end
     return result
 end
@@ -429,7 +410,7 @@ local function get_app_helpers(app_id, records)
     return cached_helpers
 end
 
-local function dispatch(app, scope, action, ctx, issue, return_json)
+local function dispatch(app, scope, action, ctx, holder, return_json)
     local entry = load_scope(app, scope)
     local env = entry.env
     if scope == "manage" then
@@ -443,20 +424,20 @@ local function dispatch(app, scope, action, ctx, issue, return_json)
     end
     local actions, scope_hooks = entry.actions, entry.hooks
     local handler = actions and actions[action]
-    if type(handler) ~= "function" or not action:match("^[%a_][%w_]*$") then
+    if type(handler) ~= "function" or not env_util.valid_identifier(action) then
         reject(404, "接口不存在")
     end
     local before_hooks = scope_hooks and scope_hooks.before
     if type(before_hooks) == "table" then
-        run_before_entry(before_hooks["*"], ctx, issue, env, app.id)
-        run_before_entry(before_hooks[action], ctx, issue, env, app.id)
+        run_before_entry(before_hooks["*"], ctx, holder, env, app.id)
+        run_before_entry(before_hooks[action], ctx, holder, env, app.id)
     end
-    local result = invoke_fn(handler, issue, env, app.id, ctx)
+    local result = invoke_fn(handler, holder, env, app.id, ctx)
     assert(type(result) == "table", "操作必须返回 JSON 对象")
     local after_hooks = scope_hooks and scope_hooks.after
     if type(after_hooks) == "table" then
-        result = run_after_entry(after_hooks[action], ctx, result, issue, env, app.id)
-        result = run_after_entry(after_hooks["*"], ctx, result, issue, env, app.id)
+        result = run_after_entry(after_hooks[action], ctx, result, holder, env, app.id)
+        result = run_after_entry(after_hooks["*"], ctx, result, holder, env, app.id)
     end
     assert(type(result) == "table", "操作必须返回 JSON 对象")
     local encoded = app_kv.encode_strict(result)
@@ -477,6 +458,22 @@ local function lazy_tx_hook()
     end
 end
 app_kv.set_write_hook(lazy_tx_hook)
+
+local active_notify_by_fiber = {}
+local function ctx_notify(id, wait)
+    if type(id) ~= "string" then
+        return
+    end
+    local fid = fiber.id()
+    local map = active_notify_by_fiber[fid]
+    if map == false then
+        map = {}
+        active_notify_by_fiber[fid] = map
+    end
+    if map then
+        map[id] = type(wait) == "number" and wait or true
+    end
+end
 
 local function run_with_lazy_tx(scope, fn, ...)
     local fid = fiber.id()
@@ -543,12 +540,13 @@ function runtime.invoke(app, scope, action, input, client, session, operator, op
                     .. " 以内的 JSON 参数"
         end
     end
-    local issue = scope ~= "manage" and {} or nil
-    local notifications
-    local reject_live = {}
+    local holder = scope ~= "manage" and {} or nil
     local now = clock.time()
-    local records, live = app_kv.open(app.id, now, reject_live)
+    local records, live, prev_live = app_kv.acquire(app.id, now, true)
     local helpers = get_app_helpers(app.id, records)
+    local fid = fiber.id()
+    local prev_notify = active_notify_by_fiber[fid]
+    active_notify_by_fiber[fid] = false
     local ctx = {
         id = app.id,
         name = app.name,
@@ -562,14 +560,7 @@ function runtime.invoke(app, scope, action, input, client, session, operator, op
         public_key = gateway.pin,
         json_size = json_size,
         json_object = json_object,
-        notify = function(id, wait)
-            if type(id) == "string" then
-                if not notifications then
-                    notifications = {}
-                end
-                notifications[id] = type(wait) == "number" and wait or true
-            end
-        end,
+        notify = ctx_notify,
         data = records,
         live = live,
         var = helpers.var,
@@ -596,22 +587,25 @@ function runtime.invoke(app, scope, action, input, client, session, operator, op
             scope,
             action,
             ctx,
-            issue,
+            holder,
             return_json
         )
         sandbox.reset_slice()
     else
         result, status, reason =
-            run_with_lazy_tx(scope, limited, dispatch, app, scope, action, ctx, issue, return_json)
+            run_with_lazy_tx(scope, limited, dispatch, app, scope, action, ctx, holder, return_json)
     end
+    local notifications = active_notify_by_fiber[fid]
+    active_notify_by_fiber[fid] = prev_notify
+    local reject_live = app_kv.release(prev_live)
     if result then
         if notifications then
             for id, wait in pairs(notifications) do
                 session_bus.wake(app.id, id, type(wait) == "number" and wait or nil)
             end
         end
-    elseif status and status >= 400 and status < 500 and #reject_live > 0 then
-        local _, fresh_live = app_kv.open(app.id, now)
+    elseif status and status >= 400 and status < 500 and reject_live and #reject_live > 0 then
+        local _, fresh_live, replay_prev = app_kv.acquire(app.id, now, false)
         for i = 1, #reject_live do
             local item = reject_live[i]
             if item.op == "delete" then
@@ -620,8 +614,10 @@ function runtime.invoke(app, scope, action, input, client, session, operator, op
                 pcall(fresh_live.set, item.key, item.value, item.ttl)
             end
         end
+        app_kv.release(replay_prev)
     end
-    if status == 500 and issue and issue.message then
+    if status == 500 and holder and holder.issue then
+        local issue = holder.issue
         issue.action = #action <= 128 and action or "自定义操作"
         issue.revision = app.revision
         pcall(diagnostics.remember, app.id, issue)

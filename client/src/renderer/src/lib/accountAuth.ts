@@ -4,12 +4,14 @@ import {
   authSetup,
   fetchLoginDescriptor,
   listSoftware,
+  normalizeServerUrl,
   serverAccountKey
 } from './api'
 import type {
   AuthSessionResult,
   LoginDescriptor,
   SavedCredentials,
+  SavedServer,
   SoftwareSummary
 } from '@shared/types'
 
@@ -68,4 +70,28 @@ export async function removeAccountCredentials(url: string, username?: string): 
   const key = serverAccountKey(url, username)
   if (!key) return
   await getHost().credentials.remove(key)
+}
+
+export async function loginWithSavedAccount(srv: SavedServer): Promise<
+  | { missing: true; normalized: string }
+  | {
+      missing: false
+      normalized: string
+      cred: SavedCredentials
+      desc: LoginDescriptor
+      session: AuthSessionResult
+      apps: SoftwareSummary[]
+    }
+> {
+  const normalized = normalizeServerUrl(srv.url)
+  const cred = await loadAccountCredentials(normalized, srv.username)
+  if (!cred) {
+    return { missing: true, normalized }
+  }
+  const { desc, session, apps } = await authenticateAndListSoftware(
+    normalized,
+    cred.username,
+    cred.password
+  )
+  return { missing: false, normalized, cred, desc, session, apps }
 }

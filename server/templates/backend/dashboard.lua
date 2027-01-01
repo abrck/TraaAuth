@@ -133,6 +133,22 @@ local function dashboard(ctx)
             renewed = 0,
         }
 
+        local function tally(ts, buckets)
+            if not ts then
+                return 0, 0, 0
+            end
+            local day = floor((ts + offset_sec) / 86400)
+            local in_period, in_prev = 0, 0
+            if day >= start_day and day <= end_day then
+                in_period = 1
+                local bi = day - start_day + 1
+                buckets[bi] = buckets[bi] + 1
+            elseif day >= prev_start_day and day < start_day then
+                in_prev = 1
+            end
+            return in_period, in_prev, day == today_day and 1 or 0
+        end
+
         local after
         repeat
             local rows
@@ -143,35 +159,17 @@ local function dashboard(ctx)
                 total = total + 1
                 status[st] = (status[st] or 0) + 1
 
-                local created = card.created
-                if created then
-                    local c_day = floor((created + offset_sec) / 86400)
-                    if c_day >= start_day and c_day <= end_day then
-                        period_created = period_created + 1
-                        local bi = c_day - start_day + 1
-                        created_buckets[bi] = created_buckets[bi] + 1
-                    elseif c_day >= prev_start_day and c_day < start_day then
-                        prev_created = prev_created + 1
-                    end
-                    if c_day == today_day then
-                        today_created = today_created + 1
-                    end
-                end
+                local cp, cr, ct = tally(card.created, created_buckets)
+                period_created = period_created + cp
+                prev_created = prev_created + cr
+                today_created = today_created + ct
 
-                local activated = card.activated
-                if activated then
+                if card.activated then
                     activated_count = activated_count + 1
-                    local a_day = floor((activated + offset_sec) / 86400)
-                    if a_day >= start_day and a_day <= end_day then
-                        period_activated = period_activated + 1
-                        local bi = a_day - start_day + 1
-                        activated_buckets[bi] = activated_buckets[bi] + 1
-                    elseif a_day >= prev_start_day and a_day < start_day then
-                        prev_activated = prev_activated + 1
-                    end
-                    if a_day == today_day then
-                        today_activated = today_activated + 1
-                    end
+                    local ap, ar, at = tally(card.activated, activated_buckets)
+                    period_activated = period_activated + ap
+                    prev_activated = prev_activated + ar
+                    today_activated = today_activated + at
                 end
 
                 if st == "active" and card.expires and card.expires > now then
@@ -196,22 +194,11 @@ local function dashboard(ctx)
             local rows
             rows, user_after = ctx.data.page("user:", user_after)
             for i = 1, #rows do
-                local user = rows[i].value
                 users_total = users_total + 1
-                local created = user.created
-                if created then
-                    local u_day = floor((created + offset_sec) / 86400)
-                    if u_day >= start_day and u_day <= end_day then
-                        period_users = period_users + 1
-                        local bi = u_day - start_day + 1
-                        users_buckets[bi] = users_buckets[bi] + 1
-                    elseif u_day >= prev_start_day and u_day < start_day then
-                        prev_users = prev_users + 1
-                    end
-                    if u_day == today_day then
-                        today_users = today_users + 1
-                    end
-                end
+                local up, ur, ut = tally(rows[i].value.created, users_buckets)
+                period_users = period_users + up
+                prev_users = prev_users + ur
+                today_users = today_users + ut
             end
         until not user_after
 
@@ -257,25 +244,15 @@ local function dashboard(ctx)
         ids[#ids + 1] = prefix:sub(SESS_PREFIX_LEN + 1, SESS_PREFIX_LEN + 64)
     end
     if #ids <= 400 then
-        for start = 1, #ids, 20 do
-            local keys = {}
-            local stop = math.min(start + 19, #ids)
-            for i = start, stop do
-                keys[#keys + 1] = "license:" .. ids[i]
-            end
-            local cards = ctx.data.get_many(keys)
-            for i = start, stop do
-                local id = ids[i]
-                local card = cards["license:" .. id]
-                if card and license_status(card, now) == "active" then
-                    local c = counts[sessions.prefix(id)] or 0
-                    if c > 0 then
-                        active_sessions = active_sessions + c
-                        online_licenses = online_licenses + 1
-                    end
+        entitlement.load_licenses_by_ids(ctx, ids, function(id, card)
+            if license_status(card, now) == "active" then
+                local c = counts[sessions.prefix(id)] or 0
+                if c > 0 then
+                    active_sessions = active_sessions + c
+                    online_licenses = online_licenses + 1
                 end
             end
-        end
+        end)
     else
         for i = 1, #ids do
             local c = counts[sessions.prefix(ids[i])] or 0

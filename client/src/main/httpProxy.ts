@@ -1,10 +1,10 @@
 import http from 'http'
 import https from 'https'
 import type { HttpRequestOptions, HttpResponsePayload } from '../shared/types'
+import { DEFAULT_HTTP_TIMEOUT_MS } from '../shared/url'
 
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 const MIN_TIMEOUT_MS = 1000
-const DEFAULT_TIMEOUT_MS = 30000
 const MAX_TIMEOUT_MS = 120000
 
 const NETWORK_ERROR_MESSAGES: Record<string, string> = {
@@ -57,7 +57,7 @@ export function performHttpRequest(options: HttpRequestOptions): Promise<HttpRes
     const client = parsedUrl.protocol === 'https:' ? https : http
     const timeoutMs = Math.max(
       MIN_TIMEOUT_MS,
-      Math.min(options.timeoutMs ?? DEFAULT_TIMEOUT_MS, MAX_TIMEOUT_MS)
+      Math.min(options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS, MAX_TIMEOUT_MS)
     )
     const headers: Record<string, string> = {
       Accept: 'application/json',

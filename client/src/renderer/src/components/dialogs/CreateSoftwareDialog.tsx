@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -17,7 +18,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
-import { ApiError, createSoftware } from '@/lib/api'
+import { createSoftware, getApiErrorMessage } from '@/lib/api'
 import { useAppStore } from '@/store/useAppStore'
 import type { SoftwareSummary } from '@shared/types'
 
@@ -30,7 +31,12 @@ export function CreateSoftwareDialog({
   onOpenChange: (open: boolean) => void
   onCreated?: (software: SoftwareSummary) => void
 }) {
-  const { getCallOptions, refreshApps } = useAppStore()
+  const { getCallOptions, refreshApps } = useAppStore(
+    useShallow((s) => ({
+      getCallOptions: s.getCallOptions,
+      refreshApps: s.refreshApps
+    }))
+  )
   const [name, setName] = useState('')
   const [desc, setDesc] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -60,7 +66,7 @@ export function CreateSoftwareDialog({
       onOpenChange(false)
       onCreated?.(created)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '创建失败')
+      setError(getApiErrorMessage(err, '创建失败'))
     } finally {
       setCreating(false)
     }

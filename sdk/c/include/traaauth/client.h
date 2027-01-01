@@ -161,7 +161,9 @@ static int traa_detail_write_frame(traa_client* c, const char* text, size_t n,
     size_t len= n + (sealed ? 16 : 0);
     if (len > TRAA_DETAIL_FRAME_MAX)
         return TRAA_INVALID;
-    unsigned char* buf= (unsigned char*)TRAA_MALLOC(4 + len);
+    unsigned char stack[1024];
+    unsigned char* buf=
+        4 + len <= sizeof(stack) ? stack : (unsigned char*)TRAA_MALLOC(4 + len);
     if (!buf)
         return TRAA_SYSTEM;
     traa_detail_put_be32(buf, (uint32_t)len);
@@ -170,7 +172,8 @@ static int traa_detail_write_frame(traa_client* c, const char* text, size_t n,
     if (!sealed || traa_detail_wire_cipher(&c->wire, 0, 1, buf + 4, n))
         rc= traa_detail_io(c, 1, buf, 4 + len, deadline);
     crypto_wipe(buf, 4 + len);
-    TRAA_FREE(buf);
+    if (buf != stack)
+        TRAA_FREE(buf);
     return rc;
 }
 
@@ -257,12 +260,13 @@ static int traa_detail_handshake(traa_client* c, const char* action,
     if (!ok)
         return TRAA_VERIFY;
 
-    traa_detail_jbuf jb= {0};
+    traa_detail_jbuf jb;
+    traa_detail_jbuf_init(&jb);
     mjson_printf(traa_detail_jbuf_fn, &jb,
                  "{\"version\":3,\"id\":%Q,\"action\":%Q,\"input\":%s}",
                  c->cfg.app_id, action, input_json);
     if (jb.err || !jb.ptr) {
-        TRAA_FREE(jb.ptr);
+        traa_detail_jbuf_wipe_free(&jb);
         return TRAA_SYSTEM;
     }
     static const unsigned char info[]= "TraaAuth/3 login";
@@ -275,8 +279,7 @@ static int traa_detail_handshake(traa_client* c, const char* action,
                                               info, sizeof(info) - 1) &&
                 traa_detail_hpke_seal(&hctx, (const unsigned char*)jb.ptr,
                                       jb.len, cipher);
-    crypto_wipe(jb.ptr, jb.len);
-    TRAA_FREE(jb.ptr);
+    traa_detail_jbuf_wipe_free(&jb);
     if (!sealed) {
         crypto_wipe(&hctx, sizeof(hctx));
         TRAA_FREE(cipher);
@@ -293,7 +296,8 @@ static int traa_detail_handshake(traa_client* c, const char* action,
 
     char key_b64[64], enc_b64[64];
     char* body_b64= (char*)TRAA_MALLOC(4 * ((clen + 2) / 3) + 1);
-    traa_detail_jbuf env= {0};
+    traa_detail_jbuf env;
+    traa_detail_jbuf_init(&env);
     if (keys_ok && body_b64) {
         traa_detail_b64_encode(key_b64, c->wire.receiver, 32);
         traa_detail_b64_encode(enc_b64, enc, 32);
@@ -305,11 +309,11 @@ static int traa_detail_handshake(traa_client* c, const char* action,
     TRAA_FREE(cipher);
     TRAA_FREE(body_b64);
     if (!keys_ok || env.err || !env.ptr) {
-        TRAA_FREE(env.ptr);
+        traa_detail_jbuf_free(&env);
         return TRAA_SYSTEM;
     }
     rc= traa_detail_write_frame(c, env.ptr, env.len, 0, deadline);
-    TRAA_FREE(env.ptr);
+    traa_detail_jbuf_free(&env);
     if (rc)
         return rc;
 
@@ -372,17 +376,26 @@ static int traa_detail_send_req(traa_client* c, const char* action,
         return TRAA_SESSION;
     if (!input_json || strlen(input_json) > 16384)
         return TRAA_INVALID;
-    traa_detail_jbuf jb= {0};
+    traa_detail_jbuf jb;
+    traa_detail_jbuf_init(&jb);
     mjson_printf(traa_detail_jbuf_fn, &jb,
                  "{\"id\":%d,\"action\":%Q,\"input\":%s}", id, action,
                  input_json);
     if (jb.err || !jb.ptr) {
-        TRAA_FREE(jb.ptr);
+        traa_detail_jbuf_free(&jb);
         return TRAA_SYSTEM;
     }
     int rc= traa_detail_write_frame(c, jb.ptr, jb.len, 1, until);
-    TRAA_FREE(jb.ptr);
+    traa_detail_jbuf_free(&jb);
     return rc;
+}
+
+static void traa_detail_unlink_pending(traa_client* c,
+                                       traa_detail_pending* req) {
+    traa_detail_pending** p= &c->pending;
+    while (*p != req)
+        p= &(*p)->next;
+    *p= req->next;
 }
 
 static int traa_detail_exchange(traa_client* c, const char* action,
@@ -409,10 +422,7 @@ static int traa_detail_exchange(traa_client* c, const char* action,
 
     if (rc) {
         traa_detail_mutex_lock(&c->lock);
-        traa_detail_pending** p= &c->pending;
-        while (*p != &req)
-            p= &(*p)->next;
-        *p= req.next;
+        traa_detail_unlink_pending(c, &req);
         traa_detail_mutex_unlock(&c->lock);
     } else {
         traa_detail_mutex_lock(&c->lock);
@@ -424,10 +434,7 @@ static int traa_detail_exchange(traa_client* c, const char* action,
             if (ms <= 0 || !traa_detail_cond_wait_ms(&req.ready, &c->lock, ms))
                 break;
         }
-        traa_detail_pending** p= &c->pending;
-        while (*p != &req)
-            p= &(*p)->next;
-        *p= req.next;
+        traa_detail_unlink_pending(c, &req);
         int ended= traa_detail_a32_load(&c->stop_code);
         rc= req.id ? (traa_authorized(c) ? TRAA_NETWORK
                                          : (ended ? ended : TRAA_SESSION))
@@ -484,12 +491,11 @@ static int traa_detail_handle_message(traa_client* c, const char* msg,
         strspn(ch, "0123456789abcdefABCDEF") != (size_t)clen)
         return TRAA_VERIFY;
 
-    traa_detail_jbuf jb= {0};
-    mjson_printf(traa_detail_jbuf_fn, &jb, "{\"challenge\":%Q}", ch);
-    int rc=
-        jb.err || !jb.ptr ? TRAA_SYSTEM : traa_detail_submit_ctrl(c, jb.ptr);
-    TRAA_FREE(jb.ptr);
-    return rc;
+    char body[96];
+    int blen= mjson_snprintf(body, sizeof(body), "{\"challenge\":%Q}", ch);
+    if (blen <= 0 || (size_t)blen >= sizeof(body))
+        return TRAA_SYSTEM;
+    return traa_detail_submit_ctrl(c, body);
 }
 
 static int traa_detail_complete(traa_client* c, const char* msg, int mlen,
@@ -749,12 +755,7 @@ TRAA_API int traa_logout(traa_client* c) {
         return TRAA_INVALID;
     int rc= TRAA_OK;
     if (traa_authorized(c)) {
-        char* out= NULL;
-        rc= traa_detail_exchange(c, "logout", "{}", &out);
-        if (!rc &&
-            !traa_detail_json_obj_true(out, (int)strlen(out), "logged_out"))
-            rc= TRAA_VERIFY;
-        TRAA_FREE(out);
+        rc= traa_detail_exchange(c, "logout", "{}", NULL);
     } else if (traa_detail_a64_load(&c->deadline)) {
         rc= TRAA_SESSION;
     } else if (c->had_session) {
@@ -806,7 +807,8 @@ TRAA_API int traa_login(traa_client* c, const traa_login_opts* opts) {
         device_id= prof->device_id;
     }
 
-    traa_detail_jbuf jb= {0};
+    traa_detail_jbuf jb;
+    traa_detail_jbuf_init(&jb);
     mjson_printf(traa_detail_jbuf_fn, &jb, "{\"device\":%Q", device_id);
     if (is_card) {
         mjson_printf(traa_detail_jbuf_fn, &jb, ",\"key\":%Q", opts->card);
@@ -839,13 +841,21 @@ TRAA_API int traa_login(traa_client* c, const traa_login_opts* opts) {
     }
     mjson_printf(traa_detail_jbuf_fn, &jb, "}");
     if (jb.err || !jb.ptr) {
-        TRAA_FREE(jb.ptr);
+        traa_detail_jbuf_wipe_free(&jb);
         return traa_detail_finish_front(c, TRAA_SYSTEM);
     }
     int rc= traa_detail_start_session(c, jb.ptr);
-    crypto_wipe(jb.ptr, jb.len);
-    TRAA_FREE(jb.ptr);
+    traa_detail_jbuf_wipe_free(&jb);
     return rc;
+}
+
+static int traa_detail_validate_call_input(const char** json_io) {
+    if (!*json_io)
+        *json_io= "{}";
+    size_t jlen= strlen(*json_io);
+    return traa_detail_json_valid_object(*json_io, jlen) &&
+           traa_detail_json_find_last(*json_io, (int)jlen, "session", NULL,
+                                      NULL) == MJSON_TOK_INVALID;
 }
 
 TRAA_API int traa_preauth_call(traa_client* c, const char* action,
@@ -854,14 +864,7 @@ TRAA_API int traa_preauth_call(traa_client* c, const char* action,
         return traa_detail_finish_front(c, TRAA_INVALID);
     *json_out= NULL;
     if (!c || !traa_detail_name_ok(action) || !strcmp(action, "login") ||
-        traa_authorized(c))
-        return traa_detail_finish_front(c, TRAA_INVALID);
-    if (!json)
-        json= "{}";
-    size_t jlen= strlen(json);
-    if (!traa_detail_json_valid_object(json, jlen) ||
-        traa_detail_json_find_last(json, (int)jlen, "session", NULL, NULL) !=
-            MJSON_TOK_INVALID)
+        traa_authorized(c) || !traa_detail_validate_call_input(&json))
         return traa_detail_finish_front(c, TRAA_INVALID);
     traa_detail_join_worker(c);
     int rc= traa_detail_handshake(
@@ -878,7 +881,8 @@ TRAA_API int traa_authenticate(traa_client* c, const traa_auth_opts* opts,
     if (!c || !opts || !opts->username || !*opts->username || !opts->password ||
         !*opts->password || traa_authorized(c))
         return traa_detail_finish_front(c, TRAA_INVALID);
-    traa_detail_jbuf jb= {0};
+    traa_detail_jbuf jb;
+    traa_detail_jbuf_init(&jb);
     if (opts->device && *opts->device)
         mjson_printf(traa_detail_jbuf_fn, &jb,
                      "{\"username\":%Q,\"password\":%Q,\"device\":%Q}",
@@ -888,12 +892,11 @@ TRAA_API int traa_authenticate(traa_client* c, const traa_auth_opts* opts,
                      "{\"username\":%Q,\"password\":%Q}", opts->username,
                      opts->password);
     if (jb.err || !jb.ptr) {
-        TRAA_FREE(jb.ptr);
+        traa_detail_jbuf_wipe_free(&jb);
         return traa_detail_finish_front(c, TRAA_SYSTEM);
     }
     int rc= traa_preauth_call(c, "authenticate", jb.ptr, json_out);
-    crypto_wipe(jb.ptr, jb.len);
-    TRAA_FREE(jb.ptr);
+    traa_detail_jbuf_wipe_free(&jb);
     return rc;
 }
 
@@ -908,12 +911,7 @@ TRAA_API int traa_call(traa_client* c, const char* action, const char* json,
     for (size_t i= 0; i < sizeof(reserved) / sizeof(*reserved); i++)
         if (!strcmp(action, reserved[i]))
             return traa_detail_finish_front(c, TRAA_INVALID);
-    if (!json)
-        json= "{}";
-    size_t jlen= strlen(json);
-    if (!traa_detail_json_valid_object(json, jlen) ||
-        traa_detail_json_find_last(json, (int)jlen, "session", NULL, NULL) !=
-            MJSON_TOK_INVALID)
+    if (!traa_detail_validate_call_input(&json))
         return traa_detail_finish_front(c, TRAA_INVALID);
     int rc= traa_detail_exchange(c, action, json, json_out);
     return traa_detail_finish_front(c, rc);
@@ -925,18 +923,21 @@ TRAA_API int traa_get_vars(traa_client* c, const char* key, char** json_out) {
     *json_out= NULL;
     if (!c)
         return traa_detail_finish_front(c, TRAA_INVALID);
-    traa_detail_jbuf jb= {0};
-    if (key && *key)
-        mjson_printf(traa_detail_jbuf_fn, &jb, "{\"key\":%Q}", key);
-    else
-        mjson_printf(traa_detail_jbuf_fn, &jb, "{}");
+    if (!key || !*key) {
+        return traa_authorized(c)
+                   ? traa_call(c, "vars", "{}", json_out)
+                   : traa_preauth_call(c, "vars", "{}", json_out);
+    }
+    traa_detail_jbuf jb;
+    traa_detail_jbuf_init(&jb);
+    mjson_printf(traa_detail_jbuf_fn, &jb, "{\"key\":%Q}", key);
     if (jb.err || !jb.ptr) {
-        TRAA_FREE(jb.ptr);
+        traa_detail_jbuf_free(&jb);
         return traa_detail_finish_front(c, TRAA_SYSTEM);
     }
     int rc= traa_authorized(c) ? traa_call(c, "vars", jb.ptr, json_out)
                                : traa_preauth_call(c, "vars", jb.ptr, json_out);
-    TRAA_FREE(jb.ptr);
+    traa_detail_jbuf_free(&jb);
     return rc;
 }
 

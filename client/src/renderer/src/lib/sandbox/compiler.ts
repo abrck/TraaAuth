@@ -1,4 +1,5 @@
 import { transform } from 'sucrase'
+import { expandModuleCandidates, normalizePosixRelative } from '@shared/sandboxPaths'
 import sandboxRuntimeJs from '@/generated/sandbox/sandbox-runtime.js?raw'
 import sandboxRuntimeCss from '@/generated/sandbox/sandbox-runtime.css?raw'
 
@@ -45,40 +46,14 @@ export function buildSandboxBootShell(channelId: string, dark: boolean): string 
 </html>`
 }
 
-function normalizeRelativePath(fromFile: string, rel: string): string {
-  const parts = fromFile.split('/').slice(0, -1)
-  for (const seg of rel.split('/')) {
-    if (!seg || seg === '.') continue
-    if (seg === '..') {
-      if (parts.length > 0) parts.pop()
-    } else {
-      parts.push(seg)
-    }
-  }
-  return parts.join('/')
-}
-
 function resolveRelativeImport(
   fromFile: string,
   spec: string,
   available: Set<string>
 ): string | null {
   if (!spec.startsWith('.')) return null
-  const base = normalizeRelativePath(fromFile, spec)
-  const candidates = [
-    base,
-    `${base}.tsx`,
-    `${base}.ts`,
-    `${base}.jsx`,
-    `${base}.js`,
-    `${base}.json`,
-    `${base}.css`,
-    `${base}/index.tsx`,
-    `${base}/index.ts`,
-    `${base}/index.jsx`,
-    `${base}/index.js`
-  ]
-  for (const candidate of candidates) {
+  const base = normalizePosixRelative(fromFile, spec)
+  for (const candidate of expandModuleCandidates(base)) {
     if (available.has(candidate)) return candidate
   }
   return null

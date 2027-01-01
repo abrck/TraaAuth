@@ -1,4 +1,4 @@
--- 令牌桶限速。时间由调用方传入（单调秒），不阻塞、不逐项定时。
+-- 令牌桶与有界键限速池。时间由调用方传入（单调秒），不阻塞、不逐项定时。
 local throttle = {}
 
 -- 解析 "<突发次数>/<每秒补充次数>"，未设置时返回默认值，格式非法返回 nil。
@@ -30,6 +30,35 @@ function throttle.allow(bucket, now)
     end
     bucket.tokens = bucket.tokens - 1
     return true
+end
+
+-- 有界键限速池：自动维护键数量上限并支持 reset 准确回收计数，消除各层重复实现与计数漂移。
+function throttle.pool(burst, rate, max_keys)
+    local limit = max_keys or 65536
+    local buckets, count = {}, 0
+    local pool = {}
+
+    function pool.allow(key, now)
+        local bucket = buckets[key]
+        if not bucket then
+            if count >= limit then
+                buckets, count = {}, 0
+            end
+            count = count + 1
+            bucket = throttle.new(burst, rate)
+            buckets[key] = bucket
+        end
+        return throttle.allow(bucket, now)
+    end
+
+    function pool.reset(key)
+        if buckets[key] ~= nil then
+            buckets[key] = nil
+            count = math.max(0, count - 1)
+        end
+    end
+
+    return pool
 end
 
 return throttle

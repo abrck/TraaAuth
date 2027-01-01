@@ -162,20 +162,18 @@ local function devices(ctx)
         if #index_rows == 0 then
             break
         end
-        local keys = {}
+        local ids = {}
         for i, row in ipairs(index_rows) do
-            keys[i] = "license:" .. row.doc_key
+            ids[i] = row.doc_key
         end
-        local loaded = ctx.data.get_many(keys)
-        for _, row in ipairs(index_rows) do
-            local id = row.doc_key
-            local card = loaded["license:" .. id]
-            if card then
-                local stop = add_card(id, card, 1)
-                if stop then
-                    return result(id, stop)
-                end
+        local stopped = entitlement.load_licenses_by_ids(ctx, ids, function(id, card)
+            local stop = add_card(id, card, 1)
+            if stop then
+                return { id = id, stop = stop }
             end
+        end)
+        if stopped then
+            return result(stopped.id, stopped.stop)
         end
         if not next_cursor then
             break

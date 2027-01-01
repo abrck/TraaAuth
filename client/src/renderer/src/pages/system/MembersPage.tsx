@@ -62,7 +62,7 @@ import {
   TableRow
 } from '@/components/ui/table'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
-import { ApiError, createAdmin, deleteAdmin, listAdmins, updateAdmin } from '@/lib/api'
+import { createAdmin, deleteAdmin, getApiErrorMessage, listAdmins, updateAdmin } from '@/lib/api'
 import { useLatestRequest } from '@/lib/useLatestRequest'
 import { useAppStore } from '@/store/useAppStore'
 import type { AdminUser, MemberPermissions, PermissionCapability } from '@shared/types'
@@ -128,7 +128,7 @@ export function MembersPage({ refreshKey = 0 }: { refreshKey?: number }) {
       setItems(list)
     } catch (err) {
       if (!guard.isLatest(seq)) return
-      setError(err instanceof ApiError ? err.message : '加载成员列表失败')
+      setError(getApiErrorMessage(err, '加载成员列表失败'))
     } finally {
       if (guard.isLatest(seq)) setLoading(false)
     }
@@ -190,7 +190,7 @@ export function MembersPage({ refreshKey = 0 }: { refreshKey?: number }) {
       setFormOpen(false)
       await load()
     } catch (err) {
-      setFormError(err instanceof ApiError ? err.message : '保存失败')
+      setFormError(getApiErrorMessage(err, '保存失败'))
     } finally {
       setSaving(false)
     }
@@ -205,7 +205,7 @@ export function MembersPage({ refreshKey = 0 }: { refreshKey?: number }) {
       toast.success(!u.enabled ? '已启用' : '已停用')
       await load()
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '更新失败')
+      toast.error(getApiErrorMessage(err, '更新失败'))
     } finally {
       setTogglingId(null)
     }
@@ -513,7 +513,7 @@ export function MembersPage({ refreshKey = 0 }: { refreshKey?: number }) {
                   setDeleteTarget(null)
                   await load()
                 } catch (err) {
-                  toast.error(err instanceof ApiError ? err.message : '删除失败')
+                  toast.error(getApiErrorMessage(err, '删除失败'))
                 }
               }}
             >

@@ -2,15 +2,7 @@ import { app, safeStorage } from 'electron'
 import { mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import type { HostPreferences, SavedCredentials } from '../shared/types'
-
-const DEFAULT_PREFERENCES: HostPreferences = {
-  servers: [],
-  autoLogin: false,
-  theme: 'system',
-  sidebarCollapsed: false,
-  pinnedSoftware: {},
-  softwareLastOpened: {}
-}
+import { createDefaultPreferences } from '../shared/url'
 
 function userDataFile(filename: string): string {
   const dir = app.getPath('userData')
@@ -97,7 +89,7 @@ export function readPreferences(): HostPreferences {
     const raw = readFileSync(userDataFile('preferences.json'), 'utf8')
     return sanitizePreferences(JSON.parse(raw) as Partial<HostPreferences>)
   } catch {
-    return { ...DEFAULT_PREFERENCES, pinnedSoftware: {}, softwareLastOpened: {} }
+    return createDefaultPreferences()
   }
 }
 

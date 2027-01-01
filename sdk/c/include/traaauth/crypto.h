@@ -141,33 +141,51 @@ static void traa_detail_sha256(const void* data, size_t len,
     traa_detail_sha256_final(&ctx, out);
 }
 
-static void traa_detail_hmac_sha256(const void* key, size_t key_len,
-                                    const void* msg, size_t msg_len,
-                                    unsigned char out[32]) {
-    unsigned char kbuf[64], ipad[64], opad[64], inner[32];
+typedef struct {
+    unsigned char ipad[64];
+    unsigned char opad[64];
+} traa_detail_hmac_ctx;
+
+static void traa_detail_hmac_init(traa_detail_hmac_ctx* hm, const void* key,
+                                  size_t key_len) {
+    unsigned char kbuf[64];
     memset(kbuf, 0, sizeof(kbuf));
     if (key_len > 64)
         traa_detail_sha256(key, key_len, kbuf);
     else if (key_len)
         memcpy(kbuf, key, key_len);
     for (int i= 0; i < 64; i++) {
-        ipad[i]= (unsigned char)(kbuf[i] ^ 0x36u);
-        opad[i]= (unsigned char)(kbuf[i] ^ 0x5cu);
+        hm->ipad[i]= (unsigned char)(kbuf[i] ^ 0x36u);
+        hm->opad[i]= (unsigned char)(kbuf[i] ^ 0x5cu);
     }
+    crypto_wipe(kbuf, sizeof(kbuf));
+}
+
+static void traa_detail_hmac_finish(const traa_detail_hmac_ctx* hm,
+                                    traa_detail_sha256_ctx* inner_ctx,
+                                    unsigned char out[32]) {
+    unsigned char inner[32];
+    traa_detail_sha256_final(inner_ctx, inner);
+    traa_detail_sha256_ctx outer;
+    traa_detail_sha256_init(&outer);
+    traa_detail_sha256_update(&outer, hm->opad, 64);
+    traa_detail_sha256_update(&outer, inner, 32);
+    traa_detail_sha256_final(&outer, out);
+    crypto_wipe(inner, sizeof(inner));
+}
+
+static void traa_detail_hmac_sha256(const void* key, size_t key_len,
+                                    const void* msg, size_t msg_len,
+                                    unsigned char out[32]) {
+    traa_detail_hmac_ctx hm;
+    traa_detail_hmac_init(&hm, key, key_len);
     traa_detail_sha256_ctx ctx;
     traa_detail_sha256_init(&ctx);
-    traa_detail_sha256_update(&ctx, ipad, 64);
+    traa_detail_sha256_update(&ctx, hm.ipad, 64);
     if (msg_len)
         traa_detail_sha256_update(&ctx, msg, msg_len);
-    traa_detail_sha256_final(&ctx, inner);
-    traa_detail_sha256_init(&ctx);
-    traa_detail_sha256_update(&ctx, opad, 64);
-    traa_detail_sha256_update(&ctx, inner, 32);
-    traa_detail_sha256_final(&ctx, out);
-    crypto_wipe(kbuf, sizeof(kbuf));
-    crypto_wipe(ipad, sizeof(ipad));
-    crypto_wipe(opad, sizeof(opad));
-    crypto_wipe(inner, sizeof(inner));
+    traa_detail_hmac_finish(&hm, &ctx, out);
+    crypto_wipe(&hm, sizeof(hm));
 }
 
 static void traa_detail_hkdf_extract(const void* salt, size_t salt_len,
@@ -184,36 +202,27 @@ static int traa_detail_hkdf_expand(const unsigned char prk[32],
                                    unsigned char* okm, size_t okm_len) {
     if (okm_len > 255u * 32u)
         return 0;
-    unsigned char t[32], ipad[64], opad[64], inner[32];
-    for (int i= 0; i < 64; i++) {
-        unsigned char kb= i < 32 ? prk[i] : 0;
-        ipad[i]= (unsigned char)(kb ^ 0x36u);
-        opad[i]= (unsigned char)(kb ^ 0x5cu);
-    }
+    traa_detail_hmac_ctx hm;
+    traa_detail_hmac_init(&hm, prk, 32);
+    unsigned char t[32];
     size_t tlen= 0, off= 0;
     for (unsigned char ctr= 1; off < okm_len; ctr++) {
         traa_detail_sha256_ctx ctx;
         traa_detail_sha256_init(&ctx);
-        traa_detail_sha256_update(&ctx, ipad, 64);
+        traa_detail_sha256_update(&ctx, hm.ipad, 64);
         if (tlen)
             traa_detail_sha256_update(&ctx, t, tlen);
         if (info_len)
             traa_detail_sha256_update(&ctx, info, info_len);
         traa_detail_sha256_update(&ctx, &ctr, 1);
-        traa_detail_sha256_final(&ctx, inner);
-        traa_detail_sha256_init(&ctx);
-        traa_detail_sha256_update(&ctx, opad, 64);
-        traa_detail_sha256_update(&ctx, inner, 32);
-        traa_detail_sha256_final(&ctx, t);
+        traa_detail_hmac_finish(&hm, &ctx, t);
         size_t take= okm_len - off > 32 ? 32 : okm_len - off;
         memcpy(okm + off, t, take);
         off+= take;
         tlen= 32;
     }
     crypto_wipe(t, sizeof(t));
-    crypto_wipe(ipad, sizeof(ipad));
-    crypto_wipe(opad, sizeof(opad));
-    crypto_wipe(inner, sizeof(inner));
+    crypto_wipe(&hm, sizeof(hm));
     return 1;
 }
 

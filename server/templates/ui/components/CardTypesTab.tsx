@@ -6,15 +6,9 @@ import {
   cn,
   ContextMenu,
   ContextMenuContent,
-  ContextMenuGroup,
-  ContextMenuItem,
-  ContextMenuSeparator,
   ContextMenuTrigger,
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
   Empty,
   EmptyContent,
@@ -32,9 +26,15 @@ import {
 import {
   formatCardTypeDuration,
   formatSeatSpec,
+  getErrorMessage,
   type CardTypeRecord
 } from '../lib/format'
-import { ErrorAlert, TableSkeleton } from './FormFields'
+import {
+  ActionMenuGroups,
+  ErrorAlert,
+  TableSkeleton,
+  type ActionMenuItemSpec
+} from './FormFields'
 
 export function CardTypesTab({
   cardTypes,
@@ -91,7 +91,7 @@ export function CardTypesTab({
       )
       onChanged()
     } catch (err) {
-      void traa.toast(err instanceof Error ? err.message : '操作失败', 'error')
+      void traa.toast(getErrorMessage(err, '操作失败'), 'error')
     } finally {
       setTogglingId(null)
     }
@@ -145,6 +145,21 @@ export function CardTypesTab({
             const active = ct.enabled !== false
             const ents = Array.isArray(ct.entitlements) ? ct.entitlements : []
             const count = ct.license_count ?? 0
+            const menuGroups: ActionMenuItemSpec[][] = [
+              [
+                { label: '生成卡密', disabled: !active, onSelect: () => onIssue(ct) },
+                { label: '查看名下卡密', onSelect: () => onViewLicenses(ct) },
+                { label: '编辑卡种', onSelect: () => onEdit(ct) }
+              ],
+              [
+                {
+                  label: active ? '停用卡种' : '启用卡种',
+                  disabled: togglingId === ct.id,
+                  onSelect: () => void handleToggle(ct)
+                },
+                { label: '删除卡种', destructive: true, onSelect: () => onDelete(ct) }
+              ]
+            ]
             return (
               <ContextMenu key={ct.id}>
                 <ContextMenuTrigger asChild>
@@ -223,56 +238,14 @@ export function CardTypesTab({
                           </Button>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-40">
-                          <DropdownMenuGroup>
-                            <DropdownMenuItem disabled={!active} onSelect={() => onIssue(ct)}>
-                              生成卡密
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onSelect={() => onViewLicenses(ct)}>
-                              查看名下卡密
-                            </DropdownMenuItem>
-                            <DropdownMenuItem onSelect={() => onEdit(ct)}>
-                              编辑卡种
-                            </DropdownMenuItem>
-                          </DropdownMenuGroup>
-                          <DropdownMenuSeparator />
-                          <DropdownMenuGroup>
-                            <DropdownMenuItem
-                              disabled={togglingId === ct.id}
-                              onSelect={() => void handleToggle(ct)}
-                            >
-                              {active ? '停用卡种' : '启用卡种'}
-                            </DropdownMenuItem>
-                            <DropdownMenuItem variant="destructive" onSelect={() => onDelete(ct)}>
-                              删除卡种
-                            </DropdownMenuItem>
-                          </DropdownMenuGroup>
+                          <ActionMenuGroups groups={menuGroups} kind="dropdown" />
                         </DropdownMenuContent>
                       </DropdownMenu>
                     </TableCell>
                   </TableRow>
                 </ContextMenuTrigger>
                 <ContextMenuContent className="w-40">
-                  <ContextMenuGroup>
-                    <ContextMenuItem disabled={!active} onSelect={() => onIssue(ct)}>
-                      生成卡密
-                    </ContextMenuItem>
-                    <ContextMenuItem onSelect={() => onViewLicenses(ct)}>
-                      查看名下卡密
-                    </ContextMenuItem>
-                    <ContextMenuItem onSelect={() => onEdit(ct)}>编辑卡种</ContextMenuItem>
-                  </ContextMenuGroup>
-                  <ContextMenuSeparator />
-                  <ContextMenuGroup>
-                    <ContextMenuItem
-                      disabled={togglingId === ct.id}
-                      onSelect={() => void handleToggle(ct)}
-                    >
-                      {active ? '停用卡种' : '启用卡种'}
-                    </ContextMenuItem>
-                    <ContextMenuItem variant="destructive" onSelect={() => onDelete(ct)}>
-                      删除卡种
-                    </ContextMenuItem>
-                  </ContextMenuGroup>
+                  <ActionMenuGroups groups={menuGroups} kind="context" />
                 </ContextMenuContent>
               </ContextMenu>
             )

@@ -175,13 +175,18 @@ export function durationToHours(rawValue: string, unit: DurationUnit): number | 
   return hours
 }
 
+const UNIT_LABEL_MAP: Record<DurationUnit, string> = {
+  hour: '小时',
+  day: '天',
+  week: '周',
+  month: '月',
+  year: '年'
+}
+
 export function formatCardTypeDuration(hours?: number | null): string {
-  if (!hours) return '永久'
-  if (hours % 8760 === 0) return `${hours / 8760} 年`
-  if (hours % 720 === 0) return `${hours / 720} 月`
-  if (hours % 168 === 0) return `${hours / 168} 周`
-  if (hours % 24 === 0) return `${hours / 24} 天`
-  return `${hours} 小时`
+  const { value, unit } = splitHoursToDuration(hours)
+  if (unit === 'permanent') return '永久'
+  return `${value} ${UNIT_LABEL_MAP[unit]}`
 }
 
 export function formatCardTypeSummary(ct: CardTypeRecord): string {
@@ -193,21 +198,22 @@ export function formatCardTypeSummary(ct: CardTypeRecord): string {
   return parts.join(' · ')
 }
 
+const pad2 = (n: number) => String(n).padStart(2, '0')
+
+export function formatDateInput(date: Date): string {
+  return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
+}
+
 export function formatUnixTime(seconds?: number | null, withSeconds = false): string {
   if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return '—'
   const date = new Date(seconds * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const base = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
-    date.getHours()
-  )}:${pad(date.getMinutes())}`
-  return withSeconds ? `${base}:${pad(date.getSeconds())}` : base
+  const base = `${formatDateInput(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`
+  return withSeconds ? `${base}:${pad2(date.getSeconds())}` : base
 }
 
 export function formatUnixDate(seconds?: number | null): string {
   if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return '—'
-  const date = new Date(seconds * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  return formatDateInput(new Date(seconds * 1000))
 }
 
 export function localTimezoneOffsetMinutes(): number {
@@ -283,4 +289,56 @@ export function buildCsv(headers: string[], rows: Array<Array<unknown>>): string
     ...rows.map((row) => row.map(csvEscapeCell).join(','))
   ]
   return `\uFEFF${lines.join('\r\n')}\r\n`
+}
+
+export function getErrorMessage(err: unknown, fallback: string): string {
+  return err instanceof Error && err.message ? err.message : fallback
+}
+
+export async function copyWithToast(
+  traa: {
+    copy: (text: string) => Promise<boolean>
+    toast: (message: string, variant?: 'success' | 'error' | 'info') => unknown
+  },
+  text: string,
+  message = '已复制'
+): Promise<boolean> {
+  const ok = await traa.copy(text)
+  if (ok) void traa.toast(message, 'success')
+  return ok
+}
+
+export interface ChunkInvokeResult {
+  changed: number
+  doneChunks: number
+  error?: string
+}
+
+export async function invokeInChunks(
+  traa: { invoke: <T>(action: string, input: Record<string, unknown>) => Promise<T> },
+  action: string,
+  ids: string[],
+  extraPayload?: Record<string, unknown>,
+  chunkSize = 20
+): Promise<ChunkInvokeResult> {
+  let changed = 0
+  let doneChunks = 0
+  try {
+    for (let i = 0; i < ids.length; i += chunkSize) {
+      const chunk = ids.slice(i, i + chunkSize)
+      const res = await traa.invoke<{ changed?: number }>(action, {
+        ...(extraPayload || {}),
+        ids: chunk
+      })
+      changed += res.changed ?? chunk.length
+      doneChunks++
+    }
+    return { changed, doneChunks }
+  } catch (err) {
+    return {
+      changed,
+      doneChunks,
+      error: getErrorMessage(err, '操作失败')
+    }
+  }
 }

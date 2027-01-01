@@ -48,24 +48,19 @@ local function indexed_license_page(ctx, index_name, index_key, after, type_map)
     if #index_rows == 0 then
         return {}, nil
     end
-    local keys = {}
+    local ids = {}
     for i, row in ipairs(index_rows) do
-        keys[i] = "license:" .. row.doc_key
+        ids[i] = row.doc_key
     end
-    local loaded = ctx.data.get_many(keys)
     local cards, first, last = {}, nil, nil
-    for _, row in ipairs(index_rows) do
-        local id = row.doc_key
-        local card = loaded["license:" .. id]
-        if card then
-            card.id = id
-            card.status = entitlement.license_status(card, ctx.now)
-            if card.status == "active" then
-                first, last = first or id, id
-            end
-            cards[#cards + 1] = card
+    entitlement.load_licenses_by_ids(ctx, ids, function(id, card)
+        card.id = id
+        card.status = entitlement.license_status(card, ctx.now)
+        if card.status == "active" then
+            first, last = first or id, id
         end
-    end
+        cards[#cards + 1] = card
+    end)
     local counts = first and ctx.live.counts(sessions.prefix(first), sessions.prefix(last)) or {}
     for i, card in ipairs(cards) do
         cards[i] = decorate_card(ctx, card.id, card, counts[sessions.prefix(card.id)] or 0, type_map)
@@ -317,7 +312,11 @@ local function change_cards(ctx, action)
                         ctx.data.index_put("card_type", card.card_type_id, id)
                     end
                 end
-                if old_bound > 0 and (not card.devices or #card.devices == 0) then
+                if
+                    action == "edit_license"
+                    and old_bound > 0
+                    and (not card.devices or #card.devices == 0)
+                then
                     ctx.data.index_delete("bound_license", id, id)
                 end
             end

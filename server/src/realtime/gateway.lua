@@ -1,6 +1,5 @@
 -- 公开实时授权网关（运行于 app_threads 与 TX 桥接层）：
--- 负责长期签名身份、短期 X25519 密钥轮换、SO_REUSEPORT Upgrade 监听、本地定时推送与帧收发。
-local ffi = require("ffi")
+-- 负责长期签名身份、短期 X25519 密钥轮换、SO_REUSEPORT Upgrade 监听、本地定时推送与零拷贝成帧收发。
 local digest = require("digest")
 local clock = require("clock")
 local json = require("json")
@@ -9,18 +8,13 @@ local fiber = require("fiber")
 local socket = require("socket")
 local threads = require("threads")
 local server = require("http.server")
+local env = require("infra.env")
 local schema = require("infra.schema")
 local throttle = require("infra.throttle")
 local protocol = require("realtime.protocol")
 local session_bus = require("realtime.session_bus")
 local audit = require("storage.audit")
 local crypto = protocol.crypto
-
-ffi.cdef([[
-int inet_pton(int af, const char *src, void *dst);
-]])
-local AF_INET, AF_INET6 = 2, 10
-local ip_addr_buf = ffi.new("uint8_t[16]")
 
 local gateway = {}
 local signer, current, previous
@@ -31,15 +25,11 @@ local identity_format = {
 }
 
 function gateway.initialize()
-    local keys = schema.assert_space("service_identity", {
+    local keys = schema.ensure_space("service_identity", {
         temporary = false,
         format = identity_format,
         indexes = { { name = "primary", parts = { { 1, "string" } } } },
     })
-    if not keys then
-        keys = box.schema.space.create("service_identity", { format = identity_format })
-        keys:create_index("primary", { parts = { 1, "string" } })
-    end
     local row = keys:get("ed25519") or keys:insert({ "ed25519", digest.urandom(32) })
     signer = crypto.secret("ED25519", row[2])
     gateway.pin = digest.base64_encode(signer.public, { nowrap = true })
@@ -77,27 +67,12 @@ function gateway.bind(apps)
         global_limit,
         "TRAAUTH_LOGIN_GLOBAL_LIMIT 需为 <突发次数>/<每秒补充次数>，如 1000/100"
     )
-    local window_max_raw = os.getenv("TRAAUTH_LOGIN_WINDOW_MAX")
-    local window_max =
-        tonumber(window_max_raw and window_max_raw ~= "" and window_max_raw or "65536")
-    assert(
-        window_max and window_max >= 1024 and window_max <= 1000000 and window_max % 1 == 0,
-        "TRAAUTH_LOGIN_WINDOW_MAX 需为 1024–1000000 之间的整数"
-    )
+    local window_max = env.int("TRAAUTH_LOGIN_WINDOW_MAX", 65536, 1024, 1000000)
     local global_bucket = throttle.new(global_limit.burst, global_limit.rate)
-    local source_buckets, source_count = {}, 0
+    local source_pool = throttle.pool(source_limit.burst, source_limit.rate, 65536)
     local function admitted(client, now)
         local host = client and client.ip or "?"
-        local bucket = source_buckets[host]
-        if not bucket then
-            if source_count >= 65536 then
-                source_buckets, source_count = {}, 0
-            end
-            source_count = source_count + 1
-            bucket = throttle.new(source_limit.burst, source_limit.rate)
-            source_buckets[host] = bucket
-        end
-        return throttle.allow(bucket, now) and throttle.allow(global_bucket, now)
+        return source_pool.allow(host, now) and throttle.allow(global_bucket, now)
     end
 
     threads.export("traaauth.keys", function()
@@ -318,10 +293,10 @@ local function transmit(link, message)
             .. ',"data":'
             .. message.raw_data
             .. "}"
-        write(link.sock, protocol.pack(link.codec.seal_raw(body)))
+        write(link.sock, link.codec.seal_raw(body))
         return
     end
-    write(link.sock, protocol.pack(link.codec.seal(message)))
+    write(link.sock, link.codec.seal(message))
 end
 
 local function send(link, message)
@@ -427,6 +402,13 @@ local function push(link)
     end
 end
 
+local function run_push(link)
+    pcall(push, link)
+    if not link.ending then
+        stop(link)
+    end
+end
+
 local function invoke(link, message)
     if
         message.action == "login"
@@ -457,6 +439,12 @@ local function respond(link, message)
     end
 end
 
+local function dispatch_request(link, message, pending, number, slots)
+    respond(link, message)
+    pending[number] = nil
+    slots:get()
+end
+
 local function serve(link)
     local sock = link.sock
     assert(sock:setsockopt("tcp", "TCP_NODELAY", true))
@@ -478,12 +466,7 @@ local function serve(link)
     end
 
     link.writer = fiber.channel(1)
-    fiber.create(function()
-        pcall(push, link)
-        if not link.ending then
-            stop(link)
-        end
-    end)
+    fiber.create(run_push, link)
     local slots, pending = fiber.channel(16), {}
     while not link.closed do
         local message = codec.open(read(sock))
@@ -503,11 +486,7 @@ local function serve(link)
         else
             slots:put(true)
             pending[number] = true
-            fiber.create(function()
-                respond(link, message)
-                pending[number] = nil
-                slots:get()
-            end)
+            fiber.create(dispatch_request, link, message, pending, number, slots)
         end
     end
 end
@@ -519,14 +498,6 @@ function gateway.serve(sock, client)
     if link.session then
         threads.call("tx", "traaauth.close", { link.id, link.session, client })
     end
-end
-
-local function valid_ip(value)
-    if type(value) ~= "string" or #value == 0 or #value > 45 then
-        return false
-    end
-    return ffi.C.inet_pton(AF_INET, value, ip_addr_buf) == 1
-        or ffi.C.inet_pton(AF_INET6, value, ip_addr_buf) == 1
 end
 
 local function json_response(status, body)
@@ -550,7 +521,7 @@ end
 
 function gateway.listen(host, port)
     gateway.offer()
-    local proxy = os.getenv("TRAAUTH_TRUSTED_PROXY")
+    local trusted = env.trusted_proxies()
     local function invoke_http(_, request)
         if request.method == "GET" and request.path == "/health" then
             return json_response(200, { ok = true })
@@ -567,14 +538,7 @@ function gateway.listen(host, port)
         then
             return json_response(400, { error = "请升级实时连接" })
         end
-        local peer = request.peer or {}
-        local client = { ip = peer.host }
-        if proxy and proxy ~= "" and peer.host == proxy then
-            local forwarded = request.headers["x-real-ip"]
-            if type(forwarded) == "string" and valid_ip(forwarded) then
-                client.ip = forwarded
-            end
-        end
+        local client = { ip = env.client_ip(request, trusted) }
         gateway.serve(request.s, client)
         return server.DETACHED
     end

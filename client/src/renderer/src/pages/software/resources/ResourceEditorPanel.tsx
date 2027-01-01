@@ -10,6 +10,7 @@ import {
   EmptyMedia,
   EmptyTitle
 } from '@/components/ui/empty'
+import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { Spinner } from '@/components/ui/spinner'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { cn } from '@/lib/utils'
@@ -231,14 +232,34 @@ export function ResourceEditorPanel({
             </Button>
           </EmptyContent>
         </Empty>
+      ) : isPreviewablePage && splitPreview && app ? (
+        <ResizablePanelGroup
+          orientation="horizontal"
+          className="min-h-0 flex-1 overflow-hidden"
+        >
+          <ResizablePanel defaultSize="50%" minSize="25%" className="min-h-0 min-w-0">
+            <CodeEditor
+              path={activeTab.path}
+              value={activeTab.draft}
+              dark={dark}
+              targetLine={activeTab.targetLine}
+              onChange={(next) => onChangeDraft(activeTab.path, next)}
+              onSave={() => void onSave()}
+            />
+          </ResizablePanel>
+          <ResizableHandle withHandle />
+          <ResizablePanel defaultSize="50%" minSize="25%" className="min-h-0 min-w-0 bg-background">
+            <SoftwarePageView
+              app={app}
+              pageMeta={parseSoftwarePageMeta(app.id, activeTab.path, activeTab.draft)}
+              overrideFiles={debouncedDrafts}
+              compact
+            />
+          </ResizablePanel>
+        </ResizablePanelGroup>
       ) : (
         <div className="flex min-h-0 flex-1 overflow-hidden">
-          <div
-            className={cn(
-              'h-full min-w-0',
-              isPreviewablePage && splitPreview ? 'w-1/2' : 'flex-1'
-            )}
-          >
+          <div className="h-full min-w-0 flex-1">
             <CodeEditor
               path={activeTab.path}
               value={activeTab.draft}
@@ -248,19 +269,6 @@ export function ResourceEditorPanel({
               onSave={() => void onSave()}
             />
           </div>
-
-          {isPreviewablePage && splitPreview && app && (
-            <div className="flex min-h-0 w-1/2 flex-col border-l border-border/60 bg-background">
-              <div className="min-h-0 flex-1">
-                <SoftwarePageView
-                  app={app}
-                  pageMeta={parseSoftwarePageMeta(app.id, activeTab.path, activeTab.draft)}
-                  overrideFiles={debouncedDrafts}
-                  compact
-                />
-              </div>
-            </div>
-          )}
         </div>
       )}
     </div>

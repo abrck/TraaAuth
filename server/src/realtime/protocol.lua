@@ -1,13 +1,15 @@
--- traaauth/3 实时加密协议编解码：RFC 9180 HPKE 握手、长度前缀二进制帧与复用 AEAD 双向编解码器。
+-- traaauth/3 实时加密协议编解码：RFC 9180 HPKE 握手、bswap 二进制帧与零二次拷贝 AEAD 双向编解码器。
 local ffi = require("ffi")
 local bit = require("bit")
 local digest = require("digest")
 local json = require("json")
 local clock = require("clock")
 local crypto = require("infra.crypto")
+local env = require("infra.env")
 
-local rshift, band = bit.rshift, bit.band
-local u32_buf = ffi.new("uint8_t[4]")
+local bswap = bit.bswap
+local is_le = ffi.abi("le")
+local u32_box = ffi.new("uint32_t[1]")
 
 local function extract(id, salt, label, input)
     return crypto.hmac(salt, "HPKE-v1" .. id .. label .. input)
@@ -52,10 +54,11 @@ end
 
 function protocol.decode(encoded, length)
     assert(type(encoded) == "string" and #encoded <= max_frame)
-    local raw = digest.base64_decode(encoded)
+    local raw = length and env.strict_b64_decode(encoded, max_frame)
+        or digest.base64_decode(encoded)
     assert(raw ~= nil)
     if length then
-        assert(#raw == length and base64(raw) == encoded)
+        assert(#raw == length)
     end
     return raw
 end
@@ -77,31 +80,29 @@ end
 function protocol.pack(payload)
     local n = #payload
     assert(n > 0 and n <= max_frame)
-    u32_buf[0] = band(rshift(n, 24), 0xff)
-    u32_buf[1] = band(rshift(n, 16), 0xff)
-    u32_buf[2] = band(rshift(n, 8), 0xff)
-    u32_buf[3] = band(n, 0xff)
-    return ffi.string(u32_buf, 4) .. payload
+    u32_box[0] = is_le and bswap(n) or n
+    return ffi.string(u32_box, 4) .. payload
 end
 
 function protocol.length(header, limit)
     assert(#header == 4)
-    local a, b, c, d = header:byte(1, 4)
-    local n = ((a * 256 + b) * 256 + c) * 256 + d
+    ffi.copy(u32_box, header, 4)
+    local n = is_le and bswap(u32_box[0]) or u32_box[0]
     assert(n > 0 and n <= (limit or max_frame))
     return n
 end
 
 local function codec(ctx, client)
-    local c2s = crypto.aead_stream(client, hpke_export(ctx, "TraaAuth/3 c2s", 32), "TraaAuth/3 c2s")
-    local s2c =
-        crypto.aead_stream(not client, hpke_export(ctx, "TraaAuth/3 s2c", 32), "TraaAuth/3 s2c")
-    local seal, open = client and c2s or s2c, client and s2c or c2s
+    local tx_aad = client and "TraaAuth/3 c2s" or "TraaAuth/3 s2c"
+    local rx_aad = client and "TraaAuth/3 s2c" or "TraaAuth/3 c2s"
+    local seal_framed = crypto.aead_stream(true, hpke_export(ctx, tx_aad, 32), tx_aad, true)
+    local open = crypto.aead_stream(false, hpke_export(ctx, rx_aad, 32), rx_aad, false)
     return {
+        -- 返回已前置 4 字节大端帧长的完整密文帧（零二次拼接拷贝）。
         seal = function(message)
-            return seal(json.encode(message))
+            return seal_framed(json.encode(message))
         end,
-        seal_raw = seal,
+        seal_raw = seal_framed,
         open = function(payload)
             local message = json.decode(open(payload))
             assert(type(message) == "table")
@@ -121,8 +122,7 @@ function protocol.receive(receiver, envelope)
             and message.version == 3
             and type(message.id) == "string"
             and #message.id == 36
-            and type(message.action) == "string"
-            and message.action:match("^[%a_][%w_]*$") ~= nil
+            and env.valid_identifier(message.action)
             and type(message.input) == "table"
             and message.input.session == nil
     )

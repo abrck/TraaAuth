@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react'
 import { AlertCircle } from 'lucide-react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,7 +14,7 @@ import {
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
-import { ApiError, authLogin } from '@/lib/api'
+import { authLogin, getApiErrorMessage } from '@/lib/api'
 import { useAppStore } from '@/store/useAppStore'
 
 export function ReauthModal() {
@@ -25,7 +26,17 @@ export function ReauthModal() {
     canRememberCreds,
     completeReauth,
     disconnect
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      reauthOpen: s.reauthOpen,
+      serverUrl: s.serverUrl,
+      currentUser: s.currentUser,
+      isWebMode: s.isWebMode,
+      canRememberCreds: s.canRememberCreds,
+      completeReauth: s.completeReauth,
+      disconnect: s.disconnect
+    }))
+  )
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -57,7 +68,7 @@ export function ReauthModal() {
       setPassword('')
       toast.success('已重新登录')
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '登录失败')
+      setError(getApiErrorMessage(err, '登录失败'))
     } finally {
       setSubmitting(false)
     }

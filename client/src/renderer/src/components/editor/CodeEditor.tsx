@@ -109,7 +109,6 @@ export function CodeEditor({
   const viewRef = useRef<EditorView | null>(null)
   const revealTimerRef = useRef<number | null>(null)
   const themeComp = useRef(new Compartment())
-  const langComp = useRef(new Compartment())
   const readOnlyComp = useRef(new Compartment())
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
@@ -148,7 +147,7 @@ export function CodeEditor({
             onChangeRef.current(update.state.doc.toString())
           }
         }),
-        langComp.current.of(languageForPath(path)),
+        languageForPath(path),
         themeComp.current.of(createEditorTheme(dark)),
         readOnlyComp.current.of(EditorState.readOnly.of(readOnly))
       ]

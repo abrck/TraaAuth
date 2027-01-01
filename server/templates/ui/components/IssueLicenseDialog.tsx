@@ -29,11 +29,14 @@ import {
 } from '@traa/ui'
 import {
   assignOptionalNumber,
+  copyWithToast,
   formatCardTypeSummary,
+  getErrorMessage,
   parseOptionalNumber,
   type CardTypeRecord,
   type LicenseRecord
 } from '../lib/format'
+import { useEnabledCardTypes } from '../lib/useCursorList'
 import { ErrorAlert } from './FormFields'
 
 export function IssueLicenseModal({
@@ -50,8 +53,12 @@ export function IssueLicenseModal({
   onIssued: (cards: LicenseRecord[]) => void
 }) {
   const traa = useTraa()
-  const enabledTypes = cardTypes.filter((ct) => ct.enabled !== false)
-  const [selectedCardTypeId, setSelectedCardTypeId] = useState('')
+  const {
+    enabledTypes,
+    selectedId: selectedCardTypeId,
+    setSelectedId: setSelectedCardTypeId,
+    selectedType
+  } = useEnabledCardTypes(cardTypes, open, initialCardTypeId)
   const [count, setCount] = useState('1')
   const [customKey, setCustomKey] = useState('')
   const [prefix, setPrefix] = useState('')
@@ -78,22 +85,8 @@ export function IssueLicenseModal({
     setRequireUser(false)
     setOwner('')
     setNote('')
-    const preferred =
-      initialCardTypeId && enabledTypes.some((ct) => ct.id === initialCardTypeId)
-        ? initialCardTypeId
-        : enabledTypes[0]?.id || ''
-    setSelectedCardTypeId(preferred)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialCardTypeId])
 
-  useEffect(() => {
-    if (!open) return
-    if (selectedCardTypeId && enabledTypes.some((ct) => ct.id === selectedCardTypeId)) return
-    setSelectedCardTypeId(enabledTypes[0]?.id || '')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, cardTypes])
-
-  const selectedType = enabledTypes.find((ct) => ct.id === selectedCardTypeId) || null
   const parsedCount = parseOptionalNumber(count)
   const useCustomKey = parsedCount === 1 && Boolean(customKey.trim())
 
@@ -146,7 +139,7 @@ export function IssueLicenseModal({
         void traa.toast(`已生成 ${generated.length} 张卡密`, 'success')
       }
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : '生成失败')
+      setSubmitError(getErrorMessage(err, '生成失败'))
     } finally {
       setIssuing(false)
     }
@@ -368,11 +361,9 @@ export function IssuedResultModal({
         <DialogFooter>
           <Button
             variant="outline"
-            onClick={async () => {
+            onClick={() => {
               if (!cards) return
-              if (await traa.copy(cards.map((c) => c.key).join('\n'))) {
-                void traa.toast('已复制全部卡密', 'success')
-              }
+              void copyWithToast(traa, cards.map((c) => c.key).join('\n'), '已复制全部卡密')
             }}
           >
             <Copy data-icon="inline-start" />

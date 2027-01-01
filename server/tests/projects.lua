@@ -607,8 +607,10 @@ return {
         { ip = "198.51.100.1" }
     )
     assert(not deny_login and dl_code == 403 and dl_msg == "维护模式拦截")
-    local _, live_store = require("storage.app_kv").open(hook_app.id, require("clock").time())
+    local app_kv = require("storage.app_kv")
+    local _, live_store, prev_kv = app_kv.acquire(hook_app.id, require("clock").time())
     assert(live_store.get("hook_reject_mark").hits == 1)
+    app_kv.release(prev_kv)
 
     -- 2c. 洋葱顺序与响应改写：
     -- before:* -> before:login:1 -> before:login:2 -> login -> after:login:1 -> after:login:2 -> after:*

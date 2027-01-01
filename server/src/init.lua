@@ -1,4 +1,5 @@
 local fio = require("fio")
+local env = require("infra.env")
 local apps_store = require("storage.apps_store")
 local audit = require("storage.audit")
 local auth = require("admin.auth")
@@ -9,52 +10,31 @@ local workspace = require("engine.workspace")
 
 audit.add("信息", "启动", "开始初始化服务")
 
-local host = os.getenv("TRAAUTH_HOST") or "127.0.0.1"
-local port = tonumber(os.getenv("TRAAUTH_PORT") or "8080")
-assert(port and port >= 1 and port <= 65535 and port % 1 == 0, "TRAAUTH_PORT 无效")
-
-local public_port = tonumber(os.getenv("TRAAUTH_PUBLIC_PORT") or "8081")
-assert(
-    public_port and public_port >= 1 and public_port <= 65535 and public_port % 1 == 0,
-    "TRAAUTH_PUBLIC_PORT 无效"
-)
+local host = env.str("TRAAUTH_HOST", "127.0.0.1")
+local port = env.int("TRAAUTH_PORT", 8080, 1, 65535, "TRAAUTH_PORT 无效")
+local public_port = env.int("TRAAUTH_PUBLIC_PORT", 8081, 1, 65535, "TRAAUTH_PUBLIC_PORT 无效")
 assert(public_port ~= port, "业务与管理接口需要不同端口")
 
-local function env_str(name, fallback)
-    local value = os.getenv(name)
-    if value == nil or value == "" then
-        return fallback
-    end
-    return value
-end
+local app_threads = env.int("TRAAUTH_APP_THREADS", 4, 1, 64)
+local net_msg_max = env.int("TRAAUTH_NET_MSG_MAX", 16384, 1024, 262144)
 
-local app_threads = tonumber(env_str("TRAAUTH_APP_THREADS", "4"))
-assert(
-    app_threads and app_threads >= 1 and app_threads <= 64 and app_threads % 1 == 0,
-    "TRAAUTH_APP_THREADS 需为 1–64 之间的整数"
-)
-
-local net_msg_max = tonumber(env_str("TRAAUTH_NET_MSG_MAX", "16384"))
-assert(
-    net_msg_max and net_msg_max >= 1024 and net_msg_max <= 262144 and net_msg_max % 1 == 0,
-    "TRAAUTH_NET_MSG_MAX 需为 1024–262144 之间的整数"
-)
-
-local wal_mode = env_str("TRAAUTH_WAL_MODE", "fsync")
+local wal_mode = env.str("TRAAUTH_WAL_MODE", "fsync")
 assert(wal_mode == "fsync" or wal_mode == "write", "TRAAUTH_WAL_MODE 仅支持 fsync 或 write")
 
-local memtx_mb_raw = env_str("TRAAUTH_MEMTX_MEMORY", "")
+local memtx_mb_raw = env.str("TRAAUTH_MEMTX_MEMORY", "")
 local memtx_memory
 if memtx_mb_raw ~= "" then
-    local mb = tonumber(memtx_mb_raw)
-    assert(
-        mb and mb >= 64 and mb <= 131072 and mb % 1 == 0,
+    local mb = env.int(
+        "TRAAUTH_MEMTX_MEMORY",
+        0,
+        64,
+        131072,
         "TRAAUTH_MEMTX_MEMORY 需为 64–131072 之间的整数（MiB）"
     )
     memtx_memory = mb * 1024 * 1024
 end
 
-local directory = fio.abspath(os.getenv("TRAAUTH_DATA") or "data")
+local directory = fio.abspath(env.str("TRAAUTH_DATA", "data"))
 assert(fio.mktree(directory))
 box.cfg({
     memtx_dir = directory,
@@ -79,19 +59,11 @@ if not ready then
     os.exit(1)
 end
 
-local reset_pass_file = os.getenv("TRAAUTH_RESET_PASS_FILE")
-local reset_pass = os.getenv("TRAAUTH_RESET_PASS")
-if (reset_pass_file and reset_pass_file ~= "") or (reset_pass and reset_pass ~= "") then
+local reset_pass_file = env.str("TRAAUTH_RESET_PASS_FILE", nil)
+local reset_pass = env.str("TRAAUTH_RESET_PASS", nil)
+if reset_pass_file or reset_pass then
     local ok, result = pcall(function()
-        local raw = reset_pass
-        if reset_pass_file and reset_pass_file ~= "" then
-            local fh, err = fio.open(reset_pass_file, { "O_RDONLY" })
-            assert(fh, "无法读取密码文件：" .. tostring(err))
-            raw = fh:read(256)
-            fh:close()
-            assert(type(raw) == "string", "密码文件读取失败")
-            raw = raw:gsub("[\r\n]+$", "")
-        end
+        local raw = env.secret("TRAAUTH_RESET_PASS", "TRAAUTH_RESET_PASS_FILE")
         return auth.reset_password_cli(os.getenv("TRAAUTH_RESET_USER"), raw)
     end)
     if not ok then
@@ -107,4 +79,4 @@ workspace.initialize()
 apps.load_projects()
 audit.add("信息", "启动", "存储与软件项目已加载")
 http.start(host, port)
-gateway.start(os.getenv("TRAAUTH_PUBLIC_HOST") or "127.0.0.1", public_port, apps)
+gateway.start(env.str("TRAAUTH_PUBLIC_HOST", "127.0.0.1"), public_port, apps)

@@ -5,12 +5,16 @@ local ratelimit = {}
 
 local IP_FAIL_PREFIX = "ip_fail:"
 
-local function ip_fail_key(ctx)
+function ratelimit.ip_key(ctx, prefix)
     local ip = ctx.client and ctx.client.ip
     if type(ip) ~= "string" or ip == "" then
         return nil
     end
-    return IP_FAIL_PREFIX .. ctx.sha256(ip)
+    return prefix .. ctx.sha256(ip)
+end
+
+local function ip_fail_key(ctx)
+    return ratelimit.ip_key(ctx, IP_FAIL_PREFIX)
 end
 
 local function ip_lock_policy(ctx)

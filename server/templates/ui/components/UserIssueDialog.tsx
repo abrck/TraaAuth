@@ -25,9 +25,11 @@ import {
 } from '@traa/ui'
 import {
   formatCardTypeSummary,
+  getErrorMessage,
   type CardTypeRecord,
   type UserSummary
 } from '../lib/format'
+import { useEnabledCardTypes } from '../lib/useCursorList'
 import { ErrorAlert } from './FormFields'
 
 export interface IssueCardChoice {
@@ -106,28 +108,23 @@ export function IssueForUserDialog({
   onIssued: () => void
 }) {
   const traa = useTraa()
-  const enabledTypes = cardTypes.filter((ct) => ct.enabled !== false)
-  const [choice, setChoice] = useState<IssueCardChoice>({ card_type_id: '', note: '' })
+  const { selectedId: cardTypeId, setSelectedId: setCardTypeId } = useEnabledCardTypes(
+    cardTypes,
+    Boolean(user)
+  )
+  const [note, setNote] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     if (!user) return
-    setChoice({ card_type_id: enabledTypes[0]?.id || '', note: '' })
+    setNote('')
     setError(null)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [user])
-
-  useEffect(() => {
-    if (!user) return
-    if (choice.card_type_id && enabledTypes.some((ct) => ct.id === choice.card_type_id)) return
-    setChoice((prev) => ({ ...prev, card_type_id: enabledTypes[0]?.id || '' }))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [user, cardTypes])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
-    if (!user || !choice.card_type_id) {
+    if (!user || !cardTypeId) {
       setError('请选择所属卡种')
       return
     }
@@ -136,15 +133,15 @@ export function IssueForUserDialog({
     try {
       const payload: Record<string, unknown> = {
         owner: user.username,
-        card_type_id: choice.card_type_id
+        card_type_id: cardTypeId
       }
-      if (choice.note.trim()) payload.note = choice.note.trim()
+      if (note.trim()) payload.note = note.trim()
       const res = await traa.invoke<{ key?: string }>('issue', payload)
       void traa.toast(res.key ? `已签发归属卡密：${res.key}` : '已签发归属卡密', 'success')
       onClose()
       onIssued()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '发卡失败')
+      setError(getErrorMessage(err, '发卡失败'))
     } finally {
       setBusy(false)
     }
@@ -158,14 +155,21 @@ export function IssueForUserDialog({
         </DialogHeader>
         <form onSubmit={handleSubmit} className="flex flex-col gap-4">
           <FieldGroup className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
-            <CardTypeIssueFields cardTypes={cardTypes} value={choice} onChange={setChoice} />
+            <CardTypeIssueFields
+              cardTypes={cardTypes}
+              value={{ card_type_id: cardTypeId, note }}
+              onChange={(next) => {
+                setCardTypeId(next.card_type_id)
+                setNote(next.note)
+              }}
+            />
           </FieldGroup>
           {error && <ErrorAlert message={error} />}
           <DialogFooter>
             <Button type="button" variant="outline" onClick={onClose}>
               取消
             </Button>
-            <Button type="submit" disabled={busy || !choice.card_type_id}>
+            <Button type="submit" disabled={busy || !cardTypeId}>
               {busy && <Spinner data-icon="inline-start" />}
               签发卡密
             </Button>

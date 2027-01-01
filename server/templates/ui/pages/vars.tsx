@@ -61,7 +61,7 @@ import {
   Textarea,
   useTraa
 } from '@traa/ui'
-import { formatUnixTime } from '../lib/format'
+import { copyWithToast, formatUnixTime, getErrorMessage } from '../lib/format'
 import { ConfirmActionDialog, ErrorAlert, TableSkeleton } from '../components/FormFields'
 
 type VarScope = 'internal' | 'auth' | 'public'
@@ -127,7 +127,7 @@ export default function VarsPage() {
       const res = await traa.invoke<{ items?: EnvVarItem[] }>('vars_list', {})
       setVars(Array.isArray(res.items) ? res.items : [])
     } catch (err) {
-      setError(err instanceof Error ? err.message : '加载环境变量失败')
+      setError(getErrorMessage(err, '加载环境变量失败'))
     } finally {
       setLoading(false)
     }
@@ -197,7 +197,7 @@ export default function VarsPage() {
       void traa.toast('环境变量已保存', 'success')
       await load()
     } catch (err) {
-      setVarError(err instanceof Error ? err.message : '保存失败')
+      setVarError(getErrorMessage(err, '保存失败'))
     } finally {
       setSaving(false)
     }
@@ -226,7 +226,7 @@ export default function VarsPage() {
       void traa.toast(nextEnabled ? `已启用 ${v.key}` : `已停用 ${v.key}`, 'success')
       await load()
     } catch (err) {
-      void traa.toast(err instanceof Error ? err.message : '操作失败', 'error')
+      void traa.toast(getErrorMessage(err, '操作失败'), 'error')
     } finally {
       setTogglingKey(null)
     }
@@ -375,11 +375,7 @@ export default function VarsPage() {
                               variant="ghost"
                               aria-label="复制值"
                               className="opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
-                              onClick={async () => {
-                                if (await traa.copy(v.value)) {
-                                  void traa.toast(`已复制 ${v.key}`, 'success')
-                                }
-                              }}
+                              onClick={() => void copyWithToast(traa, v.value, `已复制 ${v.key}`)}
                             >
                               <Copy />
                             </Button>
@@ -421,11 +417,7 @@ export default function VarsPage() {
                           {revealed ? '隐藏值' : '显示值'}
                         </ContextMenuItem>
                         <ContextMenuItem
-                          onSelect={async () => {
-                            if (await traa.copy(v.value)) {
-                              void traa.toast(`已复制 ${v.key}`, 'success')
-                            }
-                          }}
+                          onSelect={() => void copyWithToast(traa, v.value, `已复制 ${v.key}`)}
                         >
                           复制值
                         </ContextMenuItem>
@@ -538,7 +530,7 @@ export default function VarsPage() {
             setDeleteTarget(null)
             await load()
           } catch (err) {
-            void traa.toast(err instanceof Error ? err.message : '删除失败', 'error')
+            void traa.toast(getErrorMessage(err, '删除失败'), 'error')
           } finally {
             setDeleting(false)
           }

@@ -4,57 +4,68 @@ local digest = require("digest")
 local utf8 = require("utf8")
 local fiber = require("fiber")
 local uuid = require("uuid")
+local env = require("infra.env")
+local schema = require("infra.schema")
 
 local files = {}
-local data_dir = fio.abspath(os.getenv("TRAAUTH_DATA") or "data")
+local data_dir = fio.abspath(env.str("TRAAUTH_DATA", "data"))
 local max_resource = 8 * 1024 * 1024
 local uploads = {}
 
+local startswith = rawget(string, "startswith")
+local endswith = rawget(string, "endswith")
+
 local function hidden(name)
     local lower = name:lower()
-    return lower:sub(1, 1) == "."
-        or lower:sub(1, 3) == "id_"
-        or lower:match("%.pem$")
-        or lower:match("%.key$")
-        or lower:match("%.p12$")
-        or lower:match("%.pfx$")
+    return startswith(lower, ".")
+        or startswith(lower, "id_")
+        or endswith(lower, ".pem")
+        or endswith(lower, ".key")
+        or endswith(lower, ".p12")
+        or endswith(lower, ".pfx")
 end
 
-local unicode_spaces = {
-    [" "] = true,
-    ["\194\133"] = true,
-    ["\194\160"] = true,
-    ["\225\154\128"] = true,
-    ["\226\128\128"] = true,
-    ["\226\128\129"] = true,
-    ["\226\128\130"] = true,
-    ["\226\128\131"] = true,
-    ["\226\128\132"] = true,
-    ["\226\128\133"] = true,
-    ["\226\128\134"] = true,
-    ["\226\128\135"] = true,
-    ["\226\128\136"] = true,
-    ["\226\128\137"] = true,
-    ["\226\128\138"] = true,
-    ["\226\128\168"] = true,
-    ["\226\128\169"] = true,
-    ["\226\128\175"] = true,
-    ["\226\129\159"] = true,
-    ["\227\128\128"] = true,
+local unicode_space_cp = {
+    [0x0020] = true,
+    [0x0085] = true,
+    [0x00A0] = true,
+    [0x1680] = true,
+    [0x2000] = true,
+    [0x2001] = true,
+    [0x2002] = true,
+    [0x2003] = true,
+    [0x2004] = true,
+    [0x2005] = true,
+    [0x2006] = true,
+    [0x2007] = true,
+    [0x2008] = true,
+    [0x2009] = true,
+    [0x200A] = true,
+    [0x2028] = true,
+    [0x2029] = true,
+    [0x202F] = true,
+    [0x205F] = true,
+    [0x3000] = true,
 }
 
 function files.visible(name)
     if type(name) ~= "string" or not utf8.len(name) or hidden(name) then
         return false
     end
-    if name:sub(-1) == " " or name:sub(-1) == "." then
+    if endswith(name, " ") or endswith(name, ".") then
         return false
     end
     if name:find('[%c/\\:*?"<>|]') or name:find("\194[\128-\159]") then
         return false
     end
-    for ch in name:gmatch("[%z\1-\127\194-\244][\128-\191]*") do
-        if not unicode_spaces[ch] then
+    local pos = 1
+    while pos <= #name do
+        local cp
+        pos, cp = utf8.next(name, pos)
+        if not cp then
+            return false
+        end
+        if not unicode_space_cp[cp] then
             return true
         end
     end
@@ -81,11 +92,11 @@ function files.owner(path)
 end
 
 function files.within(path, root)
-    return type(path) == "string" and path:sub(1, #root) == root
+    return type(path) == "string" and startswith(path, root)
 end
 
 function files.editable(path)
-    return type(path) == "string" and path:sub(1, #"/resources/") == "/resources/"
+    return type(path) == "string" and startswith(path, "/resources/")
 end
 
 function files.protected(path)
@@ -105,7 +116,8 @@ function files.protected(path)
 end
 
 function files.template_script(path)
-    return path == "/templates/config.lua" or path:match("^/templates/backend/.+%.lua$") ~= nil
+    return path == "/templates/config.lua"
+        or (startswith(path, "/templates/backend/") and endswith(path, ".lua"))
 end
 
 function files.stamp(stat)
@@ -114,7 +126,7 @@ end
 
 function files.scan(directory)
     local paths, entries, sizes = {}, {}, {}
-    local stamps = setmetatable({}, { __serialize = "map" })
+    local stamps = schema.map()
     local function visit(file, alias)
         if fio.abspath(file) == data_dir then
             return
@@ -212,7 +224,7 @@ end
 
 function files.open(path, paths, binary)
     local file = paths[path]
-    if not file or path:sub(-1) == "/" then
+    if not file or endswith(path, "/") then
         return nil, 404, "找不到文件"
     end
     local stat = fio.lstat(file)
@@ -237,7 +249,7 @@ function files.open(path, paths, binary)
 end
 
 function files.create(parent, name, folder, paths)
-    if type(parent) ~= "string" or parent:sub(-1) ~= "/" or type(folder) ~= "boolean" then
+    if type(parent) ~= "string" or not endswith(parent, "/") or type(folder) ~= "boolean" then
         return nil, 400, "请选择目录"
     end
     if not files.valid_name(name) then
@@ -290,7 +302,7 @@ end
 
 function files.save(path, source, expected, paths, validator)
     local file = paths[path]
-    if not file or path:sub(-1) == "/" then
+    if not file or endswith(path, "/") then
         return nil, 404, "找不到文件"
     end
     if not files.editable(path) then
@@ -316,10 +328,10 @@ function files.change(op, path, parent, name, paths, check_fn)
     if not files.editable(path) or files.protected(path) then
         return nil, 403, "不能修改根目录或入口"
     end
-    local folder = path:sub(-1) == "/"
+    local folder = endswith(path, "/")
     local destination, next_path
     if op == "move" then
-        if type(parent) ~= "string" or not paths[parent] or parent:sub(-1) ~= "/" then
+        if type(parent) ~= "string" or not paths[parent] or not endswith(parent, "/") then
             return nil, 400, "请选择目录"
         end
         if not files.editable(parent) or files.owner(parent) ~= files.owner(path) then
@@ -348,7 +360,7 @@ function files.change(op, path, parent, name, paths, check_fn)
         if not entry or files.protected(key) then
             return nil, "目录包含受保护的资源"
         end
-        if key:sub(-1) == "/" then
+        if endswith(key, "/") then
             for _, child_name in ipairs(assert(fio.listdir(entry))) do
                 if files.visible(child_name) then
                     local child = key .. child_name
@@ -359,12 +371,12 @@ function files.change(op, path, parent, name, paths, check_fn)
                 end
             end
         else
-            if root and key:match("%.lua$") then
+            if root and endswith(key, ".lua") then
                 changes[key:sub(#root + 1)] = false
             end
             if next_path then
                 local target = next_path .. key:sub(#path + 1)
-                if root and target:match("%.lua$") then
+                if root and endswith(target, ".lua") then
                     changes[target:sub(#root + 1)] = files.read(entry)
                 end
             end
@@ -432,11 +444,9 @@ function files.upload_receive(id, request, validator)
     if size > max_resource then
         return nil, 413, "文件不能超过 8 MiB"
     end
-    local ok, chunk = pcall(digest.base64_decode, request.source)
+    local chunk = env.strict_b64_decode(request.source)
     if
-        not ok
-        or not chunk
-        or digest.base64_encode(chunk, { nowrap = true }) ~= request.source
+        not chunk
         or #chunk > 256 * 1024
         or offset + #chunk > size
         or (#chunk == 0 and size ~= 0)
@@ -507,9 +517,8 @@ function files.upload_receive(id, request, validator)
     end
     local rel = path:sub(#root + 1)
     if
-        path:match("%.lua$")
-        or rel:match("^ui/pages/.+%.tsx$")
-        or rel:match("^ui/pages/.+%.jsx$")
+        endswith(path, ".lua")
+        or (startswith(rel, "ui/pages/") and (endswith(rel, ".tsx") or endswith(rel, ".jsx")))
     then
         if size > 512 * 1024 then
             return nil, 413, "代码不能超过 512 KiB"

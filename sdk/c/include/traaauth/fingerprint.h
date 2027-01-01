@@ -152,6 +152,20 @@ static int traa_detail_read_line(const char* path, char* buf, size_t cap) {
 }
 #endif
 
+#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) ||      \
+    defined(__NetBSD__) || defined(__DragonFly__)
+static int traa_detail_sysctl_factor(const char* name, char out[65]) {
+    char raw[512];
+    size_t len= sizeof(raw) - 1;
+    if (sysctlbyname(name, raw, &len, NULL, 0) != 0 || len == 0)
+        return 0;
+    raw[len]= '\0';
+    int ok= traa_detail_hash_factor(raw, out);
+    crypto_wipe(raw, sizeof(raw));
+    return ok;
+}
+#endif
+
 TRAA_API int traa_collect_device_profile(traa_device_profile* out,
                                          const char* host_id) {
     if (!out)
@@ -196,7 +210,6 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
         RegCloseKey(tkey);
     }
 #elif defined(__APPLE__)
-    size_t len= sizeof(raw) - 1;
 #if !defined(TARGET_OS_IPHONE) || !TARGET_OS_IPHONE
     uuid_t host_uuid;
     struct timespec ts= {1, 0};
@@ -205,35 +218,18 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
         crypto_wipe(host_uuid, sizeof(host_uuid));
     }
 #endif
-    if (sysctlbyname("machdep.cpu.brand_string", raw, &len, NULL, 0) == 0 &&
-        len > 0) {
-        raw[len]= '\0';
-        traa_detail_hash_factor(raw, out->cpu);
-    } else {
-        len= sizeof(raw) - 1;
-        if (sysctlbyname("hw.machine", raw, &len, NULL, 0) == 0 && len > 0) {
-            raw[len]= '\0';
-            traa_detail_hash_factor(raw, out->cpu);
-        }
-    }
+    if (!traa_detail_sysctl_factor("machdep.cpu.brand_string", out->cpu))
+        traa_detail_sysctl_factor("hw.machine", out->cpu);
 #elif defined(__ANDROID__)
     char prop[PROP_VALUE_MAX + 1];
     if (__system_property_get("ro.hardware", prop) > 0)
         traa_detail_hash_factor(prop, out->cpu);
 #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||   \
     defined(__DragonFly__)
-    size_t len= sizeof(raw) - 1;
-    if (sysctlbyname("kern.hostuuid", raw, &len, NULL, 0) == 0 && len > 0) {
-        raw[len]= '\0';
+    if (!traa_detail_sysctl_factor("kern.hostuuid", out->machine_guid) &&
+        traa_detail_read_line("/etc/hostid", raw, sizeof(raw)))
         traa_detail_hash_factor(raw, out->machine_guid);
-    } else if (traa_detail_read_line("/etc/hostid", raw, sizeof(raw))) {
-        traa_detail_hash_factor(raw, out->machine_guid);
-    }
-    len= sizeof(raw) - 1;
-    if (sysctlbyname("hw.model", raw, &len, NULL, 0) == 0 && len > 0) {
-        raw[len]= '\0';
-        traa_detail_hash_factor(raw, out->cpu);
-    }
+    traa_detail_sysctl_factor("hw.model", out->cpu);
 #else
     if (traa_detail_read_line("/etc/machine-id", raw, sizeof(raw)) ||
         traa_detail_read_line("/var/lib/dbus/machine-id", raw, sizeof(raw)))

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AlertCircle, Code2, Copy, Search, Trash2, TriangleAlert } from 'lucide-react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import {
   AlertDialog,
@@ -24,7 +25,7 @@ import {
 import { InputGroup, InputGroupAddon, InputGroupInput } from '@/components/ui/input-group'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Spinner } from '@/components/ui/spinner'
-import { ApiError, clearDiagnostics, listDiagnostics } from '@/lib/api'
+import { clearDiagnostics, getApiErrorMessage, listDiagnostics } from '@/lib/api'
 import { copyText, formatUnixTime } from '@/lib/format'
 import { useLatestRequest } from '@/lib/useLatestRequest'
 import { useAppStore } from '@/store/useAppStore'
@@ -37,7 +38,14 @@ export function DiagnosticsPage({
   app: SoftwareSummary
   refreshKey?: number
 }) {
-  const { getCallOptions, openResourceAt, pageFilters, setPageFilter } = useAppStore()
+  const { getCallOptions, openResourceAt, pageFilters, setPageFilter } = useAppStore(
+    useShallow((s) => ({
+      getCallOptions: s.getCallOptions,
+      openResourceAt: s.openResourceAt,
+      pageFilters: s.pageFilters,
+      setPageFilter: s.setPageFilter
+    }))
+  )
   const query = pageFilters.diagnostics?.q || ''
   const [items, setItems] = useState<DiagnosticRecord[]>([])
   const [loading, setLoading] = useState(true)
@@ -56,7 +64,7 @@ export function DiagnosticsPage({
       setItems(res.items)
     } catch (err) {
       if (!guard.isLatest(seq)) return
-      setError(err instanceof ApiError ? err.message : '加载诊断记录失败')
+      setError(getApiErrorMessage(err, '加载诊断记录失败'))
     } finally {
       if (guard.isLatest(seq)) setLoading(false)
     }
@@ -85,7 +93,7 @@ export function DiagnosticsPage({
       setClearConfirm(false)
       toast.success('已清空诊断记录')
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '清空失败')
+      toast.error(getApiErrorMessage(err, '清空失败'))
     } finally {
       setClearing(false)
     }

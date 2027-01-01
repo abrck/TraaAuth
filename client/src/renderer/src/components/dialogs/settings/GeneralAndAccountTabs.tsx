@@ -1,6 +1,7 @@
 import React, { useState } from 'react'
 import { KeyRound, LogOut, Monitor, Moon, Sun } from 'lucide-react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import logoUrl from '@assets/traaauth.svg'
 import { Avatar, AvatarFallback } from '@/components/ui/avatar'
 import { Badge } from '@/components/ui/badge'
@@ -25,8 +26,8 @@ import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import {
-  ApiError,
   changeMyPassword,
+  getApiErrorMessage,
   hasSavedCredentialFor,
   saveSystemBrand
 } from '@/lib/api'
@@ -42,7 +43,16 @@ const THEME_OPTIONS: Array<{ value: ThemePreference; label: string; icon: React.
 
 export function GeneralTab() {
   const { brand, currentUser, preferences, getCallOptions, setBrand, updatePreferences } =
-    useAppStore()
+    useAppStore(
+      useShallow((s) => ({
+        brand: s.brand,
+        currentUser: s.currentUser,
+        preferences: s.preferences,
+        getCallOptions: s.getCallOptions,
+        setBrand: s.setBrand,
+        updatePreferences: s.updatePreferences
+      }))
+    )
   const owner = isOwnerUser(currentUser)
   const [brandInput, setBrandInput] = useState(brand || 'TraaAuth')
   const [savingBrand, setSavingBrand] = useState(false)
@@ -63,7 +73,7 @@ export function GeneralTab() {
       setBrandInput(res.brand)
       toast.success('品牌名称已更新')
     } catch (err) {
-      setBrandError(err instanceof ApiError ? err.message : '保存失败')
+      setBrandError(getApiErrorMessage(err, '保存失败'))
     } finally {
       setSavingBrand(false)
     }
@@ -146,7 +156,17 @@ export function AccountTab({ onRequestDisconnect }: { onRequestDisconnect: () =>
     canRememberCreds,
     getCallOptions,
     closeSettings
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      isWebMode: s.isWebMode,
+      serverUrl: s.serverUrl,
+      currentUser: s.currentUser,
+      savedCredentialKeys: s.savedCredentialKeys,
+      canRememberCreds: s.canRememberCreds,
+      getCallOptions: s.getCallOptions,
+      closeSettings: s.closeSettings
+    }))
+  )
   const [curPwd, setCurPwd] = useState('')
   const [nextPwd, setNextPwd] = useState('')
   const [confirmPwd, setConfirmPwd] = useState('')
@@ -184,7 +204,7 @@ export function AccountTab({ onRequestDisconnect }: { onRequestDisconnect: () =>
       setNextPwd('')
       setConfirmPwd('')
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '修改失败')
+      setError(getApiErrorMessage(err, '修改失败'))
     } finally {
       setSaving(false)
     }
@@ -284,7 +304,15 @@ export function AccountTab({ onRequestDisconnect }: { onRequestDisconnect: () =>
 }
 
 export function AboutTab() {
-  const { brand, appVersion, serverDisplayName, serverUrl, currentUser } = useAppStore()
+  const { brand, appVersion, serverDisplayName, serverUrl, currentUser } = useAppStore(
+    useShallow((s) => ({
+      brand: s.brand,
+      appVersion: s.appVersion,
+      serverDisplayName: s.serverDisplayName,
+      serverUrl: s.serverUrl,
+      currentUser: s.currentUser
+    }))
+  )
   const rows: Array<[string, string]> = [
     ['当前服务器', serverDisplayName || serverUrl || '同源服务'],
     ...(serverUrl ? ([['管理地址', serverUrl]] as Array<[string, string]>) : []),

@@ -201,11 +201,13 @@ do
     local now_ts = math.floor(clock.time())
     local past = now_ts - 3600
     local expired_card = checked("issue", { card_type_id = "month" })
-    local records = require("storage.app_kv").open(app.id, now_ts)
+    local app_kv = require("storage.app_kv")
+    local records, _, prev_kv = app_kv.acquire(app.id, now_ts)
     local rec = assert(records.get("license:" .. expired_card.id))
     rec.activated = past - 86400
     rec.expires = past
     records.set("license:" .. expired_card.id, rec)
+    app_kv.release(prev_kv)
     local expired = checked("licenses", { search = expired_card.id }).items[1]
     assert(expired.status == "expired")
     local extended = renew(expired_card, 24)
@@ -1058,12 +1060,14 @@ do
     assert(public("logout", {}, here, s_week.session))
 
     -- 回写 prev_card 到 10 天前（落在 7 天窗口的前一对比周期）
-    local records = require("storage.app_kv").open(app.id, now)
+    local app_kv = require("storage.app_kv")
+    local records, _, prev_kv = app_kv.acquire(app.id, now)
     local prev_rec = assert(records.get("license:" .. prev_card.id))
     prev_rec.created = now - 10 * 86400
     prev_rec.activated = now - 10 * 86400
     prev_rec.expires = now + 20 * 86400
     records.set("license:" .. prev_card.id, prev_rec)
+    app_kv.release(prev_kv)
 
     assert(public("register", { username = "dash_u1", password = "password123" }))
     assert(public("register", { username = "dash_u2", password = "password123" }))

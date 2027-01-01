@@ -1,6 +1,6 @@
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, screen, shell } from 'electron'
 import { existsSync, readFileSync, writeFileSync } from 'fs'
-import { join } from 'path'
+import { basename, join } from 'path'
 import type {
   HostPreferences,
   HttpRequestOptions,
@@ -8,6 +8,7 @@ import type {
   SavedCredentials,
   SaveFileResult
 } from '../shared/types'
+import { DEFAULT_MAX_FILE_BYTES, normalizeServerUrl, serverAccountKey } from '../shared/url'
 import { performHttpRequest } from './httpProxy'
 import {
   canStoreCredentials,
@@ -21,7 +22,6 @@ import {
 
 const LOGIN_WINDOW_SIZE = { width: 480, height: 560, minWidth: 420, minHeight: 500 }
 const WORKSPACE_WINDOW_SIZE = { width: 1240, height: 780, minWidth: 940, minHeight: 600 }
-const DEFAULT_MAX_FILE_BYTES = 8 * 1024 * 1024
 
 let mainWindow: BrowserWindow | null = null
 let hasUnsavedDrafts = false
@@ -70,20 +70,14 @@ function parseStartupServerArg(): string | null {
   return null
 }
 
-function normalizeUrlKey(raw?: string | null): string {
-  const trimmed = (raw || '').trim().replace(/\/+$/, '')
-  if (!trimmed) return ''
-  return /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`
-}
-
 function shouldStartInWorkspaceWindow(): boolean {
   const prefs = readPreferences()
   if (!prefs.autoLogin) return false
 
-  const argUrl = normalizeUrlKey(parseStartupServerArg())
+  const argUrl = normalizeServerUrl(parseStartupServerArg())
   if (argUrl) {
-    const matched = prefs.servers.find((s) => normalizeUrlKey(s.url) === argUrl)
-    const userKey = matched?.username ? `${argUrl}::${matched.username.trim().toLowerCase()}` : ''
+    const matched = prefs.servers.find((s) => normalizeServerUrl(s.url) === argUrl)
+    const userKey = matched?.username ? serverAccountKey(argUrl, matched.username) : ''
     return Boolean(userKey && getSavedCredentials(userKey))
   }
   return Boolean(prefs.lastAccountKey && getSavedCredentials(prefs.lastAccountKey))
@@ -197,7 +191,7 @@ async function handleOpenFile(opts?: {
         error: `文件大小超过上限（${Math.round(limit / 1024 / 1024)} MiB）`
       }
     }
-    const name = filePath.split(/[\\/]/).pop() || 'file'
+    const name = basename(filePath) || 'file'
     return opts?.binary
       ? { canceled: false, name, size: buf.length, base64: buf.toString('base64') }
       : { canceled: false, name, size: buf.length, text: buf.toString('utf8') }

@@ -3,7 +3,7 @@
 // @order 30
 // @perm sessions
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useMemo, useState } from 'react'
 import { Cpu, PlugZap, Search, Unlink, Users, X } from 'lucide-react'
 import {
   Badge,
@@ -22,7 +22,6 @@ import {
   InputGroupAddon,
   InputGroupInput,
   ScrollArea,
-  Spinner,
   Table,
   TableBody,
   TableCell,
@@ -36,9 +35,11 @@ import {
 } from '@traa/ui'
 import {
   formatUnixTime,
+  getErrorMessage,
   SESSION_STATUS_META
 } from '../lib/format'
-import { ConfirmActionDialog, ErrorAlert, TableSkeleton } from '../components/FormFields'
+import { useCursorList } from '../lib/useCursorList'
+import { ConfirmActionDialog, ErrorAlert, LoadMoreButton, TableSkeleton } from '../components/FormFields'
 
 interface SessionRecord {
   id: string
@@ -77,90 +78,52 @@ export default function DevicesPage() {
   const query = traa.filters.q || ''
   const tab = traa.filters.tab === 'devices' ? 'devices' : 'sessions'
 
-  const [sessions, setSessions] = useState<SessionRecord[]>([])
-  const [sessionsCursor, setSessionsCursor] = useState<string | null>(null)
-  const [devices, setDevices] = useState<DeviceRecord[]>([])
-  const [devicesCursor, setDevicesCursor] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [error, setError] = useState<string | null>(null)
   const [detail, setDetail] = useState<SessionRecord | null>(null)
   const [disconnectTarget, setDisconnectTarget] = useState<SessionRecord | null>(null)
   const [unbindTarget, setUnbindTarget] = useState<DeviceRecord | null>(null)
-  const seqRef = useRef(0)
 
   const queryTrimmed = query.trim()
   const queryIsLicenseId = /^[0-9a-f]{64}$/i.test(queryTrimmed)
   const effectiveLicenseFilter = licenseFilter.trim() || (queryIsLicenseId ? queryTrimmed.toLowerCase() : '')
 
-  const loadSessions = useCallback(
-    async (after?: string | null, append = false) => {
-      const seq = ++seqRef.current
-      if (append) setLoadingMore(true)
-      else setLoading(true)
-      setError(null)
-      try {
-        const input: Record<string, unknown> = {}
-        if (effectiveLicenseFilter) input.license = effectiveLicenseFilter
-        if (after) input.after = after
-        const res = await traa.invoke<{ items?: SessionRecord[]; after?: string }>('sessions', input)
-        if (seq !== seqRef.current) return
-        const rows = Array.isArray(res.items) ? res.items : []
-        setSessions((prev) => (append ? [...prev, ...rows] : rows))
-        setSessionsCursor(res.after || null)
-      } catch (err) {
-        if (seq !== seqRef.current) return
-        setError(err instanceof Error ? err.message : '加载会话失败')
-      } finally {
-        if (seq === seqRef.current) {
-          setLoading(false)
-          setLoadingMore(false)
-        }
-      }
+  const fetchSessions = useCallback(
+    async (after: string | null) => {
+      const input: Record<string, unknown> = {}
+      if (effectiveLicenseFilter) input.license = effectiveLicenseFilter
+      if (after) input.after = after
+      const res = await traa.invoke<{ items?: SessionRecord[]; after?: string }>('sessions', input)
+      return { items: Array.isArray(res.items) ? res.items : [], after: res.after || null }
     },
     [effectiveLicenseFilter]
   )
 
-  const loadDevices = useCallback(
-    async (after?: string | null, append = false) => {
-      const seq = ++seqRef.current
-      if (append) setLoadingMore(true)
-      else setLoading(true)
-      setError(null)
-      try {
-        const input: Record<string, unknown> = {}
-        if (effectiveLicenseFilter) input.license = effectiveLicenseFilter
-        if (after) input.after = after
-        const res = await traa.invoke<{ items?: DeviceRecord[]; after?: string }>('devices', input)
-        if (seq !== seqRef.current) return
-        const rows = Array.isArray(res.items) ? res.items : []
-        setDevices((prev) => (append ? [...prev, ...rows] : rows))
-        setDevicesCursor(res.after || null)
-      } catch (err) {
-        if (seq !== seqRef.current) return
-        setError(err instanceof Error ? err.message : '加载设备失败')
-      } finally {
-        if (seq === seqRef.current) {
-          setLoading(false)
-          setLoadingMore(false)
-        }
-      }
+  const fetchDevices = useCallback(
+    async (after: string | null) => {
+      const input: Record<string, unknown> = {}
+      if (effectiveLicenseFilter) input.license = effectiveLicenseFilter
+      if (after) input.after = after
+      const res = await traa.invoke<{ items?: DeviceRecord[]; after?: string }>('devices', input)
+      return { items: Array.isArray(res.items) ? res.items : [], after: res.after || null }
     },
     [effectiveLicenseFilter]
   )
 
-  const reload = useCallback(
-    async (after?: string | null, append = false) => {
-      if (tab === 'devices') await loadDevices(after, append)
-      else await loadSessions(after, append)
-    },
-    [tab, loadDevices, loadSessions]
-  )
+  const sessionList = useCursorList(fetchSessions, {
+    enabled: tab === 'sessions',
+    errorFallback: '加载会话失败'
+  })
+  const deviceList = useCursorList(fetchDevices, {
+    enabled: tab === 'devices',
+    errorFallback: '加载设备失败'
+  })
 
-  useEffect(() => {
-    const t = window.setTimeout(() => void reload(null, false), 150)
-    return () => window.clearTimeout(t)
-  }, [reload])
+  const sessions = sessionList.items
+  const devices = deviceList.items
+  const activeList = tab === 'devices' ? deviceList : sessionList
+  const loading = activeList.loading
+  const loadingMore = activeList.loadingMore
+  const error = activeList.error
+  const reload = activeList.reload
 
   const filteredSessions = useMemo(() => {
     const q = queryTrimmed.toLowerCase()
@@ -187,25 +150,25 @@ export default function DevicesPage() {
     )
   }, [devices, queryTrimmed, queryIsLicenseId])
 
-  const renderSubject = (s: SessionRecord) => {
-    if (!s.license) return <span className="text-muted-foreground">—</span>
+  const renderSubject = (subject: { license?: string; key?: string; owner?: string }) => {
+    if (!subject.license) return <span className="text-muted-foreground">—</span>
     return (
       <div className="flex flex-wrap items-center gap-1.5">
         <Button
           variant="link"
           size="xs"
           className="h-auto p-0 font-mono text-foreground"
-          onClick={() => void traa.navigate('licenses', { search: s.license! })}
+          onClick={() => void traa.navigate('licenses', { search: subject.license! })}
         >
-          {s.key || '—'}
+          {subject.key || '—'}
         </Button>
-        {s.owner && (
+        {subject.owner && (
           <Badge
             variant="secondary"
             className="cursor-pointer font-mono text-[11px]"
-            onClick={() => void traa.navigate('users', { search: s.owner! })}
+            onClick={() => void traa.navigate('users', { search: subject.owner! })}
           >
-            {s.owner}
+            {subject.owner}
           </Badge>
         )}
       </div>
@@ -214,7 +177,7 @@ export default function DevicesPage() {
 
   const rawItems = tab === 'devices' ? devices : sessions
   const filteredItems = tab === 'devices' ? filteredDevices : filteredSessions
-  const cursor = tab === 'devices' ? devicesCursor : sessionsCursor
+  const cursor = activeList.cursor
 
   return (
     <div className="flex w-full flex-col gap-4">
@@ -339,19 +302,11 @@ export default function DevicesPage() {
               </TableBody>
             </Table>
           </div>
-          {cursor && (
-            <div className="flex justify-center">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={loadingMore}
-                onClick={() => void reload(cursor, true)}
-              >
-                {loadingMore && <Spinner data-icon="inline-start" />}
-                加载更多
-              </Button>
-            </div>
-          )}
+          <LoadMoreButton
+            cursor={cursor}
+            loading={loadingMore}
+            onLoadMore={() => void reload(cursor, true)}
+          />
         </div>
       )}
 
@@ -379,27 +334,7 @@ export default function DevicesPage() {
                         {d.online ? '在线' : '离线'}
                       </Badge>
                     </TableCell>
-                    <TableCell className="font-mono">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <Button
-                          variant="link"
-                          size="xs"
-                          className="h-auto p-0 font-mono text-foreground"
-                          onClick={() => void traa.navigate('licenses', { search: d.license })}
-                        >
-                          {d.key || '—'}
-                        </Button>
-                        {d.owner && (
-                          <Badge
-                            variant="secondary"
-                            className="cursor-pointer font-mono text-[11px]"
-                            onClick={() => void traa.navigate('users', { search: d.owner! })}
-                          >
-                            {d.owner}
-                          </Badge>
-                        )}
-                      </div>
-                    </TableCell>
+                    <TableCell className="font-mono text-xs">{renderSubject(d)}</TableCell>
                     <TableCell className="font-mono text-xs tabular-nums text-muted-foreground">
                       {d.ip || '—'}
                     </TableCell>
@@ -423,19 +358,11 @@ export default function DevicesPage() {
               </TableBody>
             </Table>
           </div>
-          {cursor && (
-            <div className="flex justify-center">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={loadingMore}
-                onClick={() => void reload(cursor, true)}
-              >
-                {loadingMore && <Spinner data-icon="inline-start" />}
-                加载更多
-              </Button>
-            </div>
-          )}
+          <LoadMoreButton
+            cursor={cursor}
+            loading={loadingMore}
+            onLoadMore={() => void reload(cursor, true)}
+          />
         </div>
       )}
 
@@ -486,7 +413,7 @@ export default function DevicesPage() {
             setDisconnectTarget(null)
             await reload(null, false)
           } catch (err) {
-            void traa.toast(err instanceof Error ? err.message : '断开失败', 'error')
+            void traa.toast(getErrorMessage(err, '断开失败'), 'error')
           }
         }}
       />
@@ -511,7 +438,7 @@ export default function DevicesPage() {
             setUnbindTarget(null)
             await reload(null, false)
           } catch (err) {
-            void traa.toast(err instanceof Error ? err.message : '解绑失败', 'error')
+            void traa.toast(getErrorMessage(err, '解绑失败'), 'error')
           }
         }}
       />

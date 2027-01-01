@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import { createDefaultPreferences } from '@shared/url'
 import { getHost } from '@/host'
 import { createSessionActions } from './sessionActions'
 import {
@@ -24,14 +25,7 @@ const initialState: AppDataState = {
       : false,
   canRememberCreds: false,
   savedCredentialKeys: [],
-  preferences: {
-    servers: [],
-    autoLogin: false,
-    theme: 'system',
-    sidebarCollapsed: false,
-    pinnedSoftware: {},
-    softwareLastOpened: {}
-  },
+  preferences: createDefaultPreferences(),
 
   webNeedsSetup: false,
   autoLoginError: null,

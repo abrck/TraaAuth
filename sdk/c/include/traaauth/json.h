@@ -35,6 +35,22 @@ static int traa_detail_utf8_valid(const char* s, size_t len) {
     return 1;
 }
 
+static int traa_detail_parse_f64(const char* s, int len, double* out) {
+    if (!s || len <= 0 || len >= 128)
+        return 0;
+    char tmp[128];
+    memcpy(tmp, s, (size_t)len);
+    tmp[len]= '\0';
+    errno= 0;
+    char* end= NULL;
+    double dv= strtod(tmp, &end);
+    if (errno == ERANGE || end != tmp + len || !isfinite(dv))
+        return 0;
+    if (out)
+        *out= dv;
+    return 1;
+}
+
 static int traa_detail_json_num_valid(const char* s, int len) {
     if (len <= 0 || len >= 128)
         return 0;
@@ -67,15 +83,7 @@ static int traa_detail_json_num_valid(const char* s, int len) {
         while (i < len && s[i] >= '0' && s[i] <= '9')
             i++;
     }
-    if (i != len)
-        return 0;
-    char tmp[128];
-    memcpy(tmp, s, (size_t)len);
-    tmp[len]= '\0';
-    errno= 0;
-    char* end= NULL;
-    double dv= strtod(tmp, &end);
-    return errno != ERANGE && end == tmp + len && isfinite(dv);
+    return i == len && traa_detail_parse_f64(s, len, NULL);
 }
 
 static int traa_detail_json_check_cb(int tok, const char* s, int off, int len,
@@ -182,19 +190,9 @@ static int traa_detail_json_obj_num(const char* obj, int obj_len,
     const char* p= NULL;
     int n= 0;
     if (traa_detail_json_find_last(obj, obj_len, key, &p, &n) !=
-            MJSON_TOK_NUMBER ||
-        n >= 128)
+        MJSON_TOK_NUMBER)
         return 0;
-    char tmp[128];
-    memcpy(tmp, p, (size_t)n);
-    tmp[n]= '\0';
-    errno= 0;
-    char* end= NULL;
-    double d= strtod(tmp, &end);
-    if (errno == ERANGE || end != tmp + n || !isfinite(d))
-        return 0;
-    *out= d;
-    return 1;
+    return traa_detail_parse_f64(p, n, out);
 }
 
 static int traa_detail_json_obj_true(const char* obj, int obj_len,
@@ -208,17 +206,47 @@ typedef struct {
     size_t len;
     size_t cap;
     int err;
+    char stack[512];
 } traa_detail_jbuf;
+
+static void traa_detail_jbuf_init(traa_detail_jbuf* b) {
+    b->ptr= b->stack;
+    b->len= 0;
+    b->cap= sizeof(b->stack);
+    b->err= 0;
+    b->stack[0]= '\0';
+}
+
+static void traa_detail_jbuf_free(traa_detail_jbuf* b) {
+    if (b->ptr && b->ptr != b->stack)
+        TRAA_FREE(b->ptr);
+    b->ptr= NULL;
+    b->len= 0;
+    b->cap= 0;
+}
+
+static void traa_detail_jbuf_wipe_free(traa_detail_jbuf* b) {
+    if (b->ptr && b->len)
+        crypto_wipe(b->ptr, b->len);
+    traa_detail_jbuf_free(b);
+}
 
 static int traa_detail_jbuf_fn(const char* s, int n, void* ud) {
     traa_detail_jbuf* b= (traa_detail_jbuf*)ud;
     if (b->err || n <= 0)
         return n;
     if (b->len + (size_t)n + 1 > b->cap) {
-        size_t nc= b->cap ? b->cap * 2 : 256;
+        size_t nc= b->cap ? b->cap * 2 : 512;
         while (nc < b->len + (size_t)n + 1)
             nc*= 2;
-        char* p= (char*)TRAA_REALLOC(b->ptr, nc);
+        char* p;
+        if (b->ptr == b->stack) {
+            p= (char*)TRAA_MALLOC(nc);
+            if (p && b->len)
+                memcpy(p, b->stack, b->len);
+        } else {
+            p= (char*)TRAA_REALLOC(b->ptr, nc);
+        }
         if (!p) {
             b->err= 1;
             return 0;

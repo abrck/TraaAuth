@@ -61,7 +61,9 @@ local _, lines = broken:sub(1, assert(broken:find("local next_points", 1, true))
 local card =
     assert(apps.invoke(a.id, "issue", { card_type_id = "permanent" }, { revision = a.revision }))
 local input = { key = card.key, device = "diagnostics-fixture" }
-local records = require("storage.app_kv").open(a.id, clock.time())
+local app_kv = require("storage.app_kv")
+local records, _, prev_kv = app_kv.acquire(a.id, clock.time())
+app_kv.release(prev_kv)
 local key = "license:" .. require("digest").sha256_hex(card.key)
 save(auth, original, broken)
 local version = assert(stamp(auth))
@@ -81,7 +83,12 @@ assert(not encoded:find(card.key, 1, true) and not encoded:find(input.device, 1,
 save(auth, broken, original)
 assert(stamp(auth) ~= version and items(a)[1].stamp == version)
 local session = assert(apps.public(a.id, "login", input, {})).session
-assert(records.get(key).activated and apps.next_event(a.id, session, {}).type == "verify")
+local first_push = assert(apps.push(a.id, session, {}))
+if first_push.wait then
+    require("fiber").sleep(first_push.wait + 0.05)
+    first_push = assert(apps.push(a.id, session, {}))
+end
+assert(records.get(key).activated and first_push.type == "verify")
 assert(apps.public(a.id, "logout", {}, {}, session).logged_out and #items(a) == 1)
 print("One verified login frame, writes rolled back, original card recovered, B empty")
 

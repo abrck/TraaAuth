@@ -20,15 +20,9 @@ import {
   cn,
   ContextMenu,
   ContextMenuContent,
-  ContextMenuGroup,
-  ContextMenuItem,
-  ContextMenuSeparator,
   ContextMenuTrigger,
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
   Input,
   Spinner,
@@ -41,14 +35,17 @@ import {
   useTraa
 } from '@traa/ui'
 import {
+  copyWithToast,
   formatDeviceLimit,
   formatLicenseExpiry,
   formatUnixTime,
   formatUserLimit,
+  getErrorMessage,
   LICENSE_STATUS_META,
   SEAT_MODE_LABEL,
   type LicenseRecord
 } from '../lib/format'
+import { ActionMenuGroups, LoadMoreButton, type ActionMenuItemSpec } from './FormFields'
 import type { BatchConfirmSpec } from './LicenseBatchBar'
 
 function LicenseExpandedPanel({
@@ -86,7 +83,7 @@ function LicenseExpandedPanel({
       onMembersChanged(card.id, Array.isArray(res.members) ? res.members : [])
       void traa.toast('已添加共享成员', 'success')
     } catch (err) {
-      void traa.toast(err instanceof Error ? err.message : '添加成员失败', 'error')
+      void traa.toast(getErrorMessage(err, '添加成员失败'), 'error')
     } finally {
       setMemberBusy(false)
     }
@@ -102,7 +99,7 @@ function LicenseExpandedPanel({
       onMembersChanged(card.id, Array.isArray(res.members) ? res.members : [])
       void traa.toast(`已移出 ${username}`, 'success')
     } catch (err) {
-      void traa.toast(err instanceof Error ? err.message : '移出成员失败', 'error')
+      void traa.toast(getErrorMessage(err, '移出成员失败'), 'error')
     } finally {
       setMemberBusy(false)
     }
@@ -148,9 +145,7 @@ function LicenseExpandedPanel({
               size="icon-xs"
               variant="ghost"
               aria-label="复制 ID"
-              onClick={async () => {
-                if (await traa.copy(card.id)) void traa.toast('已复制 ID', 'success')
-              }}
+              onClick={() => void copyWithToast(traa, card.id, '已复制 ID')}
             >
               <Copy />
             </Button>
@@ -414,39 +409,70 @@ export function LicenseTable({
               const expanded = expandedIds.has(card.id)
               const canUnbind = card.seat_mode === 'node_locked' && (card.bound ?? 0) > 0
               const hasSessions = (card.sessions ?? 0) > 0
-              const copyKey = async () => {
-                if (await traa.copy(card.key)) void traa.toast('已复制', 'success')
-              }
-              const requestUnbind = () =>
-                onRequestConfirm({
-                  action: 'unbind',
-                  label: '解绑设备',
-                  ids: [card.id],
-                  description: '解除这张卡密的全部绑定设备并断开会话？'
-                })
-              const requestFreeze = () =>
-                onRequestConfirm({
-                  action: 'freeze',
-                  label: '冻结',
-                  ids: [card.id],
-                  description: '冻结这张卡密？'
-                })
-              const requestBan = () =>
-                onRequestConfirm({
-                  action: 'ban',
-                  label: '封禁',
-                  ids: [card.id],
-                  danger: true,
-                  description: '封禁这张卡密并断开会话？'
-                })
-              const requestRevoke = () =>
-                onRequestConfirm({
-                  action: 'revoke',
-                  label: '删除',
-                  ids: [card.id],
-                  danger: true,
-                  description: '删除这张卡密？此操作无法撤销。'
-                })
+              const copyKey = () => void copyWithToast(traa, card.key)
+              const menuGroups: ActionMenuItemSpec[][] = [
+                [
+                  { label: expanded ? '收起详情' : '展开详情', onSelect: () => onToggleExpand(card.id) },
+                  { label: '编辑', onSelect: () => onEdit(card) },
+                  { label: '复制卡密', onSelect: copyKey },
+                  {
+                    label: '解绑设备',
+                    hidden: !canUnbind,
+                    onSelect: () =>
+                      onRequestConfirm({
+                        action: 'unbind',
+                        label: '解绑设备',
+                        ids: [card.id],
+                        description: '解除这张卡密的全部绑定设备并断开会话？'
+                      })
+                  },
+                  {
+                    label: '断开会话',
+                    hidden: !hasSessions,
+                    onSelect: () => onDisconnectSessions(card)
+                  }
+                ],
+                [
+                  card.status === 'frozen'
+                    ? { label: '解冻', onSelect: () => onRunImmediate('thaw', [card.id], '已解冻') }
+                    : {
+                        label: '冻结',
+                        onSelect: () =>
+                          onRequestConfirm({
+                            action: 'freeze',
+                            label: '冻结',
+                            ids: [card.id],
+                            description: '冻结这张卡密？'
+                          })
+                      },
+                  card.status === 'banned'
+                    ? { label: '解封', onSelect: () => onRunImmediate('unban', [card.id], '已解封') }
+                    : {
+                        label: '封禁',
+                        destructive: true,
+                        onSelect: () =>
+                          onRequestConfirm({
+                            action: 'ban',
+                            label: '封禁',
+                            ids: [card.id],
+                            danger: true,
+                            description: '封禁这张卡密并断开会话？'
+                          })
+                      },
+                  {
+                    label: '删除',
+                    destructive: true,
+                    onSelect: () =>
+                      onRequestConfirm({
+                        action: 'revoke',
+                        label: '删除',
+                        ids: [card.id],
+                        danger: true,
+                        description: '删除这张卡密？此操作无法撤销。'
+                      })
+                  }
+                ]
+              ]
 
               return (
                 <React.Fragment key={card.id}>
@@ -572,102 +598,14 @@ export function LicenseTable({
                               </Button>
                             </DropdownMenuTrigger>
                             <DropdownMenuContent align="end" className="w-36">
-                              <DropdownMenuGroup>
-                                <DropdownMenuItem onSelect={() => onToggleExpand(card.id)}>
-                                  {expanded ? '收起详情' : '展开详情'}
-                                </DropdownMenuItem>
-                                <DropdownMenuItem onSelect={() => onEdit(card)}>
-                                  编辑
-                                </DropdownMenuItem>
-                                <DropdownMenuItem onSelect={() => void copyKey()}>
-                                  复制卡密
-                                </DropdownMenuItem>
-                                {canUnbind && (
-                                  <DropdownMenuItem onSelect={requestUnbind}>
-                                    解绑设备
-                                  </DropdownMenuItem>
-                                )}
-                                {hasSessions && (
-                                  <DropdownMenuItem onSelect={() => onDisconnectSessions(card)}>
-                                    断开会话
-                                  </DropdownMenuItem>
-                                )}
-                              </DropdownMenuGroup>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuGroup>
-                                {card.status === 'frozen' ? (
-                                  <DropdownMenuItem
-                                    onSelect={() => onRunImmediate('thaw', [card.id], '已解冻')}
-                                  >
-                                    解冻
-                                  </DropdownMenuItem>
-                                ) : (
-                                  <DropdownMenuItem onSelect={requestFreeze}>
-                                    冻结
-                                  </DropdownMenuItem>
-                                )}
-                                {card.status === 'banned' ? (
-                                  <DropdownMenuItem
-                                    onSelect={() => onRunImmediate('unban', [card.id], '已解封')}
-                                  >
-                                    解封
-                                  </DropdownMenuItem>
-                                ) : (
-                                  <DropdownMenuItem variant="destructive" onSelect={requestBan}>
-                                    封禁
-                                  </DropdownMenuItem>
-                                )}
-                                <DropdownMenuItem variant="destructive" onSelect={requestRevoke}>
-                                  删除
-                                </DropdownMenuItem>
-                              </DropdownMenuGroup>
+                              <ActionMenuGroups groups={menuGroups} kind="dropdown" />
                             </DropdownMenuContent>
                           </DropdownMenu>
                         </TableCell>
                       </TableRow>
                     </ContextMenuTrigger>
                     <ContextMenuContent className="w-40">
-                      <ContextMenuGroup>
-                        <ContextMenuItem onSelect={() => onToggleExpand(card.id)}>
-                          {expanded ? '收起详情' : '展开详情'}
-                        </ContextMenuItem>
-                        <ContextMenuItem onSelect={() => onEdit(card)}>编辑</ContextMenuItem>
-                        <ContextMenuItem onSelect={() => void copyKey()}>复制卡密</ContextMenuItem>
-                        {canUnbind && (
-                          <ContextMenuItem onSelect={requestUnbind}>解绑设备</ContextMenuItem>
-                        )}
-                        {hasSessions && (
-                          <ContextMenuItem onSelect={() => onDisconnectSessions(card)}>
-                            断开会话
-                          </ContextMenuItem>
-                        )}
-                      </ContextMenuGroup>
-                      <ContextMenuSeparator />
-                      <ContextMenuGroup>
-                        {card.status === 'frozen' ? (
-                          <ContextMenuItem
-                            onSelect={() => onRunImmediate('thaw', [card.id], '已解冻')}
-                          >
-                            解冻
-                          </ContextMenuItem>
-                        ) : (
-                          <ContextMenuItem onSelect={requestFreeze}>冻结</ContextMenuItem>
-                        )}
-                        {card.status === 'banned' ? (
-                          <ContextMenuItem
-                            onSelect={() => onRunImmediate('unban', [card.id], '已解封')}
-                          >
-                            解封
-                          </ContextMenuItem>
-                        ) : (
-                          <ContextMenuItem variant="destructive" onSelect={requestBan}>
-                            封禁
-                          </ContextMenuItem>
-                        )}
-                        <ContextMenuItem variant="destructive" onSelect={requestRevoke}>
-                          删除
-                        </ContextMenuItem>
-                      </ContextMenuGroup>
+                      <ActionMenuGroups groups={menuGroups} kind="context" />
                     </ContextMenuContent>
                   </ContextMenu>
                   {expanded && (
@@ -690,14 +628,7 @@ export function LicenseTable({
           </TableBody>
         </Table>
       </div>
-      {cursor && (
-        <div className="flex justify-center">
-          <Button variant="outline" size="sm" disabled={loadingMore} onClick={onLoadMore}>
-            {loadingMore && <Spinner data-icon="inline-start" />}
-            加载更多
-          </Button>
-        </div>
-      )}
+      <LoadMoreButton cursor={cursor} loading={loadingMore} onLoadMore={onLoadMore} />
     </div>
   )
 }

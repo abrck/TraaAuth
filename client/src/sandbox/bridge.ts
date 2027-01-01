@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from 'react'
+import { matchWorkspaceShortcut } from '@shared/shortcuts'
 
 export interface SoftwareState {
   id: string
@@ -207,26 +208,12 @@ export function installSandboxGlobals() {
     useRef: React.useRef
   })
 
-  // 将全局工作台快捷键转发回宿主；文本输入框内不拦截导航快捷键
+  // 将全局工作台快捷键转发回宿主；文本输入框与下拉框内不拦截导航快捷键
   window.addEventListener('keydown', (e) => {
-    const target = e.target as HTMLElement | null
-    const editable = Boolean(
-      target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT' ||
-          target.isContentEditable)
-    )
-    if ((e.metaKey || e.ctrlKey) && e.key === ',') {
-      e.preventDefault()
-      parent.postMessage({ channel: CHANNEL, type: 'shortcut', shortcut: 'settings' }, '*')
-    } else if (!editable && e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowLeft') {
-      e.preventDefault()
-      parent.postMessage({ channel: CHANNEL, type: 'shortcut', shortcut: 'back' }, '*')
-    } else if (!editable && e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowRight') {
-      e.preventDefault()
-      parent.postMessage({ channel: CHANNEL, type: 'shortcut', shortcut: 'forward' }, '*')
-    }
+    const shortcut = matchWorkspaceShortcut(e)
+    if (!shortcut) return
+    e.preventDefault()
+    parent.postMessage({ channel: CHANNEL, type: 'shortcut', shortcut }, '*')
   })
 
   window.addEventListener('error', (ev) => {

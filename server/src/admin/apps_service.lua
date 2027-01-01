@@ -1,5 +1,6 @@
 -- 软件生命周期管理服务、声明式动作鉴权及业务派发入口。
 local utf8 = require("utf8")
+local schema = require("infra.schema")
 local apps_store = require("storage.apps_store")
 local audit = require("storage.audit")
 local auth = require("admin.auth")
@@ -8,12 +9,14 @@ local workspace = require("engine.workspace")
 local session_bus = require("realtime.session_bus")
 
 local apps = {}
+local strip = rawget(string, "strip")
+local INVALID_NAME_MSG = "软件名称需为 1–64 个字符，不能包含斜杠、反斜杠或控制字符"
 
 local function valid_software_name(value)
     if type(value) ~= "string" or value:find("[%c/\\]") then
         return nil
     end
-    local name = value:match("^%s*(.-)%s*$")
+    local name = strip(value)
     local length = utf8.len(name)
     if not length or length < 1 or length > 64 then
         return nil
@@ -28,6 +31,25 @@ local function check_revision(app, revision)
     return true
 end
 
+local function resolve_app(id, preloaded_app)
+    if preloaded_app then
+        return preloaded_app
+    end
+    return apps.get(id)
+end
+
+local function resolve_app_checked(id, revision, preloaded_app)
+    local app, status, reason = resolve_app(id, preloaded_app)
+    if not app then
+        return nil, status, reason
+    end
+    local rev_ok, rev_status, rev_reason = check_revision(app, revision)
+    if not rev_ok then
+        return nil, rev_status, rev_reason
+    end
+    return app
+end
+
 function apps.load_projects()
     for _, app in ipairs(apps_store.list()) do
         workspace.load(app.id)
@@ -39,7 +61,7 @@ function apps.list(session)
     if not session or auth.is_owner(session) then
         return { apps = all }
     end
-    local visible = setmetatable({}, { __serialize = "seq" })
+    local visible = schema.seq()
     for _, item in ipairs(all) do
         if auth.can_access_app(session, item.id) then
             visible[#visible + 1] = item
@@ -62,9 +84,7 @@ end
 function apps.create(name_raw, settings, actor, ip)
     local name = valid_software_name(name_raw)
     if not name then
-        return nil,
-            400,
-            "软件名称需为 1–64 个字符，不能包含斜杠、反斜杠或控制字符"
+        return nil, 400, INVALID_NAME_MSG
     end
     local options, reason = runtime.settings(nil, settings)
     if not options then
@@ -84,24 +104,13 @@ function apps.create(name_raw, settings, actor, ip)
     return created, status, creason
 end
 
-local function resolve_app(id, preloaded_app)
-    if preloaded_app then
-        return preloaded_app
-    end
-    return apps.get(id)
-end
-
 function apps.update(id, fields, actor, preloaded_app)
     if type(fields) ~= "table" then
         return nil, 400, "缺少更新参数"
     end
-    local app, status, reason = resolve_app(id, preloaded_app)
+    local app, status, reason = resolve_app_checked(id, fields.revision, preloaded_app)
     if not app then
         return nil, status, reason
-    end
-    local rev_ok, rev_status, rev_reason = check_revision(app, fields.revision)
-    if not rev_ok then
-        return nil, rev_status, rev_reason
     end
     if fields.name == nil and fields.settings == nil and fields.enabled == nil then
         return nil, 400, "请至少提供名称、选项或启用状态之一"
@@ -111,9 +120,7 @@ function apps.update(id, fields, actor, preloaded_app)
     if fields.name ~= nil then
         local name = valid_software_name(fields.name)
         if not name then
-            return nil,
-                400,
-                "软件名称需为 1–64 个字符，不能包含斜杠、反斜杠或控制字符"
+            return nil, 400, INVALID_NAME_MSG
         end
         app.name = name
         changed_name_or_settings = true
@@ -122,10 +129,7 @@ function apps.update(id, fields, actor, preloaded_app)
         if type(fields.settings) ~= "table" then
             return nil, 400, "缺少软件选项"
         end
-        local merged = {}
-        for key, value in pairs(app.settings or {}) do
-            merged[key] = value
-        end
+        local merged = table.copy(app.settings or {})
         for key, value in pairs(fields.settings) do
             merged[key] = value
         end
@@ -165,13 +169,9 @@ function apps.update(id, fields, actor, preloaded_app)
 end
 
 function apps.delete(id, revision, actor, ip, preloaded_app)
-    local app, status, reason = resolve_app(id, preloaded_app)
+    local app, status, reason = resolve_app_checked(id, revision, preloaded_app)
     if not app then
         return nil, status, reason
-    end
-    local rev_ok, rev_status, rev_reason = check_revision(app, revision)
-    if not rev_ok then
-        return nil, rev_status, rev_reason
     end
     local deleted_name = app.name
     local result = apps_store.delete(app.id)
@@ -248,13 +248,9 @@ function apps.invoke(id, action, input, opts)
 end
 
 function apps.diagnostics(id, input, revision, preloaded_app)
-    local app, status, reason = resolve_app(id, preloaded_app)
+    local app, status, reason = resolve_app_checked(id, revision, preloaded_app)
     if not app then
         return nil, status, reason
-    end
-    local rev_ok, rev_status, rev_reason = check_revision(app, revision)
-    if not rev_ok then
-        return nil, rev_status, rev_reason
     end
     if input ~= nil and type(input) ~= "table" then
         return nil, 400, "缺少操作参数"
@@ -291,33 +287,6 @@ end
 
 function apps.push(id, session, client)
     return dispatch(id, "internal", "push", {}, client, session)
-end
-
-local function await(id, watch, resumed)
-    while type(resumed) == "number" do
-        resumed = session_bus.wait(id, watch, resumed)
-        if resumed == false then
-            break
-        end
-    end
-    return resumed
-end
-
-function apps.next_event(id, session, client, follow)
-    if follow then
-        if await(id, follow.watch, session_bus.wait(id, follow.watch, follow.wait)) == false then
-            return nil, 409, "会话已在等待消息"
-        end
-    end
-    while true do
-        local result, status, reason = apps.push(id, session, client)
-        if not result or not result.wait then
-            return result, status, reason
-        end
-        if await(id, result.watch, session_bus.wait(id, result.watch, result.wait)) == false then
-            return nil, 409, "会话已在等待消息"
-        end
-    end
 end
 
 return apps

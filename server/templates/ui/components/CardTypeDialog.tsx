@@ -27,13 +27,14 @@ import {
   assignOptionalNumber,
   DURATION_UNIT_OPTIONS,
   durationToHours,
+  getErrorMessage,
   parseEntitlements,
   splitHoursToDuration,
   type CardTypeRecord,
   type DurationUnit,
   type SeatMode
 } from '../lib/format'
-import { ErrorAlert } from './FormFields'
+import { ErrorAlert, SeatModeFields } from './FormFields'
 
 type CardDurationUnit = DurationUnit | 'permanent'
 
@@ -158,7 +159,7 @@ export function CardTypeDialog({
       onClose()
       onSaved()
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : '保存失败')
+      setSubmitError(getErrorMessage(err, '保存失败'))
     } finally {
       setSaving(false)
     }
@@ -250,54 +251,19 @@ export function CardTypeDialog({
                   : 'grid grid-cols-1 gap-3.5 sm:grid-cols-2'
               }
             >
-              <Field>
-                <FieldLabel htmlFor="ct-seat-mode">席位模式</FieldLabel>
-                <Select
-                  value={form.seat_mode}
-                  onValueChange={(v) => {
-                    const next = v as SeatMode
-                    setForm((f) => ({
-                      ...f,
-                      seat_mode: next,
-                      max_devices:
-                        next === 'unlimited'
-                          ? '0'
-                          : f.max_devices === '0' || !f.max_devices
-                            ? '1'
-                            : f.max_devices
-                    }))
-                  }}
-                >
-                  <SelectTrigger id="ct-seat-mode" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent position="popper">
-                    <SelectGroup>
-                      <SelectItem value="node_locked">设备锁定</SelectItem>
-                      <SelectItem value="floating">浮动席位</SelectItem>
-                      <SelectItem value="unlimited">不限席位</SelectItem>
-                    </SelectGroup>
-                  </SelectContent>
-                </Select>
-              </Field>
-
-              {form.seat_mode !== 'unlimited' && (
-                <Field>
-                  <FieldLabel htmlFor="ct-devices">
-                    {form.seat_mode === 'floating' ? '并发席位上限' : '绑定设备上限'}
-                  </FieldLabel>
-                  <Input
-                    id="ct-devices"
-                    type="number"
-                    min={1}
-                    max={200}
-                    className="font-mono tabular-nums"
-                    value={form.max_devices}
-                    onChange={(e) => setForm((f) => ({ ...f, max_devices: e.target.value }))}
-                    placeholder="1"
-                  />
-                </Field>
-              )}
+              <SeatModeFields
+                idPrefix="ct"
+                seatMode={form.seat_mode}
+                maxDevices={form.max_devices}
+                onSeatModeChange={(nextMode, nextMax) =>
+                  setForm((f) => ({
+                    ...f,
+                    seat_mode: nextMode as SeatMode,
+                    max_devices: nextMax
+                  }))
+                }
+                onMaxDevicesChange={(v) => setForm((f) => ({ ...f, max_devices: v }))}
+              />
             </div>
 
             <label

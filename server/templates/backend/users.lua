@@ -26,6 +26,13 @@ local VALID_USER_STATUSES = {
     banned = true,
 }
 
+local STATUS_ORDER = {
+    expired = 1,
+    frozen = 2,
+    banned = 3,
+    renewed = 4,
+}
+
 local function set_password(ctx, user, raw)
     if type(raw) ~= "string" or raw:find("%c") or #raw < 6 or #raw > 128 then
         ctx.reject(400, "密码需为 6–128 位可见字符")
@@ -104,12 +111,12 @@ function users.resolve_identity(ctx)
         return uname, user, nil
     end
     if type(ctx.session) == "string" and ctx.session ~= "" then
-        local _, live = sessions.check(ctx)
+        local _, live, _, session_user = sessions.check(ctx)
         if not live.info.owner then
             ctx.reject(403, "仅账号会话或身份令牌可执行此操作")
         end
         local uname = live.info.owner
-        local user = ctx.data.get(USER_PREFIX .. uname)
+        local user = session_user or ctx.data.get(USER_PREFIX .. uname)
         if not user then
             ctx.reject(404, "账号不存在")
         end
@@ -137,21 +144,11 @@ local function load_indexed_licenses(ctx, index_name, uname, predicate)
         after = cursor
     end
     local list = {}
-    for start = 1, #ids, 20 do
-        local keys = {}
-        local stop = math.min(start + 19, #ids)
-        for i = start, stop do
-            keys[#keys + 1] = "license:" .. ids[i]
+    entitlement.load_licenses_by_ids(ctx, ids, function(id, card)
+        if predicate(card) then
+            list[#list + 1] = { id = id, card = card }
         end
-        local loaded = ctx.data.get_many(keys)
-        for i = start, stop do
-            local id = ids[i]
-            local card = loaded["license:" .. id]
-            if card and predicate(card) then
-                list[#list + 1] = { id = id, card = card }
-            end
-        end
-    end
+    end)
     return list
 end
 
@@ -193,33 +190,11 @@ local function card_duration_sec(card)
 end
 
 local function is_card_usable(ctx, card, type_map, owner_cache)
-    local st = entitlement.license_status(card, ctx.now)
-    if st ~= "active" and st ~= "unused" then
-        return false, st
-    end
-    if card.card_type_id then
-        local ct = type_map and type_map[card.card_type_id]
-            or ctx.data.get("card_type:" .. card.card_type_id)
-        if ct and ct.enabled == false then
-            return false, "disabled"
-        end
-    end
-    if card.owner then
-        local owner
-        if owner_cache then
-            owner = owner_cache[card.owner]
-            if owner == nil then
-                owner = ctx.data.get("user:" .. card.owner) or false
-                owner_cache[card.owner] = owner
-            end
-        else
-            owner = ctx.data.get("user:" .. card.owner)
-        end
-        if owner and owner.banned then
-            return false, "owner_banned"
-        end
-    end
-    return true, st
+    local ok, st = entitlement.inspect_license(ctx, card, {
+        type_map = type_map,
+        owner_cache = owner_cache,
+    })
+    return ok, st
 end
 
 local function license_rank_better(a_id, a_card, a_st, b_id, b_card, b_st)
@@ -276,7 +251,7 @@ function users.pick_login_license(ctx, uname, license_id)
     return best_id, best_card, best_role, ct
 end
 
-local function project_license(ctx, id, card, type_map, include_key, access_role)
+local function project_license(ctx, id, card, type_map, include_key, access_role, preloaded_ct)
     local status = entitlement.license_status(card, ctx.now)
     local live_sessions = status == "active" and ctx.live.count(sessions.prefix(id)) or 0
     local bound_devices = {}
@@ -289,7 +264,14 @@ local function project_license(ctx, id, card, type_map, include_key, access_role
             touched = info.touched,
         }
     end
-    local ct = card.card_type_id and type_map and type_map[card.card_type_id]
+    local ct = preloaded_ct
+    if ct == nil and card.card_type_id then
+        if type_map ~= nil then
+            ct = type_map[card.card_type_id]
+        else
+            ct = ctx.data.get("card_type:" .. card.card_type_id)
+        end
+    end
     local item = {
         id = id,
         owner = card.owner,
@@ -310,7 +292,7 @@ local function project_license(ctx, id, card, type_map, include_key, access_role
         devices = bound_devices,
         sessions = live_sessions,
         online = live_sessions > 0,
-        entitlements = entitlement.resolve_entitlements(ctx, card, type_map),
+        entitlements = entitlement.resolve_entitlements(ctx, card, type_map, ct or false),
         card_type_id = card.card_type_id,
         card_type_name = ct and ct.name or nil,
         card_type_disabled = ct and (ct.enabled == false) or nil,
@@ -336,44 +318,58 @@ local function invalidate_user_sessions(ctx, uname, invalidate_owned_all)
     end
 end
 
-local function claim_card_for_user(ctx, uname, key)
-    ratelimit.check_ip_lock(ctx)
+local function load_claimable_card(ctx, key, label, for_renew, disallow_id)
     if type(key) ~= "string" or #key < 1 or #key > 128 then
-        ctx.reject(400, "请提供有效的卡密")
+        ctx.reject(400, "请提供有效的" .. label)
     end
     local id = ctx.sha256(key)
+    if disallow_id and id == disallow_id then
+        ctx.reject(409, "不能使用同一张卡密为自己续期")
+    end
     local card = ctx.data.get("license:" .. id)
     if not card then
         ratelimit.record_ip_fail(ctx)
-        ctx.reject(403, "卡密无效")
+        ctx.reject(403, label .. "无效")
     end
     if card.owner ~= nil then
-        ctx.reject(409, "该卡密已归属账号")
+        ctx.reject(
+            409,
+            for_renew and "该卡密已归属账号，不能作为续期券使用" or "该卡密已归属账号"
+        )
     end
     local status = entitlement.license_status(card, ctx.now)
     if status == "banned" then
-        ctx.reject(403, "卡密已封禁")
+        ctx.reject(403, label .. "已封禁")
     elseif status == "frozen" then
-        ctx.reject(403, "卡密已冻结")
+        ctx.reject(403, label .. "已冻结")
     elseif status == "renewed" then
         ctx.reject(409, "该卡密已作为续期券核销")
     elseif status == "expired" then
-        ctx.reject(403, "该卡密已过期")
+        ctx.reject(403, (for_renew and label or "该卡密") .. "已过期")
     elseif status ~= "unused" then
-        ctx.reject(409, "该卡密已激活，无法认领")
+        ctx.reject(
+            409,
+            for_renew and "该卡密已激活，无法作为续期券使用" or "该卡密已激活，无法认领"
+        )
     end
+    local ct
     if card.card_type_id then
-        local ct = ctx.data.get("card_type:" .. card.card_type_id)
+        ct = ctx.data.get("card_type:" .. card.card_type_id)
         if ct and ct.enabled == false then
-            ctx.reject(403, "该卡密所属卡种已停用")
+            ctx.reject(403, (for_renew and label or "该卡密") .. "所属卡种已停用")
         end
     end
+    return id, card, ct
+end
 
+local function claim_card_for_user(ctx, uname, key)
+    ratelimit.check_ip_lock(ctx)
+    local id, card, ct = load_claimable_card(ctx, key, "卡密", false)
     card.owner = uname
     ctx.data.set("license:" .. id, card)
     ctx.data.index_put("owner", uname, id)
     ratelimit.clear_ip_fail(ctx)
-    return id, card
+    return id, card, ct
 end
 
 local function specs_match(target, renew_card)
@@ -381,11 +377,7 @@ local function specs_match(target, renew_card)
 end
 
 local function reg_ip_key(ctx)
-    local ip = ctx.client and ctx.client.ip
-    if type(ip) ~= "string" or ip == "" then
-        return nil
-    end
-    return REG_IP_PREFIX .. ctx.sha256(ip)
+    return ratelimit.ip_key(ctx, REG_IP_PREFIX)
 end
 
 local function check_reg_ip(ctx)
@@ -393,18 +385,7 @@ local function check_reg_ip(ctx)
 end
 
 local function bump_reg_ip(ctx)
-    local key = reg_ip_key(ctx)
-    if not key then
-        return
-    end
-    local rec = ctx.live.get(key)
-    local first = rec and rec.first or ctx.now
-    if first + REG_IP_WINDOW <= ctx.now then
-        first = ctx.now
-        rec = nil
-    end
-    local remaining = math.max(1, first + REG_IP_WINDOW - ctx.now)
-    ctx.live.set(key, { count = (rec and rec.count or 0) + 1, first = first }, remaining)
+    ratelimit.bump(ctx, reg_ip_key(ctx), REG_IP_WINDOW, REG_IP_MAX, nil, false)
 end
 
 local function new_user_record(ctx, username, uname, password, note)
@@ -479,8 +460,8 @@ function users.register(ctx)
 
     local claimed
     if type(key) == "string" and key ~= "" then
-        local cid, card = claim_card_for_user(ctx, uname, key)
-        claimed = project_license(ctx, cid, card, card_types.map(ctx), false)
+        local cid, card, ct = claim_card_for_user(ctx, uname, key)
+        claimed = project_license(ctx, cid, card, nil, false, nil, ct)
     end
     return {
         registered = true,
@@ -492,9 +473,9 @@ end
 
 function users.claim_license(ctx)
     local uname = users.resolve_identity(ctx)
-    local id, card = claim_card_for_user(ctx, uname, ctx.input.key)
+    local id, card, ct = claim_card_for_user(ctx, uname, ctx.input.key)
     return {
-        license = project_license(ctx, id, card, card_types.map(ctx), false),
+        license = project_license(ctx, id, card, nil, false, nil, ct),
     }
 end
 
@@ -517,9 +498,10 @@ function users.renew_license(ctx)
     if target_status == "banned" or target_status == "renewed" then
         ctx.reject(403, "目标授权已封禁或已核销，无法续期")
     end
+    local target_ct
     if target.card_type_id then
-        local tct = ctx.data.get("card_type:" .. target.card_type_id)
-        if tct and tct.enabled == false then
+        target_ct = ctx.data.get("card_type:" .. target.card_type_id)
+        if target_ct and target_ct.enabled == false then
             ctx.reject(403, "目标授权所属卡种已停用")
         end
     end
@@ -527,40 +509,7 @@ function users.renew_license(ctx)
         ctx.reject(409, "目标授权已是永久授权，无需续期")
     end
 
-    local key = ctx.input.key
-    if type(key) ~= "string" or #key < 1 or #key > 128 then
-        ctx.reject(400, "请提供有效的续期卡密")
-    end
-    local renew_id = ctx.sha256(key)
-    if renew_id == target_id then
-        ctx.reject(409, "不能使用同一张卡密为自己续期")
-    end
-    local renew_card = ctx.data.get("license:" .. renew_id)
-    if not renew_card then
-        ratelimit.record_ip_fail(ctx)
-        ctx.reject(403, "续期卡密无效")
-    end
-    if renew_card.owner ~= nil then
-        ctx.reject(409, "该卡密已归属账号，不能作为续期券使用")
-    end
-    local renew_status = entitlement.license_status(renew_card, ctx.now)
-    if renew_status == "banned" then
-        ctx.reject(403, "续期卡密已封禁")
-    elseif renew_status == "frozen" then
-        ctx.reject(403, "续期卡密已冻结")
-    elseif renew_status == "renewed" then
-        ctx.reject(409, "该卡密已作为续期券核销")
-    elseif renew_status == "expired" then
-        ctx.reject(403, "续期卡密已过期")
-    elseif renew_status ~= "unused" then
-        ctx.reject(409, "该卡密已激活，无法作为续期券使用")
-    end
-    if renew_card.card_type_id then
-        local rct = ctx.data.get("card_type:" .. renew_card.card_type_id)
-        if rct and rct.enabled == false then
-            ctx.reject(403, "续期卡密所属卡种已停用")
-        end
-    end
+    local renew_id, renew_card = load_claimable_card(ctx, ctx.input.key, "续期卡密", true, target_id)
 
     if not specs_match(target, renew_card) then
         ctx.reject(
@@ -593,7 +542,7 @@ function users.renew_license(ctx)
     ctx.data.set("license:" .. renew_id, renew_card)
     ratelimit.clear_ip_fail(ctx)
     return {
-        license = project_license(ctx, target_id, target, card_types.map(ctx), false),
+        license = project_license(ctx, target_id, target, nil, false, nil, target_ct),
     }
 end
 
@@ -646,17 +595,8 @@ local function mutate_license_member(ctx, license_id, target_raw, action, requir
         return card
     end
 
-    if not entitlement.has_member(card, target_uname) then
+    if not entitlement.remove_member(card, target_uname) then
         ctx.reject(404, "该用户不在共享成员列表中")
-    end
-    for i = #card.members, 1, -1 do
-        if card.members[i] == target_uname then
-            table.remove(card.members, i)
-            break
-        end
-    end
-    if #card.members == 0 then
-        card.members = nil
     end
     ctx.data.set("license:" .. license_id, card)
     ctx.data.index_delete("member", target_uname, license_id)
@@ -669,7 +609,7 @@ function users.public_assign_member(ctx)
     local license_id = ctx.input.license_id
     local card = mutate_license_member(ctx, license_id, ctx.input.username, "assign", uname)
     return {
-        license = project_license(ctx, license_id, card, card_types.map(ctx), false, "owner"),
+        license = project_license(ctx, license_id, card, nil, false, "owner"),
     }
 end
 
@@ -678,7 +618,7 @@ function users.public_remove_member(ctx)
     local license_id = ctx.input.license_id
     local card = mutate_license_member(ctx, license_id, ctx.input.username, "remove", uname)
     return {
-        license = project_license(ctx, license_id, card, card_types.map(ctx), false, "owner"),
+        license = project_license(ctx, license_id, card, nil, false, "owner"),
     }
 end
 
@@ -709,10 +649,12 @@ local function project_user(ctx, uname, user, type_map, owner_cache)
         owner_cache = owner_cache or {}
         owner_cache[uname] = user
         local accessible = load_accessible_licenses(ctx, uname)
+        if #accessible > 0 and type_map == nil then
+            type_map = card_types.map(ctx)
+        end
         local active_count = 0
         local best_id, best_card, best_st
         local fallback_status = "none"
-        local status_order = { expired = 1, frozen = 2, banned = 3, renewed = 4 }
         local active_ids, first_id, last_id = {}, nil, nil
         local next_expiry
 
@@ -744,7 +686,7 @@ local function project_user(ctx, uname, user, type_map, owner_cache)
                 local raw_st = entitlement.license_status(item.card, ctx.now)
                 if
                     fallback_status == "none"
-                    or (status_order[raw_st] or 9) < (status_order[fallback_status] or 9)
+                    or (STATUS_ORDER[raw_st] or 9) < (STATUS_ORDER[fallback_status] or 9)
                 then
                     fallback_status = raw_st
                 end
@@ -892,7 +834,7 @@ function users.create(ctx)
     end
 
     return {
-        item = project_user(ctx, uname, user, card_types.map(ctx)),
+        item = project_user(ctx, uname, user),
         issued = issued,
     }
 end
@@ -916,7 +858,7 @@ function users.edit(ctx)
     if invalidate then
         invalidate_user_sessions(ctx, uname, false)
     end
-    return { item = project_user(ctx, uname, user, card_types.map(ctx)) }
+    return { item = project_user(ctx, uname, user) }
 end
 
 function users.ban(ctx)
@@ -924,14 +866,14 @@ function users.ban(ctx)
     user.banned = true
     ctx.data.set(USER_PREFIX .. uname, user)
     invalidate_user_sessions(ctx, uname, true)
-    return { item = project_user(ctx, uname, user, card_types.map(ctx)) }
+    return { item = project_user(ctx, uname, user) }
 end
 
 function users.unban(ctx)
     local uname, user = require_user(ctx, ctx.input.id)
     user.banned = false
     ctx.data.set(USER_PREFIX .. uname, user)
-    return { item = project_user(ctx, uname, user, card_types.map(ctx)) }
+    return { item = project_user(ctx, uname, user) }
 end
 
 function users.delete(ctx)
@@ -954,15 +896,7 @@ function users.delete(ctx)
 
     for _, item in ipairs(shared) do
         sessions.invalidate_owner(ctx, item.id, uname)
-        if type(item.card.members) == "table" then
-            for i = #item.card.members, 1, -1 do
-                if item.card.members[i] == uname then
-                    table.remove(item.card.members, i)
-                end
-            end
-            if #item.card.members == 0 then
-                item.card.members = nil
-            end
+        if entitlement.remove_member(item.card, uname) then
             ctx.data.set("license:" .. item.id, item.card)
         end
         ctx.data.index_delete("member", uname, item.id)

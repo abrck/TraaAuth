@@ -158,8 +158,7 @@ assert(code_empty == 422)
 do
     local data = require("storage.app_kv")
     local now = require("clock").time()
-    local records, live = data.open(a.id, now)
-    local _, other = data.open(b.id, now)
+    local records, live, prev_a = data.acquire(a.id, now)
     for i = 1, 20 do
         local batch_key = ("批:%02d"):format(i)
         live.set(batch_key, i, 60)
@@ -169,8 +168,13 @@ do
     records.set("批:20a", 21)
     live.set("批:00", 0, 1)
     live.set("批;00", 0, 60)
+    data.release(prev_a)
+
+    local _, other, prev_b = data.acquire(b.id, now)
     other.set("批:10", 0, 60)
-    local _, current = data.open(a.id, now + 1)
+    data.release(prev_b)
+
+    local _, current, prev_cur = data.acquire(a.id, now + 1)
     for _, store in ipairs({ records, current }) do
         local rows, after = store.page("批:")
         assert(#rows == 20 and rows[1].value == 1 and after == "批:20")
@@ -206,6 +210,7 @@ do
     assert(current.count("批:") == 21)
     current.delete_prefix("批:")
     assert(current.count("批:") == 0 and current.get("批;00") == 0 and other.count("批:") == 1)
+    data.release(prev_cur)
     print("Scoped prefix reads, deadline boundary, cursor and delete rollback OK")
 end
 
@@ -221,8 +226,10 @@ do
 
     local data = require("storage.app_kv")
     local now = require("clock").time()
-    local rec_a = data.open(a.id, now)
-    local rec_b = data.open(b.id, now)
+    local rec_a, _, prev_ra = data.acquire(a.id, now)
+    data.release(prev_ra)
+    local rec_b, _, prev_rb = data.acquire(b.id, now)
+    data.release(prev_rb)
 
     for _, bad_name in ipairs({ "", "bad:name", "bad space", string.rep("a", 65), "中文" }) do
         assert(not pcall(rec_a.index_put, bad_name, "k", "d"))
@@ -315,7 +322,7 @@ assert(box.space.application_index:count({ b.id }) == 0)
 do
     local app = assert(apps.create("Finite data"))
     local data = require("storage.app_kv")
-    local records, live = data.open(app.id, require("clock").time())
+    local records, live, prev_f = data.acquire(app.id, require("clock").time())
     assert(not pcall(records.set, "nanv", 0 / 0))
     assert(not pcall(records.set, "infv", 1 / 0))
     assert(not pcall(records.set, "ninf", -1 / 0))
@@ -327,6 +334,7 @@ do
     assert(not pcall(live.set, string.char(254), 1, 60))
     records.set("ok", { 1, "x" })
     assert(records.get("ok")[1] == 1)
+    data.release(prev_f)
     local main = "/resources/" .. app.id .. "/backend/main.lua"
     local source = assert(projects.read_file(app.id, main)).text
     local nan_source = source:gsub(

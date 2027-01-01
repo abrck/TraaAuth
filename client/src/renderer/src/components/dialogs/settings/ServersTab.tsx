@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { ArrowRight, Edit3, Plus, Server, Trash2 } from 'lucide-react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Empty, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
@@ -15,12 +16,12 @@ import {
 import { Spinner } from '@/components/ui/spinner'
 import { ServerFormDialog } from '@/components/dialogs/ServerFormDialog'
 import {
-  ApiError,
+  getApiErrorMessage,
   hasSavedCredentialFor,
   normalizeServerUrl,
   serverAccountKey
 } from '@/lib/api'
-import { authenticateAndListSoftware, loadAccountCredentials } from '@/lib/accountAuth'
+import { loginWithSavedAccount } from '@/lib/accountAuth'
 import { useAppStore } from '@/store/useAppStore'
 import type { SavedServer } from '@shared/types'
 
@@ -35,7 +36,19 @@ export function ServersTab() {
     forgetServerCredentials,
     closeSettings,
     runWithDraftGuard
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      serverUrl: s.serverUrl,
+      currentUser: s.currentUser,
+      preferences: s.preferences,
+      savedCredentialKeys: s.savedCredentialKeys,
+      completeLogin: s.completeLogin,
+      removeSavedServer: s.removeSavedServer,
+      forgetServerCredentials: s.forgetServerCredentials,
+      closeSettings: s.closeSettings,
+      runWithDraftGuard: s.runWithDraftGuard
+    }))
+  )
   const [dialogOpen, setDialogOpen] = useState(false)
   const [editing, setEditing] = useState<SavedServer | null>(null)
   const [switchingKey, setSwitchingKey] = useState<string | null>(null)
@@ -43,21 +56,16 @@ export function ServersTab() {
   const currentAccountKey = serverAccountKey(serverUrl, currentUser?.username)
 
   const handleSwitch = async (srv: SavedServer) => {
-    const normalized = normalizeServerUrl(srv.url)
-    const acctKey = serverAccountKey(normalized, srv.username)
+    const acctKey = serverAccountKey(srv.url, srv.username)
     setSwitchingKey(acctKey)
     try {
-      const cred = await loadAccountCredentials(normalized, srv.username)
-      if (!cred) {
+      const result = await loginWithSavedAccount(srv)
+      if (result.missing) {
         setEditing(srv)
         setDialogOpen(true)
         return
       }
-      const { desc, session, apps } = await authenticateAndListSoftware(
-        normalized,
-        cred.username,
-        cred.password
-      )
+      const { normalized, cred, desc, session, apps } = result
       await completeLogin({
         serverUrl: normalized,
         serverName: srv.name || desc.brand,
@@ -70,7 +78,7 @@ export function ServersTab() {
       closeSettings()
       toast.success(`已切换至 ${session.user.username} · ${srv.name || desc.brand}`)
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '切换失败')
+      toast.error(getApiErrorMessage(err, '切换失败'))
     } finally {
       setSwitchingKey(null)
     }

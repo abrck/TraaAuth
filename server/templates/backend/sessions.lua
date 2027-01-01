@@ -96,7 +96,7 @@ local function sync_session_expiry(ctx, slot, live, exp)
     end
 end
 
-local function validate_session_entitlement(ctx, live, card, ct, reject_on_fail)
+local function validate_session_entitlement(ctx, live, card, ct, owner_user, reject_on_fail)
     if not live.info.owner then
         if card.require_user == true or (ct and ct.require_user == true) then
             if reject_on_fail then
@@ -104,8 +104,9 @@ local function validate_session_entitlement(ctx, live, card, ct, reject_on_fail)
             end
             return false
         end
+        return true, nil
     end
-    if live.info.owner and live.info.owner ~= card.owner then
+    if live.info.owner ~= card.owner then
         if not entitlement.has_member(card, live.info.owner) then
             if reject_on_fail then
                 ctx.reject(403, "已移出该共享授权")
@@ -119,16 +120,17 @@ local function validate_session_entitlement(ctx, live, card, ct, reject_on_fail)
             end
             return false
         end
+        return true, member
     end
-    return true
+    return true, owner_user
 end
 
 local function check_session(ctx)
     local slot, live = valid_session(ctx)
-    local card, ct = entitlement.check_license(ctx, live.info.license)
-    validate_session_entitlement(ctx, live, card, ct, true)
+    local card, ct, owner_user = entitlement.check_license(ctx, live.info.license)
+    local _, session_user = validate_session_entitlement(ctx, live, card, ct, owner_user, true)
     sync_session_expiry(ctx, slot, live, card.expires)
-    return slot, live, card
+    return slot, live, card, session_user
 end
 
 local function try_check(ctx)
@@ -137,20 +139,15 @@ local function try_check(ctx)
         return false
     end
     local card = ctx.data.get("license:" .. live.info.license)
-    if not card or entitlement.license_status(card, ctx.now) ~= "active" then
+    if not card then
         return false
     end
-    local ct = card.card_type_id and ctx.data.get("card_type:" .. card.card_type_id) or nil
-    if ct and ct.enabled == false then
+    local ok, _, _, ct, owner_user =
+        entitlement.inspect_license(ctx, card, { require_active = true })
+    if not ok then
         return false
     end
-    if card.owner then
-        local owner = ctx.data.get("user:" .. card.owner)
-        if owner and owner.banned then
-            return false
-        end
-    end
-    return validate_session_entitlement(ctx, live, card, ct, false)
+    return (validate_session_entitlement(ctx, live, card, ct, owner_user, false))
 end
 
 function sessions.finish(ctx, info, status)

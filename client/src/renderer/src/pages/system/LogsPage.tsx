@@ -25,7 +25,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { getHost } from '@/host'
-import { ApiError, fetchServerLogs, listSecurityAudit } from '@/lib/api'
+import { fetchServerLogs, getApiErrorMessage, listSecurityAudit } from '@/lib/api'
 import { buildCsv, formatLogMillis } from '@/lib/format'
 import { useLatestRequest } from '@/lib/useLatestRequest'
 import { useAppStore } from '@/store/useAppStore'
@@ -39,12 +39,9 @@ const AUDIT_CATEGORY_OPTIONS: Array<{ value: string; label: string }> = [
   { value: 'system', label: '系统' }
 ]
 
-const AUDIT_CATEGORY_LABELS: Record<string, string> = {
-  auth: '认证',
-  admin: '成员',
-  app: '软件',
-  system: '系统'
-}
+const AUDIT_CATEGORY_LABELS: Record<string, string> = Object.fromEntries(
+  AUDIT_CATEGORY_OPTIONS.filter((opt) => opt.value !== 'all').map((opt) => [opt.value, opt.label])
+)
 
 const AUDIT_RANGE_OPTIONS: Array<{ value: string; label: string; ms?: number }> = [
   { value: 'all', label: '全部时间' },
@@ -98,7 +95,7 @@ export function LogsPage({ refreshKey = 0 }: { refreshKey?: number }) {
       }
     } catch (err) {
       if (!guard.isLatest(seq)) return
-      setError(err instanceof ApiError ? err.message : '加载日志失败')
+      setError(getApiErrorMessage(err, '加载日志失败'))
     } finally {
       if (guard.isLatest(seq)) setLoading(false)
     }

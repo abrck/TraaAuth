@@ -1,31 +1,18 @@
 import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { usePanelRef } from 'react-resizable-panels'
 import { RefreshCw } from 'lucide-react'
-import { toast } from 'sonner'
 import { useShallow } from 'zustand/react/shallow'
+import { matchWorkspaceShortcut } from '@shared/shortcuts'
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle
-} from '@/components/ui/alert-dialog'
+  DeleteSoftwareAlertDialog,
+  useLazyMount
+} from '@/components/dialogs/DialogPrimitives'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { ResizableHandle, ResizablePanel, ResizablePanelGroup } from '@/components/ui/resizable'
 import { SidebarInset, SidebarProvider } from '@/components/ui/sidebar'
-import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import { ApiError, deleteSoftware } from '@/lib/api'
-import {
-  discoverSoftwarePagePaths,
-  parseSoftwarePageMeta,
-  sortSoftwarePages,
-  toRelativeResourcePath
-} from '@/lib/sandbox/pages'
+import { extractSoftwarePages } from '@/lib/sandbox/pages'
 import { loadSoftwareUiTree } from '@/lib/sandbox/sourceCache'
 import {
   canSeeSoftwarePage,
@@ -73,7 +60,6 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
     settingsDialogOpen,
     softwareSettingsTargetId,
     getCallOptions,
-    removeAppSummary,
     enterSoftware,
     setSoftwarePage,
     navigateBack,
@@ -99,7 +85,6 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
       settingsDialogOpen: s.settingsDialogOpen,
       softwareSettingsTargetId: s.softwareSettingsTargetId,
       getCallOptions: s.getCallOptions,
-      removeAppSummary: s.removeAppSummary,
       enterSoftware: s.enterSoftware,
       setSoftwarePage: s.setSoftwarePage,
       navigateBack: s.navigateBack,
@@ -121,29 +106,16 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
   )
 
   const [createOpen, setCreateOpen] = useState(false)
-  const [createMounted, setCreateMounted] = useState(false)
-  const [settingsMounted, setSettingsMounted] = useState(settingsDialogOpen)
-  const [swSettingsMounted, setSwSettingsMounted] = useState(Boolean(softwareSettingsTargetId))
+  const createMounted = useLazyMount(createOpen)
+  const settingsMounted = useLazyMount(settingsDialogOpen)
+  const swSettingsMounted = useLazyMount(Boolean(softwareSettingsTargetId))
   const [deleteTarget, setDeleteTarget] = useState<SoftwareSummary | null>(null)
-  const [deleting, setDeleting] = useState(false)
   const [pageRefreshKey, setPageRefreshKey] = useState(0)
   const scannedSigRef = useRef<Record<string, string>>({})
   const scanSeqRef = useRef<Record<string, number>>({})
   const sidebarPanelRef = usePanelRef()
   const sidebarCollapsedRef = useRef(preferences.sidebarCollapsed)
   sidebarCollapsedRef.current = preferences.sidebarCollapsed
-
-  useEffect(() => {
-    if (createOpen) setCreateMounted(true)
-  }, [createOpen])
-
-  useEffect(() => {
-    if (settingsDialogOpen) setSettingsMounted(true)
-  }, [settingsDialogOpen])
-
-  useEffect(() => {
-    if (softwareSettingsTargetId) setSwSettingsMounted(true)
-  }, [softwareSettingsTargetId])
 
   useLayoutEffect(() => {
     const panel = sidebarPanelRef.current
@@ -167,11 +139,7 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
           uiSourcesRevision
         )
         if (scanSeqRef.current[sw.id] !== seq) return
-        const paths = discoverSoftwarePagePaths(sw.id, entries)
-        const metas = paths.map((p) =>
-          parseSoftwarePageMeta(sw.id, p, files[toRelativeResourcePath(sw.id, p)] || '')
-        )
-        setSoftwarePages(sw.id, sortSoftwarePages(metas))
+        setSoftwarePages(sw.id, extractSoftwarePages(sw.id, entries, files))
       } catch {
         if (scanSeqRef.current[sw.id] !== seq) return
         setSoftwarePages(sw.id, [])
@@ -242,22 +210,17 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      const target = e.target as HTMLElement | null
-      if (
-        target &&
-        (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
-      ) {
-        return
-      }
-      if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowLeft') {
+      const shortcut = matchWorkspaceShortcut(e)
+      if (!shortcut) return
+      if (shortcut === 'back') {
         if (!canGoBack) return
         e.preventDefault()
         runWithDraftGuard('后退', navigateBack)
-      } else if (e.altKey && !e.ctrlKey && !e.metaKey && e.key === 'ArrowRight') {
+      } else if (shortcut === 'forward') {
         if (!canGoForward) return
         e.preventDefault()
         runWithDraftGuard('前进', navigateForward)
-      } else if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+      } else if (shortcut === 'settings') {
         e.preventDefault()
         openSettings('general')
       }
@@ -404,7 +367,7 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
         </ResizablePanel>
       </ResizablePanelGroup>
 
-      {(createMounted || createOpen) && (
+      {createMounted && (
         <Suspense fallback={null}>
           <CreateSoftwareDialog
             open={createOpen}
@@ -414,55 +377,22 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
         </Suspense>
       )}
 
-      {(settingsMounted || settingsDialogOpen) && (
+      {settingsMounted && (
         <Suspense fallback={null}>
           <SettingsDialog onRequestDisconnect={onRequestDisconnect} />
         </Suspense>
       )}
 
-      {(swSettingsMounted || Boolean(softwareSettingsTargetId)) && (
+      {swSettingsMounted && (
         <Suspense fallback={null}>
           <SoftwareSettingsDialog />
         </Suspense>
       )}
 
-      <AlertDialog
-        open={Boolean(deleteTarget)}
-        onOpenChange={(o) => !o && setDeleteTarget(null)}
-      >
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>删除软件</AlertDialogTitle>
-            <AlertDialogDescription>
-              删除「{deleteTarget?.name}」及其全部业务数据，此操作无法撤销。
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel>取消</AlertDialogCancel>
-            <AlertDialogAction
-              variant="destructive"
-              disabled={deleting}
-              onClick={async () => {
-                if (!deleteTarget) return
-                setDeleting(true)
-                try {
-                  await deleteSoftware(getCallOptions(), deleteTarget)
-                  removeAppSummary(deleteTarget.id)
-                  toast.success(`已删除「${deleteTarget.name}」`)
-                  setDeleteTarget(null)
-                } catch (err) {
-                  toast.error(err instanceof ApiError ? err.message : '删除失败')
-                } finally {
-                  setDeleting(false)
-                }
-              }}
-            >
-              {deleting && <Spinner data-icon="inline-start" />}
-              删除
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <DeleteSoftwareAlertDialog
+        software={deleteTarget}
+        onClose={() => setDeleteTarget(null)}
+      />
     </SidebarProvider>
   )
 }

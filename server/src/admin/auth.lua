@@ -1,9 +1,9 @@
 -- 管理端身份认证、成员管理与 RBAC 权限服务（admin_users / admin_sessions）。
 local digest = require("digest")
 local clock = require("clock")
-local fio = require("fio")
 local log = require("log")
 local crypto = require("infra.crypto")
+local env = require("infra.env")
 local schema = require("infra.schema")
 local audit = require("storage.audit")
 
@@ -16,8 +16,6 @@ local setup_token_strict = false
 local user_cache = {}
 
 local SESSION_TTL = 7 * 86400
-local PBKDF2_ITERATIONS = 100000
-
 local CAPABILITY_KEYS = {
     "licenses",
     "sessions",
@@ -25,6 +23,12 @@ local CAPABILITY_KEYS = {
     "resources",
     "software_manage",
 }
+
+auth.SESSION_TTL = SESSION_TTL
+auth.CAPABILITIES = CAPABILITY_KEYS
+
+local strip = rawget(string, "strip")
+local constant_equal = crypto.equal
 
 local function now_sec()
     return math.floor(clock.realtime())
@@ -39,33 +43,18 @@ local function sha256_hex(value)
 end
 
 local function hash_password(password, salt)
-    return digest.pbkdf2(password, salt, PBKDF2_ITERATIONS, 32):hex()
+    return crypto.pbkdf2(password, salt):hex()
 end
 
 local function is_loopback(ip)
     return ip == "127.0.0.1" or ip == "::1" or ip == "::ffff:127.0.0.1"
 end
 
-local function read_secret_env(value_env, file_env)
-    local path = os.getenv(file_env)
-    if path and path ~= "" then
-        local fh, err = fio.open(path, { "O_RDONLY" })
-        assert(fh, file_env .. " 无法读取：" .. tostring(err))
-        local raw = fh:read(256)
-        fh:close()
-        assert(type(raw) == "string", file_env .. " 读取失败")
-        return raw:gsub("[\r\n]+$", "")
-    end
-    return os.getenv(value_env)
-end
-
-local constant_equal = crypto.equal
-
 local function validate_username(raw)
     if type(raw) ~= "string" then
         return nil, "请填写用户名"
     end
-    local username = raw:match("^%s*(.-)%s*$")
+    local username = strip(raw)
     if #username < 2 or #username > 48 then
         return nil, "用户名需为 2–48 个字符"
     end
@@ -88,7 +77,7 @@ end
 local function full_permissions()
     return {
         all_apps = true,
-        app_ids = setmetatable({}, { __serialize = "seq" }),
+        app_ids = schema.seq(),
         licenses = true,
         sessions = true,
         settings = true,
@@ -100,7 +89,7 @@ end
 local function default_member_permissions()
     return {
         all_apps = true,
-        app_ids = setmetatable({}, { __serialize = "seq" }),
+        app_ids = schema.seq(),
         licenses = true,
         sessions = true,
         settings = false,
@@ -119,7 +108,7 @@ local function normalize_permissions(role, raw)
     end
     local out = {
         all_apps = raw.all_apps == nil and true or raw.all_apps == true,
-        app_ids = setmetatable({}, { __serialize = "seq" }),
+        app_ids = schema.seq(),
     }
     local seen = {}
     if type(raw.app_ids) == "table" then
@@ -263,56 +252,42 @@ local function prune_expired_sessions()
 end
 
 function auth.initialize()
-    local users_format = {
-        { name = "id", type = "string" },
-        { name = "username", type = "string" },
-        { name = "password_hash", type = "string" },
-        { name = "salt", type = "string" },
-        { name = "role", type = "string" },
-        { name = "enabled", type = "boolean" },
-        { name = "created_at", type = "unsigned" },
-        { name = "updated_at", type = "unsigned" },
-        { name = "permissions", type = "map", is_nullable = true },
-    }
-    users_space = schema.assert_space("admin_users", {
+    users_space = schema.ensure_space("admin_users", {
         temporary = false,
-        format = users_format,
+        format = {
+            { name = "id", type = "string" },
+            { name = "username", type = "string" },
+            { name = "password_hash", type = "string" },
+            { name = "salt", type = "string" },
+            { name = "role", type = "string" },
+            { name = "enabled", type = "boolean" },
+            { name = "created_at", type = "unsigned" },
+            { name = "updated_at", type = "unsigned" },
+            { name = "permissions", type = "map", is_nullable = true },
+        },
+        create_indexes = {
+            { name = "primary", parts = { "id" } },
+            { name = "username", parts = { "username" }, unique = true },
+        },
     })
-    if not users_space then
-        users_space = box.schema.space.create("admin_users", {
-            engine = "memtx",
-            format = users_format,
-        })
-    end
-    users_space:create_index("primary", { parts = { "id" }, if_not_exists = true })
-    users_space:create_index(
-        "username",
-        { parts = { "username" }, unique = true, if_not_exists = true }
-    )
 
-    sessions_space = box.space.admin_sessions
-    if not sessions_space then
-        sessions_space = box.schema.space.create("admin_sessions", {
-            engine = "memtx",
-            format = {
-                { name = "token_hash", type = "string" },
-                { name = "user_id", type = "string" },
-                { name = "username", type = "string" },
-                { name = "role", type = "string" },
-                { name = "created_at", type = "unsigned" },
-                { name = "expires_at", type = "unsigned" },
-            },
-        })
-    end
-    sessions_space:create_index("primary", { parts = { "token_hash" }, if_not_exists = true })
-    sessions_space:create_index(
-        "user_id",
-        { parts = { "user_id" }, unique = false, if_not_exists = true }
-    )
-    sessions_space:create_index(
-        "expires_at",
-        { parts = { "expires_at" }, unique = false, if_not_exists = true }
-    )
+    sessions_space = schema.ensure_space("admin_sessions", {
+        temporary = false,
+        format = {
+            { name = "token_hash", type = "string" },
+            { name = "user_id", type = "string" },
+            { name = "username", type = "string" },
+            { name = "role", type = "string" },
+            { name = "created_at", type = "unsigned" },
+            { name = "expires_at", type = "unsigned" },
+        },
+        create_indexes = {
+            { name = "primary", parts = { "token_hash" } },
+            { name = "user_id", parts = { "user_id" }, unique = false },
+            { name = "expires_at", parts = { "expires_at" }, unique = false },
+        },
+    })
+
     user_cache = {}
     prune_expired_sessions()
 
@@ -320,7 +295,7 @@ function auth.initialize()
     setup_token_strict = false
     if users_space:len() == 0 then
         local env_user = os.getenv("TRAAUTH_ADMIN_USER")
-        local env_pass = read_secret_env("TRAAUTH_ADMIN_PASS", "TRAAUTH_ADMIN_PASS_FILE")
+        local env_pass = env.secret("TRAAUTH_ADMIN_PASS", "TRAAUTH_ADMIN_PASS_FILE")
         if env_user and env_user ~= "" and env_pass and env_pass ~= "" then
             local username, uerr = validate_username(env_user)
             assert(username, "TRAAUTH_ADMIN_USER 无效：" .. tostring(uerr))
@@ -340,7 +315,7 @@ function auth.initialize()
                 full_permissions(),
             })
         else
-            local env_token = read_secret_env("TRAAUTH_SETUP_TOKEN", "TRAAUTH_SETUP_TOKEN_FILE")
+            local env_token = env.secret("TRAAUTH_SETUP_TOKEN", "TRAAUTH_SETUP_TOKEN_FILE")
             if env_token and env_token ~= "" then
                 setup_token = env_token
                 setup_token_strict = true
@@ -476,7 +451,7 @@ function auth.login(username_raw, password_raw, ip)
     if type(username_raw) ~= "string" or type(password_raw) ~= "string" then
         return nil, 400, "请填写用户名和密码"
     end
-    local username = username_raw:match("^%s*(.-)%s*$")
+    local username = strip(username_raw)
     local row = users_space.index.username:get(username)
     if not row then
         hash_password(password_raw, "00000000000000000000000000000000")
@@ -572,7 +547,7 @@ function auth.list_users(session)
     if not auth.is_owner(session) then
         return nil, 403, "仅超级管理员可查看成员列表"
     end
-    local list = setmetatable({}, { __serialize = "seq" })
+    local list = schema.seq()
     for _, row in users_space.index.username:pairs() do
         list[#list + 1] = project_user(row)
     end

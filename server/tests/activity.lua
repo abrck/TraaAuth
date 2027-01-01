@@ -114,7 +114,47 @@ assert(
 assert(
     initial.started == initial.touched and initial.key == card.key and initial.license == card.id
 )
-local verify = assert(apps.next_event(a.id, first, client))
+local session_bus = require("realtime.session_bus")
+
+local function wait_bus(app_id, watch, wait_sec, cursor)
+    local deadline = clock.monotonic() + wait_sec
+    while true do
+        local left = deadline - clock.monotonic()
+        if left <= 0 then
+            return cursor
+        end
+        local batch = session_bus.poll(cursor, left)
+        cursor = batch.seq
+        if batch.reset then
+            return cursor
+        end
+        for _, ev in ipairs(batch.events or {}) do
+            if ev.app == app_id and (ev.id == nil or ev.id == watch) then
+                if type(ev.hint) == "number" then
+                    deadline = clock.monotonic() + ev.hint
+                else
+                    return cursor
+                end
+            end
+        end
+    end
+end
+
+local function next_event(id, session, info, follow)
+    if follow then
+        wait_bus(id, follow.watch, follow.wait, session_bus.seq())
+    end
+    while true do
+        local start_seq = session_bus.seq()
+        local result, status, reason = apps.push(id, session, info)
+        if not result or not result.wait then
+            return result, status, reason
+        end
+        wait_bus(id, result.watch, result.wait, start_seq)
+    end
+end
+
+local verify = assert(next_event(a.id, first, client))
 assert(verify.type == "verify")
 local proof = { challenge = verify.challenge }
 assert(apps.public(a.id, "confirm", proof, client, first).valid_for == 15)
@@ -174,13 +214,13 @@ do
         end
         return original(target, scope, action, ...)
     end
-    local challenge = assert(apps.next_event(app.id, session, client))
+    local challenge = assert(next_event(app.id, session, client))
     assert(challenge.type == "verify" and type(challenge.follow) == "table")
     assert(challenge.follow.watch and challenge.follow.wait > 1 and challenge.follow.wait <= 15)
     assert(pushes == 2, pushes)
     local done = fiber.channel(1)
     fiber.create(function()
-        done:put(apps.next_event(app.id, session, client, challenge.follow))
+        done:put(next_event(app.id, session, client, challenge.follow))
     end)
     fiber.sleep(0.2)
     assert(pushes == 2, pushes)
@@ -202,11 +242,13 @@ end
 -- 卡密先到期后，概览、卡密、会话、设备与终端结果一致。
 local c = create("Session C")
 local short = assert(invoke(c, "issue", { card_type_id = "month" }))
-local records = require("storage.app_kv").open(c.id, clock.time())
+local app_kv = require("storage.app_kv")
+local records, _, kv_prev = app_kv.acquire(c.id, clock.time())
 local record = assert(records.get("license:" .. short.id))
 record.activated = math.floor(clock.time())
 record.expires = record.activated + 2
 records.set("license:" .. short.id, record)
+app_kv.release(kv_prev)
 local current = login(c, short, "third")
 local id, before = next(sessions(c, 1))
 assert(before.online and before.license_expires < before.deadline)

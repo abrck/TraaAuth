@@ -8,6 +8,7 @@ local apps_store = {}
 local apps
 local system_settings
 local app_cache = {}
+local strip = rawget(string, "strip")
 
 local apps_format = {
     { name = "id", type = "string" },
@@ -18,7 +19,8 @@ local apps_format = {
 }
 
 function apps_store.initialize()
-    apps = schema.assert_space("applications", {
+    local existed
+    apps, existed = schema.ensure_space("applications", {
         temporary = false,
         format = apps_format,
         indexes = {
@@ -26,7 +28,7 @@ function apps_store.initialize()
             { name = "name", unique = true, parts = { { 2, "string" } } },
         },
     })
-    if apps then
+    if existed then
         for _, row in apps:pairs() do
             for _, entry in ipairs({ "backend/main.lua", "config.lua" }) do
                 local file = fio.lstat("resources/" .. row.id .. "/" .. entry)
@@ -36,23 +38,18 @@ function apps_store.initialize()
                 )
             end
         end
-    else
-        apps = box.schema.space.create("applications", { engine = "memtx", format = apps_format })
     end
-    apps:create_index("primary", { parts = { "id" }, if_not_exists = true })
-    apps:create_index("name", { parts = { "name" }, unique = true, if_not_exists = true })
 
-    system_settings = box.space.system_settings
-    if not system_settings then
-        system_settings = box.schema.space.create("system_settings", {
-            engine = "memtx",
-            format = {
-                { name = "key", type = "string" },
-                { name = "value", type = "any" },
-            },
-        })
-    end
-    system_settings:create_index("primary", { parts = { "key" }, if_not_exists = true })
+    system_settings = schema.ensure_space("system_settings", {
+        temporary = false,
+        format = {
+            { name = "key", type = "string" },
+            { name = "value", type = "any" },
+        },
+        indexes = {
+            { name = "primary", parts = { { 1, "string" } } },
+        },
+    })
     app_cache = {}
     app_kv.initialize()
 end
@@ -69,7 +66,7 @@ function apps_store.set_brand(raw)
     if type(raw) ~= "string" or raw:find("%c") then
         return nil, 400, "品牌名称格式无效"
     end
-    local brand = raw:match("^%s*(.-)%s*$")
+    local brand = strip(raw)
     local length = utf8.len(brand)
     if not length or length < 1 or length > 96 then
         return nil, 400, "品牌名称需为 1–96 个字符的 UTF-8 文本"
@@ -88,36 +85,12 @@ local function summary(row)
     }
 end
 
-local function clone_summary(item)
-    return {
-        id = item.id,
-        name = item.name,
-        enabled = item.enabled,
-        revision = item.revision,
-        settings = item.settings,
-    }
-end
-
 function apps_store.list()
-    local result = setmetatable({}, { __serialize = "seq" })
+    local result = schema.seq()
     for _, row in apps.index.name:pairs() do
-        table.insert(result, summary(row))
+        result[#result + 1] = summary(row)
     end
     return result
-end
-
-function apps_store.get(id)
-    local cached = app_cache[id]
-    if cached then
-        return clone_summary(cached)
-    end
-    local row = apps:get(id)
-    if not row then
-        return nil
-    end
-    local item = summary(row)
-    app_cache[id] = item
-    return clone_summary(item)
 end
 
 function apps_store.get_readonly(id)
@@ -134,6 +107,11 @@ function apps_store.get_readonly(id)
     return item
 end
 
+function apps_store.get(id)
+    local item = apps_store.get_readonly(id)
+    return item and table.copy(item) or nil
+end
+
 function apps_store.create(id, name, settings)
     if apps.index.name:get(name) then
         return nil, 409, "软件名称已存在"
@@ -141,7 +119,7 @@ function apps_store.create(id, name, settings)
     local row = apps:insert({ id, name, true, 1, settings })
     local item = summary(row)
     app_cache[id] = item
-    return clone_summary(item)
+    return table.copy(item)
 end
 
 function apps_store.write(app, reset_live)
@@ -157,7 +135,7 @@ function apps_store.write(app, reset_live)
         return summary(row)
     end)
     app_cache[app.id] = saved
-    return clone_summary(saved)
+    return table.copy(saved)
 end
 
 function apps_store.delete(id)

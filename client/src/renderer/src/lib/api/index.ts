@@ -3,6 +3,7 @@ export {
   apiRequest,
   buildApiUrl,
   buildQueryString,
+  getApiErrorMessage,
   hasSavedCredentialFor,
   managementPortFromUrl,
   normalizeServerUrl,

@@ -1,6 +1,7 @@
 -- 批量发卡与卡密编辑：批量发卡循环外仅做一次卡种读取与属性校验，消除循环内 100 次重复查库。
 local card_types = require("backend.card_types")
 local devices = require("backend.devices")
+local entitlement = require("backend.entitlement")
 local validate = require("backend.validate")
 
 local DEFAULT_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"
@@ -56,18 +57,13 @@ end
 
 local function apply_card_type_defaults(ctx, input)
     card_types.ensure_defaults(ctx)
-    local id = input.card_type_id
-    if id == nil or id == "" then
-        ctx.reject(400, "请选择所属卡种")
-    end
-    validate.id_token(ctx, id, 32, "卡种 ID 格式无效")
-    local ct = ctx.data.get("card_type:" .. id)
-    if not ct then
-        ctx.reject(404, "所选卡种不存在")
-    end
-    if ct.enabled == false then
-        ctx.reject(403, "该卡种已停用，无法发卡")
-    end
+    local ct = validate.card_type(ctx, input.card_type_id, {
+        empty_msg = "请选择所属卡种",
+        invalid_msg = "卡种 ID 格式无效",
+        missing_msg = "所选卡种不存在",
+        require_enabled = true,
+        disabled_msg = "该卡种已停用，无法发卡",
+    })
     local require_user = ct.require_user == true
     if input.require_user ~= nil then
         if type(input.require_user) ~= "boolean" then
@@ -187,15 +183,8 @@ local function edit(ctx, card)
         end
         local trimmed = validate.trim(input.owner)
         card.owner = trimmed ~= "" and resolve_owner(ctx, trimmed) or nil
-        if card.owner and type(card.members) == "table" then
-            for i = #card.members, 1, -1 do
-                if card.members[i] == card.owner then
-                    table.remove(card.members, i)
-                end
-            end
-            if #card.members == 0 then
-                card.members = nil
-            end
+        if card.owner then
+            entitlement.remove_member(card, card.owner)
         end
         local used_u = (card.owner and 1 or 0) + (card.members and #card.members or 0)
         if card.max_users > 0 and used_u > card.max_users then

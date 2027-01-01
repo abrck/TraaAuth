@@ -197,6 +197,7 @@ typedef CRITICAL_SECTION traa_detail_mutex_t;
 typedef CONDITION_VARIABLE traa_detail_cond_t;
 typedef HANDLE traa_detail_thread_t;
 typedef SOCKET traa_detail_sock_t;
+typedef int traa_detail_socklen_t;
 #define TRAA_DETAIL_INVALID_SOCK INVALID_SOCKET
 #define TRAA_DETAIL_THREAD_RET unsigned __stdcall
 #define TRAA_DETAIL_THREAD_ZERO 0u
@@ -255,6 +256,7 @@ typedef pthread_mutex_t traa_detail_mutex_t;
 typedef pthread_cond_t traa_detail_cond_t;
 typedef pthread_t traa_detail_thread_t;
 typedef int traa_detail_sock_t;
+typedef socklen_t traa_detail_socklen_t;
 #define TRAA_DETAIL_INVALID_SOCK (-1)
 #define TRAA_DETAIL_THREAD_RET void*
 #define TRAA_DETAIL_THREAD_ZERO NULL

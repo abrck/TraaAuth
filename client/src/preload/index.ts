@@ -1,4 +1,5 @@
 import { contextBridge, ipcRenderer } from 'electron'
+import type { TraaHostApi } from './index.d'
 import type {
   HostPreferences,
   HttpRequestOptions,
@@ -71,6 +72,6 @@ const traaHost = {
     ipcRenderer.on('traa:confirm-close', handler)
     return () => ipcRenderer.removeListener('traa:confirm-close', handler)
   }
-}
+} satisfies TraaHostApi
 
 contextBridge.exposeInMainWorld('traaHost', traaHost)

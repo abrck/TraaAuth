@@ -18,9 +18,10 @@ import {
   Switch,
   useTraa
 } from '@traa/ui'
-import type { CardTypeRecord, UserSummary } from '../lib/format'
+import { getErrorMessage, type CardTypeRecord, type UserSummary } from '../lib/format'
+import { useEnabledCardTypes } from '../lib/useCursorList'
 import { ErrorAlert } from './FormFields'
-import { CardTypeIssueFields, type IssueCardChoice } from './UserIssueDialog'
+import { CardTypeIssueFields } from './UserIssueDialog'
 
 export function CreateUserDialog({
   open,
@@ -34,12 +35,15 @@ export function CreateUserDialog({
   onCreated: () => void
 }) {
   const traa = useTraa()
-  const enabledTypes = cardTypes.filter((ct) => ct.enabled !== false)
+  const { selectedId: issueCardTypeId, setSelectedId: setIssueCardTypeId } = useEnabledCardTypes(
+    cardTypes,
+    open
+  )
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [note, setNote] = useState('')
   const [issueCard, setIssueCard] = useState(false)
-  const [issueChoice, setIssueChoice] = useState<IssueCardChoice>({ card_type_id: '', note: '' })
+  const [issueNote, setIssueNote] = useState('')
   const [error, setError] = useState<string | null>(null)
   const [busy, setBusy] = useState(false)
 
@@ -50,9 +54,8 @@ export function CreateUserDialog({
     setPassword('')
     setNote('')
     setIssueCard(false)
-    setIssueChoice({ card_type_id: enabledTypes[0]?.id || '', note: '' })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, cardTypes])
+    setIssueNote('')
+  }, [open])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
@@ -60,7 +63,7 @@ export function CreateUserDialog({
       setError('请填写用户名和密码')
       return
     }
-    if (issueCard && !issueChoice.card_type_id) {
+    if (issueCard && !issueCardTypeId) {
       setError('请先选择所属卡种')
       return
     }
@@ -73,8 +76,8 @@ export function CreateUserDialog({
       }
       if (note.trim()) payload.note = note.trim()
       if (issueCard) {
-        const issue: Record<string, unknown> = { card_type_id: issueChoice.card_type_id }
-        if (issueChoice.note.trim()) issue.note = issueChoice.note.trim()
+        const issue: Record<string, unknown> = { card_type_id: issueCardTypeId }
+        if (issueNote.trim()) issue.note = issueNote.trim()
         payload.issue = issue
       }
 
@@ -87,7 +90,7 @@ export function CreateUserDialog({
       onClose()
       onCreated()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '创建失败')
+      setError(getErrorMessage(err, '创建失败'))
     } finally {
       setBusy(false)
     }
@@ -143,8 +146,11 @@ export function CreateUserDialog({
             {issueCard && (
               <CardTypeIssueFields
                 cardTypes={cardTypes}
-                value={issueChoice}
-                onChange={setIssueChoice}
+                value={{ card_type_id: issueCardTypeId, note: issueNote }}
+                onChange={(next) => {
+                  setIssueCardTypeId(next.card_type_id)
+                  setIssueNote(next.note)
+                }}
               />
             )}
           </FieldGroup>
@@ -153,7 +159,7 @@ export function CreateUserDialog({
             <Button type="button" variant="outline" onClick={onClose}>
               取消
             </Button>
-            <Button type="submit" disabled={busy || (issueCard && !issueChoice.card_type_id)}>
+            <Button type="submit" disabled={busy || (issueCard && !issueCardTypeId)}>
               {busy && <Spinner data-icon="inline-start" />}
               创建
             </Button>
@@ -202,7 +208,7 @@ export function EditUserDialog({
       onClose()
       onSaved()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '保存失败')
+      setError(getErrorMessage(err, '保存失败'))
     } finally {
       setBusy(false)
     }
@@ -292,7 +298,7 @@ export function DeleteUserDialog({
       onClose()
       onDeleted()
     } catch (err) {
-      setError(err instanceof Error ? err.message : '删除失败')
+      setError(getErrorMessage(err, '删除失败'))
     } finally {
       setBusy(false)
     }

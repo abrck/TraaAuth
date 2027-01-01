@@ -1,5 +1,12 @@
 import { getHost } from '@/host'
 import type { HttpResponsePayload } from '@shared/types'
+import {
+  DEFAULT_HTTP_TIMEOUT_MS,
+  normalizeServerUrl,
+  serverAccountKey
+} from '@shared/url'
+
+export { normalizeServerUrl, serverAccountKey }
 
 export class ApiError extends Error {
   status: number
@@ -9,6 +16,12 @@ export class ApiError extends Error {
     this.name = 'ApiError'
     this.status = status
   }
+}
+
+export function getApiErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof ApiError && err.message) return err.message
+  if (err instanceof Error && err.message) return err.message
+  return fallback
 }
 
 export interface ApiCallOptions {
@@ -28,15 +41,6 @@ export interface RestRequestParams {
   skipAuth?: boolean
 }
 
-export function normalizeServerUrl(raw: string): string {
-  const trimmed = raw.trim().replace(/\/+$/, '')
-  if (!trimmed) return ''
-  if (!/^https?:\/\//i.test(trimmed)) {
-    return `https://${trimmed}`
-  }
-  return trimmed
-}
-
 export function managementPortFromUrl(rawUrl: string): number | undefined {
   try {
     const candidate = rawUrl ? normalizeServerUrl(rawUrl) : window.location.origin
@@ -49,13 +53,6 @@ export function managementPortFromUrl(rawUrl: string): number | undefined {
     return undefined
   }
   return undefined
-}
-
-export function serverAccountKey(url: string, username?: string): string {
-  const normalized = normalizeServerUrl(url)
-  if (!normalized) return ''
-  const user = (username || '').trim().toLowerCase()
-  return user ? `${normalized}::${user}` : normalized
 }
 
 export function hasSavedCredentialFor(
@@ -148,7 +145,7 @@ export async function apiRequest<T = Record<string, unknown>>(
     method: req.method,
     headers,
     body,
-    timeoutMs: req.timeoutMs ?? opts.timeoutMs ?? 30000
+    timeoutMs: req.timeoutMs ?? opts.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
   })
 
   try {

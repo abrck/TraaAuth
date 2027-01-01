@@ -68,10 +68,12 @@ for _, result in ipairs(seen) do
         assert(result[1] == 409 and not result[2])
     end
 end
-local accepted = codec.open(assert(response))
+local payload = assert(response):sub(5)
+assert(require("realtime.protocol").length(response:sub(1, 4)) == #payload)
+local accepted = codec.open(payload)
 assert(accepted.id == 0 and accepted.status == 200 and accepted.data.valid_for == 30)
 local _, other = proto.login(pin, offer, app.id, credentials)
-assert(not pcall(other.open, response))
+assert(not pcall(other.open, payload))
 print("All public workers share one login admission, mismatched response rejected")
 
 local link, data = rt.login(app.id, pin, credentials)

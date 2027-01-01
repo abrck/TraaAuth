@@ -2,6 +2,7 @@ import './sandbox.css'
 import React from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { AlertTriangle, Code2 } from 'lucide-react'
+import { expandModuleCandidates, normalizePosixRelative } from '@shared/sandboxPaths'
 import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import { ScrollArea } from '@/components/ui/scroll-area'
@@ -41,19 +42,6 @@ installSandboxGlobals()
 
 const BUILTIN_MODULES = createBuiltinModules(traaApi, useTraa)
 
-function normalizePosix(fromFile: string, rel: string): string {
-  const parts = fromFile.split('/').slice(0, -1)
-  for (const seg of rel.split('/')) {
-    if (!seg || seg === '.') continue
-    if (seg === '..') {
-      if (parts.length > 0) parts.pop()
-    } else {
-      parts.push(seg)
-    }
-  }
-  return parts.join('/')
-}
-
 function createModuleLoader() {
   const registry = window.__TRAA_REGISTRY__ || {}
   const cssMap = window.__TRAA_CSS__ || {}
@@ -63,22 +51,9 @@ function createModuleLoader() {
 
   const resolveKey = (fromFile: string, specifier: string): string | null => {
     const base = specifier.startsWith('.')
-      ? normalizePosix(fromFile, specifier)
+      ? normalizePosixRelative(fromFile, specifier)
       : specifier.replace(/^\/+/, '')
-    const candidates = [
-      base,
-      `${base}.tsx`,
-      `${base}.ts`,
-      `${base}.jsx`,
-      `${base}.js`,
-      `${base}.json`,
-      `${base}.css`,
-      `${base}/index.tsx`,
-      `${base}/index.ts`,
-      `${base}/index.jsx`,
-      `${base}/index.js`
-    ]
-    for (const c of candidates) {
+    for (const c of expandModuleCandidates(base)) {
       if (c in registry || c in cssMap || c in jsonMap) return c
     }
     return null

@@ -2,14 +2,11 @@ import { resolve } from 'path'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { createSharedAlias } from './vite.shared'
 
 export default defineConfig({
   resolve: {
-    alias: {
-      '@': resolve(__dirname, 'src/renderer/src'),
-      '@shared': resolve(__dirname, 'src/shared'),
-      '@assets': resolve(__dirname, 'assets')
-    }
+    alias: createSharedAlias(__dirname)
   },
   define: {
     'process.env.NODE_ENV': '"production"'

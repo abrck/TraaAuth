@@ -74,16 +74,6 @@ function card_types.ensure_defaults(ctx)
     ctx.data.set(SEED_KEY, true)
 end
 
-local function require_card_type(ctx, id, invalid_msg)
-    validate.id_token(ctx, id, 32, invalid_msg or "缺少有效的卡种 ID")
-    local record = ctx.data.get(PREFIX .. id)
-    if not record then
-        ctx.reject(404, "卡种不存在")
-    end
-    return record
-end
-
--- 停用卡种时通过 Tarantool 原生二级索引 card_type 精准遍历该卡种下全部卡密，清理活跃会话并唤醒断开，杜绝 400 条漏踢。
 local function wake_card_type_sessions(ctx, type_id)
     local cursor
     repeat
@@ -140,7 +130,7 @@ function card_types.save(ctx)
 
     local id, existing = input.id, nil
     if id ~= nil and id ~= "" then
-        existing = require_card_type(ctx, id, "卡种 ID 格式无效")
+        existing = validate.card_type(ctx, id, { invalid_msg = "卡种 ID 格式无效" })
     else
         id = ctx.random():sub(1, 16)
     end
@@ -193,7 +183,7 @@ function card_types.toggle(ctx)
     if type(enabled) ~= "boolean" then
         ctx.reject(400, "启用状态无效")
     end
-    local record = require_card_type(ctx, id)
+    local record = validate.card_type(ctx, id)
     record.enabled = enabled
     record.updated = ctx.now
     ctx.data.set(PREFIX .. id, record)
@@ -205,7 +195,7 @@ end
 
 function card_types.delete(ctx)
     local id = ctx.input.id
-    require_card_type(ctx, id)
+    validate.card_type(ctx, id)
     ctx.data.delete(PREFIX .. id)
     return { deleted = true, id = id }
 end

@@ -3,7 +3,7 @@
 // @order 25
 // @perm licenses
 
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import {
   Ban,
   Check,
@@ -39,7 +39,6 @@ import {
   SelectItem,
   SelectTrigger,
   SelectValue,
-  Spinner,
   Table,
   TableBody,
   TableCell,
@@ -52,11 +51,13 @@ import {
   formatUnixTime,
   formatUserBestExpiry,
   getBestLicenseStatusMeta,
+  getErrorMessage,
   USER_STATUS_META,
   type CardTypeRecord,
   type UserSummary
 } from '../lib/format'
-import { ConfirmActionDialog, ErrorAlert, TableSkeleton } from '../components/FormFields'
+import { useCursorList } from '../lib/useCursorList'
+import { ConfirmActionDialog, ErrorAlert, LoadMoreButton, TableSkeleton } from '../components/FormFields'
 import { UserDetailDrawer } from '../components/UserDetailDrawer'
 import { CreateUserDialog, DeleteUserDialog, EditUserDialog } from '../components/UserDialogs'
 import { IssueForUserDialog } from '../components/UserIssueDialog'
@@ -66,13 +67,7 @@ export default function UsersPage() {
   const search = traa.filters.search || ''
   const statusFilter = traa.filters.status || ''
 
-  const [items, setItems] = useState<UserSummary[]>([])
   const [cardTypes, setCardTypes] = useState<CardTypeRecord[]>([])
-  const [cursor, setCursor] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
   const [detail, setDetail] = useState<UserSummary | null>(null)
   const [detailRefreshKey, setDetailRefreshKey] = useState(0)
   const [createOpen, setCreateOpen] = useState(false)
@@ -81,36 +76,27 @@ export default function UsersPage() {
   const [issueTarget, setIssueTarget] = useState<UserSummary | null>(null)
   const [banTarget, setBanTarget] = useState<UserSummary | null>(null)
   const [banBusy, setBanBusy] = useState(false)
-  const seqRef = useRef(0)
 
-  const load = useCallback(
-    async (nextCursor?: string | null, append = false) => {
-      const seq = ++seqRef.current
-      if (append) setLoadingMore(true)
-      else setLoading(true)
-      setError(null)
-      try {
-        const input: Record<string, unknown> = {}
-        if (search.trim()) input.search = search.trim()
-        if (statusFilter) input.status = statusFilter
-        if (nextCursor) input.after = nextCursor
-        const res = await traa.invoke<{ items?: UserSummary[]; after?: string }>('users', input)
-        if (seq !== seqRef.current) return
-        const rows = Array.isArray(res.items) ? res.items : []
-        setItems((prev) => (append ? [...prev, ...rows] : rows))
-        setCursor(res.after || null)
-      } catch (err) {
-        if (seq !== seqRef.current) return
-        setError(err instanceof Error ? err.message : '加载用户失败')
-      } finally {
-        if (seq === seqRef.current) {
-          setLoading(false)
-          setLoadingMore(false)
-        }
-      }
+  const fetchUsers = useCallback(
+    async (nextCursor: string | null) => {
+      const input: Record<string, unknown> = {}
+      if (search.trim()) input.search = search.trim()
+      if (statusFilter) input.status = statusFilter
+      if (nextCursor) input.after = nextCursor
+      const res = await traa.invoke<{ items?: UserSummary[]; after?: string }>('users', input)
+      return { items: Array.isArray(res.items) ? res.items : [], after: res.after || null }
     },
     [search, statusFilter]
   )
+
+  const {
+    items,
+    cursor,
+    loading,
+    loadingMore,
+    error,
+    reload: load
+  } = useCursorList(fetchUsers, { errorFallback: '加载用户失败' })
 
   useEffect(() => {
     void traa
@@ -118,11 +104,6 @@ export default function UsersPage() {
       .then((res) => setCardTypes(Array.isArray(res.items) ? res.items : []))
       .catch(() => {})
   }, [])
-
-  useEffect(() => {
-    const t = window.setTimeout(() => void load(null, false), 150)
-    return () => window.clearTimeout(t)
-  }, [load])
 
   const handleToggleBan = async (u: UserSummary) => {
     if (u.status === 'banned') {
@@ -132,7 +113,7 @@ export default function UsersPage() {
         await load(null, false)
         setDetailRefreshKey((n) => n + 1)
       } catch (err) {
-        void traa.toast(err instanceof Error ? err.message : '操作失败', 'error')
+        void traa.toast(getErrorMessage(err, '操作失败'), 'error')
       }
       return
     }
@@ -333,19 +314,11 @@ export default function UsersPage() {
             </Table>
           </div>
 
-          {cursor && (
-            <div className="flex justify-center">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={loadingMore}
-                onClick={() => void load(cursor, true)}
-              >
-                {loadingMore && <Spinner data-icon="inline-start" />}
-                加载更多
-              </Button>
-            </div>
-          )}
+          <LoadMoreButton
+            cursor={cursor}
+            loading={loadingMore}
+            onLoadMore={() => void load(cursor, true)}
+          />
         </div>
       )}
 
@@ -412,7 +385,7 @@ export default function UsersPage() {
             await load(null, false)
             setDetailRefreshKey((n) => n + 1)
           } catch (err) {
-            void traa.toast(err instanceof Error ? err.message : '操作失败', 'error')
+            void traa.toast(getErrorMessage(err, '操作失败'), 'error')
           } finally {
             setBanBusy(false)
           }

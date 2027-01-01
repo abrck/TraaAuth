@@ -50,7 +50,7 @@ import {
 } from '@/components/ui/sidebar'
 import { renderPageIcon } from '@/components/layout/PageIcon'
 import { cn } from '@/lib/utils'
-import { ApiError, toggleSoftwareEnabled } from '@/lib/api'
+import { getApiErrorMessage, toggleSoftwareEnabled } from '@/lib/api'
 import { copyText } from '@/lib/format'
 import { buildSoftwareNavItems } from '@/lib/sandbox'
 import { canSeeSoftwarePage, isOwnerUser, useAppStore } from '@/store/useAppStore'
@@ -263,7 +263,7 @@ export function SoftwareSidebar({
                           updateAppSummary(updated)
                           toast.success(updated.enabled ? '已启用' : '已停用')
                         } catch (err) {
-                          toast.error(err instanceof ApiError ? err.message : '操作失败')
+                          toast.error(getApiErrorMessage(err, '操作失败'))
                         }
                       }}
                     >

@@ -14,9 +14,11 @@ import {
   useTraa
 } from '@traa/ui'
 import {
+  copyWithToast,
   formatLicenseExpiry,
   formatSeatSpec,
   formatUnixTime,
+  getErrorMessage,
   LICENSE_STATUS_META,
   USER_STATUS_META,
   type OwnedLicenseDetail,
@@ -62,7 +64,7 @@ export function UserDetailDrawer({
       setLicenses(Array.isArray(res.licenses) ? res.licenses : [])
     } catch (err) {
       if (seq !== seqRef.current) return
-      setError(err instanceof Error ? err.message : '加载用户详情失败')
+      setError(getErrorMessage(err, '加载用户详情失败'))
     } finally {
       if (seq === seqRef.current) setLoading(false)
     }
@@ -178,9 +180,9 @@ export function UserDetailDrawer({
                             size="icon-xs"
                             variant="ghost"
                             aria-label="复制卡密"
-                            onClick={async (e) => {
+                            onClick={(e) => {
                               e.stopPropagation()
-                              if (await traa.copy(lic.key)) void traa.toast('已复制', 'success')
+                              void copyWithToast(traa, lic.key)
                             }}
                           >
                             <Copy />

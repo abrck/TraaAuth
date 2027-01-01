@@ -28,12 +28,13 @@ import {
   assignOptionalNumber,
   DURATION_UNIT_OPTIONS,
   durationToHours,
+  invokeInChunks,
   parseOptionalNumber,
   type CardTypeRecord,
   type DurationUnit,
   type LicenseRecord
 } from '../lib/format'
-import { ErrorAlert } from './FormFields'
+import { ErrorAlert, SeatModeFields } from './FormFields'
 
 const EMPTY_BATCH_FORM = {
   adjust: 'keep',
@@ -162,19 +163,19 @@ export function EditLicenseModal({
       if (!isBatch || form.note.trim() !== '') baseInput.note = form.note
 
       const ids = cards.map((c) => c.id)
-      let changed = 0
-      for (let i = 0; i < ids.length; i += 20) {
-        const res = await traa.invoke<{ changed?: number }>('edit_license', {
-          ...baseInput,
-          ids: ids.slice(i, i + 20)
-        })
-        changed += res.changed ?? 0
+      const res = await invokeInChunks(traa, 'edit_license', ids, baseInput)
+      if (!res.error) {
+        void traa.toast(isBatch ? `已更新 ${res.changed} 张卡密` : '已保存', 'success')
+        onClose()
+        onSaved()
+      } else if (res.doneChunks > 0) {
+        onSaved()
+        setSubmitError(
+          `已更新 ${res.doneChunks} 批共 ${res.changed} 张，第 ${res.doneChunks + 1} 批失败：${res.error}`
+        )
+      } else {
+        setSubmitError(res.error)
       }
-      void traa.toast(isBatch ? `已更新 ${changed} 张卡密` : '已保存', 'success')
-      onClose()
-      onSaved()
-    } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : '保存失败')
     } finally {
       setSaving(false)
     }
@@ -305,53 +306,17 @@ export function EditLicenseModal({
                   </Select>
                 </Field>
 
-                <Field>
-                  <FieldLabel htmlFor="edit-seat-mode">席位模式</FieldLabel>
-                  <Select
-                    value={form.seat_mode}
-                    onValueChange={(v) =>
-                      setForm((f) => ({
-                        ...f,
-                        seat_mode: v,
-                        max_devices:
-                          v === 'unlimited'
-                            ? '0'
-                            : f.max_devices === '0' || !f.max_devices
-                              ? '1'
-                              : f.max_devices
-                      }))
-                    }
-                  >
-                    <SelectTrigger id="edit-seat-mode" className="w-full">
-                      <SelectValue />
-                    </SelectTrigger>
-                    <SelectContent position="popper">
-                      <SelectGroup>
-                        {isBatch && <SelectItem value="__keep__">保持原模式</SelectItem>}
-                        <SelectItem value="node_locked">设备锁定</SelectItem>
-                        <SelectItem value="floating">浮动席位</SelectItem>
-                        <SelectItem value="unlimited">不限</SelectItem>
-                      </SelectGroup>
-                    </SelectContent>
-                  </Select>
-                </Field>
-
-                {showMaxDevices && (
-                  <Field>
-                    <FieldLabel htmlFor="edit-devices">
-                      {form.seat_mode === 'floating' ? '并发席位上限' : '设备上限'}
-                    </FieldLabel>
-                    <Input
-                      id="edit-devices"
-                      type="number"
-                      min={1}
-                      max={200}
-                      value={form.max_devices}
-                      onChange={(e) => setForm((f) => ({ ...f, max_devices: e.target.value }))}
-                      placeholder={numPh('1')}
-                    />
-                  </Field>
-                )}
+                <SeatModeFields
+                  idPrefix="edit"
+                  seatMode={form.seat_mode}
+                  maxDevices={form.max_devices}
+                  allowKeep={isBatch}
+                  maxDevicesPlaceholder={numPh('1')}
+                  onSeatModeChange={(nextMode, nextMax) =>
+                    setForm((f) => ({ ...f, seat_mode: nextMode, max_devices: nextMax }))
+                  }
+                  onMaxDevicesChange={(v) => setForm((f) => ({ ...f, max_devices: v }))}
+                />
 
                 {showUnbinds && (
                   <Field>

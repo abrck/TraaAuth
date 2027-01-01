@@ -1,5 +1,7 @@
 -- 持久化服务器运行日志（system_events）与独立安全审计日志（security_audit）。
 local clock = require("clock")
+local schema = require("infra.schema")
+
 local audit = {}
 local limit = 2000
 local audit_limit = 10000
@@ -37,87 +39,74 @@ local function prune_space(target, max_rows)
     end
 end
 
-function audit.initialize()
-    space = box.space.system_events
-    if not space then
-        space = box.schema.space.create("system_events", {
-            engine = "memtx",
-            format = {
-                { name = "serial", type = "unsigned" },
-                { name = "time", type = "unsigned" },
-                { name = "level", type = "string" },
-                { name = "source", type = "string" },
-                { name = "message", type = "string" },
-                { name = "operator", type = "string", is_nullable = true },
-            },
-        })
-    end
-    space:create_index("primary", { parts = { "serial" }, if_not_exists = true })
-    local last = space.index.primary:max()
-    local base_serial = last and last.serial or 0
+local function flush_buffered(target, buf, max_rows, to_tuple)
+    local last = target.index.primary:max()
+    local next_serial = last and last.serial or 0
     local buffered = {}
-    for _, item in pairs(recent) do
+    for _, item in pairs(buf) do
         buffered[#buffered + 1] = item
     end
     table.sort(buffered, function(a, b)
         return a.serial < b.serial
     end)
-    serial = base_serial
-    recent = {}
     for _, item in ipairs(buffered) do
-        serial = serial + 1
-        space:replace({
-            serial,
-            item.time,
-            item.level,
-            item.source,
-            item.message,
-            item.operator,
-        })
+        next_serial = next_serial + 1
+        target:replace(to_tuple(next_serial, item))
     end
-    prune_space(space, limit)
+    prune_space(target, max_rows)
+    return next_serial
+end
 
-    audit_space = box.space.security_audit
-    if not audit_space then
-        audit_space = box.schema.space.create("security_audit", {
-            engine = "memtx",
-            format = {
-                { name = "serial", type = "unsigned" },
-                { name = "time", type = "unsigned" },
-                { name = "category", type = "string" },
-                { name = "action", type = "string" },
-                { name = "actor", type = "string", is_nullable = true },
-                { name = "ip", type = "string", is_nullable = true },
-                { name = "target", type = "string", is_nullable = true },
-                { name = "result", type = "string" },
-                { name = "detail", type = "string" },
-            },
-        })
-    end
-    audit_space:create_index("primary", { parts = { "serial" }, if_not_exists = true })
-    audit_space:create_index(
-        "by_category",
-        { parts = { "category", "serial" }, unique = false, if_not_exists = true }
-    )
-    audit_space:create_index(
-        "by_actor",
-        { parts = { "actor", "serial" }, unique = false, if_not_exists = true }
-    )
-    local last_audit = audit_space.index.primary:max()
-    local base_audit_serial = last_audit and last_audit.serial or 0
-    local buffered_audit = {}
-    for _, item in pairs(audit_recent) do
-        buffered_audit[#buffered_audit + 1] = item
-    end
-    table.sort(buffered_audit, function(a, b)
-        return a.serial < b.serial
+function audit.initialize()
+    space = schema.ensure_space("system_events", {
+        temporary = false,
+        format = {
+            { name = "serial", type = "unsigned" },
+            { name = "time", type = "unsigned" },
+            { name = "level", type = "string" },
+            { name = "source", type = "string" },
+            { name = "message", type = "string" },
+            { name = "operator", type = "string", is_nullable = true },
+        },
+        indexes = {
+            { name = "primary", parts = { { 1, "unsigned" } } },
+        },
+    })
+    serial = flush_buffered(space, recent, limit, function(s, item)
+        return { s, item.time, item.level, item.source, item.message, item.operator }
     end)
-    audit_serial = base_audit_serial
-    audit_recent = {}
-    for _, item in ipairs(buffered_audit) do
-        audit_serial = audit_serial + 1
-        audit_space:replace({
-            audit_serial,
+    recent = {}
+
+    audit_space = schema.ensure_space("security_audit", {
+        temporary = false,
+        format = {
+            { name = "serial", type = "unsigned" },
+            { name = "time", type = "unsigned" },
+            { name = "category", type = "string" },
+            { name = "action", type = "string" },
+            { name = "actor", type = "string", is_nullable = true },
+            { name = "ip", type = "string", is_nullable = true },
+            { name = "target", type = "string", is_nullable = true },
+            { name = "result", type = "string" },
+            { name = "detail", type = "string" },
+        },
+        indexes = {
+            { name = "primary", parts = { { 1, "unsigned" } } },
+            {
+                name = "by_category",
+                unique = false,
+                parts = { { 3, "string" }, { 1, "unsigned" } },
+            },
+            {
+                name = "by_actor",
+                unique = false,
+                parts = { { 5, "string" }, { 1, "unsigned" } },
+            },
+        },
+    })
+    audit_serial = flush_buffered(audit_space, audit_recent, audit_limit, function(s, item)
+        return {
+            s,
             item.time,
             item.category,
             item.action,
@@ -126,15 +115,15 @@ function audit.initialize()
             item.target,
             item.result,
             item.detail,
-        })
-    end
-    prune_space(audit_space, audit_limit)
+        }
+    end)
+    audit_recent = {}
 end
 
-local function write_event_row(s, now, level, source, message, actor)
-    space:replace({ s, now, level, source, message, actor })
+local function write_row(target, max_rows, s, tuple)
+    target:replace(tuple)
     if s % 64 == 0 then
-        prune_space(space, limit)
+        prune_space(target, max_rows)
     end
 end
 
@@ -143,7 +132,7 @@ function audit.add(level, source, message, operator)
     local actor = optional_str(operator)
     serial = serial + 1
     if space then
-        pcall(write_event_row, serial, now, level, source, message, actor)
+        pcall(write_row, space, limit, serial, { serial, now, level, source, message, actor })
         return
     end
     recent[(serial - 1) % limit + 1] = {
@@ -154,13 +143,6 @@ function audit.add(level, source, message, operator)
         message = message,
         operator = actor,
     }
-end
-
-local function write_audit_row(s, now, cat, act, actor, ip, target, result, detail)
-    audit_space:replace({ s, now, cat, act, actor, ip, target, result, detail })
-    if s % 64 == 0 then
-        prune_space(audit_space, audit_limit)
-    end
 end
 
 function audit.record(category, action, opts)
@@ -178,7 +160,17 @@ function audit.record(category, action, opts)
     local detail = type(opts.detail) == "string" and opts.detail:sub(1, 512) or ""
     audit_serial = audit_serial + 1
     if audit_space then
-        pcall(write_audit_row, audit_serial, now, cat, act, actor, ip, target, result, detail)
+        pcall(write_row, audit_space, audit_limit, audit_serial, {
+            audit_serial,
+            now,
+            cat,
+            act,
+            actor,
+            ip,
+            target,
+            result,
+            detail,
+        })
         return
     end
     audit_recent[(audit_serial - 1) % audit_limit + 1] = {
@@ -193,8 +185,6 @@ function audit.record(category, action, opts)
         detail = detail,
     }
 end
-
-audit.audit = audit.record
 
 function audit.read_audit(query)
     query = type(query) == "table" and query or {}
@@ -229,7 +219,7 @@ function audit.read_audit(query)
     end
     local category = optional_str(query.category, 64)
     local actor = optional_str(query.actor, 128)
-    local items = setmetatable({}, { __serialize = "seq" })
+    local items = schema.seq()
     if not audit_space then
         return { first = 1, items = items }
     end
@@ -302,7 +292,7 @@ function audit.read(request)
     if space then
         local first_row = space.index.primary:min()
         local first = first_row and first_row.serial or 1
-        local items = setmetatable({}, { __serialize = "seq" })
+        local items = schema.seq()
         local iter_opts = after > 0 and { iterator = "GT" } or nil
         local key = after > 0 and after or nil
         for _, row in space.index.primary:pairs(key, iter_opts) do
@@ -324,7 +314,7 @@ function audit.read(request)
         after = 0
     end
     local first = math.max(1, serial - limit + 1)
-    local items = setmetatable({}, { __serialize = "seq" })
+    local items = schema.seq()
     for i = math.max(after + 1, first), serial do
         items[#items + 1] = recent[(i - 1) % limit + 1]
     end

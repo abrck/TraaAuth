@@ -3,6 +3,7 @@ local fio = require("fio")
 local utf8 = require("utf8")
 local clock = require("clock")
 local uuid = require("uuid")
+local schema = require("infra.schema")
 local files = require("engine.files")
 local runtime = require("engine.runtime")
 local apps_store = require("storage.apps_store")
@@ -11,7 +12,17 @@ local audit = require("storage.audit")
 local workspace = {}
 local cache = {}
 
+local startswith = rawget(string, "startswith")
+local endswith = rawget(string, "endswith")
+
 workspace.root = files.app_root
+
+local function ensure_owner(id, path, path2)
+    if files.owner(path) ~= id or (path2 ~= nil and files.owner(path2) ~= id) then
+        return nil, 403, "资源不属于当前软件"
+    end
+    return true
+end
 
 local function publish(id, entries, stamps, loaded_files, checked, validated)
     local old = cache[id]
@@ -96,7 +107,7 @@ end
 
 local function validate_lua(path, source)
     local id = files.owner(path)
-    if not id or not path:match("%.lua$") then
+    if not id or not endswith(path, ".lua") then
         return true
     end
     local relative = path:sub(#files.app_root(id) + 1)
@@ -112,9 +123,9 @@ local function resolve_paths(id, path, fast)
 end
 
 local function collect_ui_files(project)
-    local ui_files = setmetatable({}, { __serialize = "map" })
+    local ui_files = schema.map()
     for relative, item in pairs(project.files or {}) do
-        if relative:sub(1, 3) == "ui/" and type(item.text) == "string" then
+        if startswith(relative, "ui/") and type(item.text) == "string" then
             ui_files[relative] = item.text
         end
     end
@@ -148,29 +159,32 @@ function workspace.snapshot(id, opts)
 end
 
 function workspace.read_file(id, path, binary)
-    if files.owner(path) ~= id then
-        return nil, 403, "资源不属于当前软件"
+    local ok, status, reason = ensure_owner(id, path)
+    if not ok then
+        return nil, status, reason
     end
     local paths = resolve_paths(id, path, true)
     return files.open(path, paths, binary == true)
 end
 
 function workspace.create_entry(id, parent, name, folder, actor)
-    if files.owner(parent) ~= id then
-        return nil, 403, "资源不属于当前软件"
+    local ok, status, reason = ensure_owner(id, parent)
+    if not ok then
+        return nil, status, reason
     end
     local paths = resolve_paths(id, parent, false)
-    local result, status, reason = files.create(parent, name, folder, paths)
+    local result, cstatus, creason = files.create(parent, name, folder, paths)
     if result then
         workspace.load(id)
         audit.add("信息", "资源", "已新建软件资源", actor)
     end
-    return result, status, reason
+    return result, cstatus, creason
 end
 
 function workspace.save_file(id, path, source, expected, actor)
-    if files.owner(path) ~= id then
-        return nil, 403, "资源不属于当前软件"
+    local ok, ostatus, oreason = ensure_owner(id, path)
+    if not ok then
+        return nil, ostatus, oreason
     end
     local paths = resolve_paths(id, path, true)
     local result, status, reason = files.save(path, source, expected, paths, validate_lua)
@@ -195,29 +209,31 @@ function workspace.save_file(id, path, source, expected, actor)
 end
 
 function workspace.move_entry(id, path, parent, name, actor)
-    if files.owner(path) ~= id or files.owner(parent) ~= id then
-        return nil, 403, "资源不属于当前软件"
+    local ok, status, reason = ensure_owner(id, path, parent)
+    if not ok then
+        return nil, status, reason
     end
     local paths = resolve_paths(id, path, false)
-    local result, status, reason = files.change("move", path, parent, name, paths, workspace.check)
+    local result, mstatus, mreason = files.change("move", path, parent, name, paths, workspace.check)
     if result then
         workspace.load(id)
         audit.add("信息", "资源", "已重命名或移动软件资源", actor)
     end
-    return result, status, reason
+    return result, mstatus, mreason
 end
 
 function workspace.delete_entry(id, path, actor)
-    if files.owner(path) ~= id then
-        return nil, 403, "资源不属于当前软件"
+    local ok, status, reason = ensure_owner(id, path)
+    if not ok then
+        return nil, status, reason
     end
     local paths = resolve_paths(id, path, false)
-    local result, status, reason = files.change("delete", path, nil, nil, paths, workspace.check)
+    local result, dstatus, dreason = files.change("delete", path, nil, nil, paths, workspace.check)
     if result then
         workspace.load(id)
         audit.add("信息", "资源", "已删除软件资源", actor)
     end
-    return result, status, reason
+    return result, dstatus, dreason
 end
 
 function workspace.upload_chunk(id, request, actor)

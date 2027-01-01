@@ -1,20 +1,30 @@
+const pad2 = (n: number) => String(n).padStart(2, '0')
+
 export function formatUnixTime(seconds?: number | null, withSeconds = false): string {
   if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return '—'
   const date = new Date(seconds * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  const base = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(
+  const base = `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(
     date.getHours()
-  )}:${pad(date.getMinutes())}`
-  return withSeconds ? `${base}:${pad(date.getSeconds())}` : base
+  )}:${pad2(date.getMinutes())}`
+  return withSeconds ? `${base}:${pad2(date.getSeconds())}` : base
 }
 
 export function formatLogMillis(millis?: number | null): string {
   if (millis === null || millis === undefined || Number.isNaN(millis)) return '—'
   const date = new Date(millis)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(
+  return `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(
     date.getMinutes()
-  )}:${pad(date.getSeconds())}`
+  )}:${pad2(date.getSeconds())}`
+}
+
+export function base64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
+  const binary = atob(encoded)
+  const buffer = new ArrayBuffer(binary.length)
+  const bytes = new Uint8Array(buffer)
+  for (let i = 0; i < binary.length; i++) {
+    bytes[i] = binary.charCodeAt(i)
+  }
+  return bytes
 }
 
 export function bytesToBase64(bytes: Uint8Array): string {

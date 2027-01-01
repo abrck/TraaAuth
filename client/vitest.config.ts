@@ -1,12 +1,9 @@
-import { resolve } from 'path'
 import { defineConfig } from 'vitest/config'
+import { createSharedAlias } from './vite.shared'
 
 export default defineConfig({
   resolve: {
-    alias: {
-      '@': resolve(__dirname, 'src/renderer/src'),
-      '@shared': resolve(__dirname, 'src/shared')
-    }
+    alias: createSharedAlias(__dirname)
   },
   test: {
     environment: 'node',

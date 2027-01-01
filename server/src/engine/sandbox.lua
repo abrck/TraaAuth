@@ -2,6 +2,8 @@
 -- 试装校验或设置 TRAAUTH_STRICT_SANDBOX=1 时启用严格指令计数与单次 16 MiB 堆上限。
 local utf8 = require("utf8")
 local fiber = require("fiber")
+local env_util = require("infra.env")
+local auth_caps = require("admin.auth").CAPABILITIES
 
 local strict = os.getenv("TRAAUTH_STRICT_SANDBOX") == "1"
 local memory_limit = 16 * 1024 -- KiB
@@ -34,6 +36,7 @@ local raw_rep, raw_concat = stdlib.string.rep, stdlib.table.concat
 local raw_gsub = stdlib.string.gsub
 local raw_find, raw_match, raw_gmatch =
     stdlib.string.find, stdlib.string.match, stdlib.string.gmatch
+local endswith = rawget(string, "endswith")
 
 local function to_integer(value)
     local number = tonumber(value)
@@ -97,8 +100,7 @@ end
 local function gsub_string_fits(value, pattern, replacement)
     local stripped, matches = raw_gsub(value, pattern, "")
     local budget = (ceiling - collectgarbage("count")) * 1024
-    local pairs = select(2, raw_gsub(replacement, "%%%%", ""))
-    local scrubbed = raw_gsub(replacement, "%%%%", "")
+    local scrubbed, pairs = raw_gsub(replacement, "%%%%", "")
     local refs = {}
     local digits = 0
     for index = 0, 9 do
@@ -109,7 +111,7 @@ local function gsub_string_fits(value, pattern, replacement)
         end
     end
     local percents = select(2, raw_gsub(scrubbed, "%%", ""))
-    local trailing = scrubbed:sub(-1) == "%" and 1 or 0
+    local trailing = endswith(scrubbed, "%") and 1 or 0
     local literal = #scrubbed - 2 * digits - (percents - digits - trailing) + pairs
     local removed = #value - #stripped
     local total = #stripped + matches * literal
@@ -197,37 +199,41 @@ local function gsub_guarded(value, pattern, replacement, limit)
 end
 
 local max_pattern_length, max_unbounded, max_optional = 256, 6, 8
+local BYTE_PCT, BYTE_LBR, BYTE_CARET, BYTE_RBR = 37, 91, 94, 93
+local BYTE_STAR, BYTE_PLUS, BYTE_MINUS, BYTE_QUEST = 42, 43, 45, 63
+
 local function check_pattern(pattern)
     if type(pattern) ~= "string" then
         return
     end
-    if #pattern > max_pattern_length then
+    local len = #pattern
+    if len > max_pattern_length then
         error("模式过长", 0)
     end
     local unbounded, optional, i = 0, 0, 1
-    while i <= #pattern do
-        local c = pattern:sub(i, i)
-        if c == "%" then
+    while i <= len do
+        local c = pattern:byte(i)
+        if c == BYTE_PCT then
             i = i + 2
-        elseif c == "[" then
+        elseif c == BYTE_LBR then
             i = i + 1
-            if pattern:sub(i, i) == "^" then
+            if pattern:byte(i) == BYTE_CARET then
                 i = i + 1
             end
-            if pattern:sub(i, i) == "]" then
+            if pattern:byte(i) == BYTE_RBR then
                 i = i + 1
             end
-            while i <= #pattern and pattern:sub(i, i) ~= "]" do
-                if pattern:sub(i, i) == "%" then
+            while i <= len and pattern:byte(i) ~= BYTE_RBR do
+                if pattern:byte(i) == BYTE_PCT then
                     i = i + 1
                 end
                 i = i + 1
             end
             i = i + 1
         else
-            if c == "*" or c == "+" or c == "-" then
+            if c == BYTE_STAR or c == BYTE_PLUS or c == BYTE_MINUS then
                 unbounded = unbounded + 1
-            elseif c == "?" then
+            elseif c == BYTE_QUEST then
                 optional = optional + 1
             end
             i = i + 1
@@ -452,24 +458,16 @@ local function reject(status, reason)
     error({ status = status, reason = reason, reject = reject }, 0)
 end
 
+local valid_capabilities = {}
 local valid_permissions = {
     public = true,
     owner = true,
-    licenses = true,
-    sessions = true,
-    settings = true,
-    resources = true,
-    software_manage = true,
     licenses_or_sessions = true,
 }
-
-local valid_capabilities = {
-    licenses = true,
-    sessions = true,
-    settings = true,
-    resources = true,
-    software_manage = true,
-}
+for _, cap in ipairs(auth_caps) do
+    valid_capabilities[cap] = true
+    valid_permissions[cap] = true
+end
 
 local function check_permissions(perms)
     if perms == nil then
@@ -477,10 +475,7 @@ local function check_permissions(perms)
     end
     assert(type(perms) == "table", "permissions 必须是动作权限表")
     for name, rule in pairs(perms) do
-        assert(
-            type(name) == "string" and name:match("^[%a_][%w_]*$"),
-            "permissions 的键必须是合法动作名"
-        )
+        assert(env_util.valid_identifier(name), "permissions 的键必须是合法动作名")
         if type(rule) == "string" then
             assert(valid_permissions[rule], "permissions 包含未知权限声明：" .. rule)
         elseif type(rule) == "table" then
@@ -551,8 +546,7 @@ local function check_hooks(hooks)
                     )
                     for action, entry in pairs(map) do
                         assert(
-                            type(action) == "string"
-                                and (action == "*" or action:match("^[%a_][%w_]*$")),
+                            action == "*" or env_util.valid_identifier(action),
                             "hooks 动作名仅支持 * 或合法标识符"
                         )
                         check_hook_entry(entry, "hooks." .. scope .. "." .. phase .. "." .. action)
@@ -609,9 +603,7 @@ local function load_handlers(chunk, env, requested)
             assert(type(actions) == "table", scope .. " 必须是操作表")
             for name, handler in pairs(actions) do
                 assert(
-                    type(name) == "string"
-                        and name:match("^[%a_][%w_]*$")
-                        and type(handler) == "function",
+                    env_util.valid_identifier(name) and type(handler) == "function",
                     scope .. " 的操作必须是具名函数"
                 )
             end

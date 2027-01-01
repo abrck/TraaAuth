@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight } from 'lucide-react'
+import { useShallow } from 'zustand/react/shallow'
 import logoUrl from '@assets/traaauth.svg'
 import { Button } from '@/components/ui/button'
 import { SidebarTrigger } from '@/components/ui/sidebar'
@@ -12,7 +13,15 @@ export function WorkspaceHeader({
   canGoBack: boolean
   canGoForward: boolean
 }) {
-  const { isWebMode, platform, navigateBack, navigateForward, runWithDraftGuard } = useAppStore()
+  const { isWebMode, platform, navigateBack, navigateForward, runWithDraftGuard } = useAppStore(
+    useShallow((s) => ({
+      isWebMode: s.isWebMode,
+      platform: s.platform,
+      navigateBack: s.navigateBack,
+      navigateForward: s.navigateForward,
+      runWithDraftGuard: s.runWithDraftGuard
+    }))
+  )
 
   const isMac = !isWebMode && platform === 'darwin'
   const showWinOverlayGap = !isWebMode && !isMac

@@ -22,6 +22,8 @@ import {
   useTraa
 } from '@traa/ui'
 import {
+  formatDateInput,
+  getErrorMessage,
   LICENSE_STATUS_META,
   localTimezoneOffsetMinutes
 } from '../lib/format'
@@ -77,11 +79,6 @@ const STATUS_COLORS: Record<string, string> = {
   expired: 'bg-amber-500',
   frozen: 'bg-slate-400 dark:bg-slate-600',
   banned: 'bg-destructive'
-}
-
-function formatDateInput(d: Date): string {
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`
 }
 
 function defaultCustomRange(): { from: string; to: string } {
@@ -140,7 +137,7 @@ export default function OverviewPage() {
       setData(res)
     } catch (err) {
       if (seq !== seqRef.current) return
-      setError(err instanceof Error ? err.message : '加载概览失败')
+      setError(getErrorMessage(err, '加载概览失败'))
     } finally {
       if (seq === seqRef.current) setLoading(false)
     }

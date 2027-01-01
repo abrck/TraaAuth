@@ -5,23 +5,8 @@ local auth = require("admin.auth")
 
 local route = {}
 
--- 统一复用 infra.throttle 令牌桶限速管理端登录失败，避免在线暴力尝试。
-local buckets, bucket_count = {}, 0
-local FAIL_BURST, FAIL_RATE = 10, 10 / 60
-
-local function rate_limited(host)
-    local now = clock.monotonic()
-    local bucket = buckets[host]
-    if not bucket then
-        if bucket_count >= 1024 then
-            buckets, bucket_count = {}, 0
-        end
-        bucket_count = bucket_count + 1
-        bucket = throttle.new(FAIL_BURST, FAIL_RATE)
-        buckets[host] = bucket
-    end
-    return not throttle.allow(bucket, now)
-end
+-- 统一复用 infra.throttle.pool 限速管理端登录失败，reset 同步回收计数。
+local login_failures = throttle.pool(10, 10 / 60, 1024)
 
 function route.register(listener, http)
     listener:route(
@@ -36,16 +21,12 @@ function route.register(listener, http)
 
     listener:route(
         { path = "/api/auth/setup", method = "POST" },
-        http.handle(function(req)
-            local body, status, reason = http.read_json(req, 16 * 1024)
-            if not body then
-                return nil, status, reason
-            end
+        http.handle({ json = 16 * 1024 }, function(req, ctx)
             local res, err_status, err_reason = auth.setup(
-                body.username,
-                body.password,
-                req.peer and req.peer.host or nil,
-                body.setup_token
+                ctx.body.username,
+                ctx.body.password,
+                http.client_ip(req),
+                ctx.body.setup_token
             )
             if not res then
                 return nil, err_status, err_reason
@@ -54,33 +35,30 @@ function route.register(listener, http)
                 nil,
                 nil,
                 {
-                    ["set-cookie"] = http.session_cookie(req, res.token, 7 * 86400),
+                    ["set-cookie"] = http.session_cookie(req, res.token, auth.SESSION_TTL),
                 }
         end)
     )
 
     listener:route(
         { path = "/api/auth/login", method = "POST" },
-        http.handle(function(req)
-            local host = req.peer and req.peer.host or "local"
-            local body, status, reason = http.read_json(req, 16 * 1024)
-            if not body then
-                return nil, status, reason
-            end
+        http.handle({ json = 16 * 1024 }, function(req, ctx)
+            local ip = http.client_ip(req)
+            local host = ip or "local"
             local res, err_status, err_reason =
-                auth.login(body.username, body.password, req.peer and req.peer.host or nil)
+                auth.login(ctx.body.username, ctx.body.password, ip)
             if not res then
-                if err_status == 401 and rate_limited(host) then
+                if err_status == 401 and not login_failures.allow(host, clock.monotonic()) then
                     return nil, 429, "登录尝试过于频繁，请稍后再试"
                 end
                 return nil, err_status, err_reason
             end
-            buckets[host] = nil
+            login_failures.reset(host)
             return res,
                 nil,
                 nil,
                 {
-                    ["set-cookie"] = http.session_cookie(req, res.token, 7 * 86400),
+                    ["set-cookie"] = http.session_cookie(req, res.token, auth.SESSION_TTL),
                 }
         end)
     )

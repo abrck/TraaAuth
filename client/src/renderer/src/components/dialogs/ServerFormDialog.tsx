@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react'
 import { AlertCircle } from 'lucide-react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
 import {
@@ -14,8 +15,8 @@ import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
 import {
-  ApiError,
   fetchLoginDescriptor,
+  getApiErrorMessage,
   normalizeServerUrl,
   serverAccountKey
 } from '@/lib/api'
@@ -33,7 +34,12 @@ export function ServerFormDialog({
   editing: SavedServer | null
   onOpenChange: (open: boolean) => void
 }) {
-  const { saveServerRecord, canRememberCreds } = useAppStore()
+  const { saveServerRecord, canRememberCreds } = useAppStore(
+    useShallow((s) => ({
+      saveServerRecord: s.saveServerRecord,
+      canRememberCreds: s.canRememberCreds
+    }))
+  )
   const [name, setName] = useState('')
   const [url, setUrl] = useState('')
   const [username, setUsername] = useState('')
@@ -149,7 +155,7 @@ export function ServerFormDialog({
       )
       onOpenChange(false)
     } catch (err) {
-      setError(err instanceof ApiError ? err.message : '连接验证失败')
+      setError(getApiErrorMessage(err, '连接验证失败'))
     } finally {
       setSubmitting(false)
     }

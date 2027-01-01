@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AlertCircle, ArrowLeft } from 'lucide-react'
 import { toast } from 'sonner'
+import { useShallow } from 'zustand/react/shallow'
 import logoUrl from '@assets/traaauth.svg'
 import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Button } from '@/components/ui/button'
@@ -8,11 +9,18 @@ import { Card, CardContent } from '@/components/ui/card'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Spinner } from '@/components/ui/spinner'
-import { ApiError, fetchLoginDescriptor, normalizeServerUrl, serverAccountKey } from '@/lib/api'
+import {
+  ApiError,
+  fetchLoginDescriptor,
+  getApiErrorMessage,
+  normalizeServerUrl,
+  serverAccountKey
+} from '@/lib/api'
 import {
   authenticateAccount,
   authenticateAndListSoftware,
-  loadAccountCredentials
+  loadAccountCredentials,
+  loginWithSavedAccount
 } from '@/lib/accountAuth'
 import { useLatestRequest } from '@/lib/useLatestRequest'
 import { useAppStore } from '@/store/useAppStore'
@@ -35,7 +43,22 @@ export function LoginPage() {
     saveServerRecord,
     removeSavedServer,
     clearAutoLoginError
-  } = useAppStore()
+  } = useAppStore(
+    useShallow((s) => ({
+      isWebMode: s.isWebMode,
+      startupServerUrl: s.startupServerUrl,
+      brand: s.brand,
+      webNeedsSetup: s.webNeedsSetup,
+      autoLoginError: s.autoLoginError,
+      canRememberCreds: s.canRememberCreds,
+      savedCredentialKeys: s.savedCredentialKeys,
+      preferences: s.preferences,
+      completeLogin: s.completeLogin,
+      saveServerRecord: s.saveServerRecord,
+      removeSavedServer: s.removeSavedServer,
+      clearAutoLoginError: s.clearAutoLoginError
+    }))
+  )
 
   const sortedAccounts = useMemo(
     () =>
@@ -160,24 +183,17 @@ export function LoginPage() {
 
   const handleQuickLogin = async (srv: SavedServer) => {
     if (quickEnteringKey) return
-    const normalized = normalizeServerUrl(srv.url)
-    const acctKey = serverAccountKey(normalized, srv.username)
+    const acctKey = serverAccountKey(srv.url, srv.username)
     setError(null)
     clearAutoLoginError()
-
-    const cred = await loadAccountCredentials(normalized, srv.username)
-    if (!cred) {
-      openNewLoginView(srv)
-      return
-    }
-
     setQuickEnteringKey(acctKey)
     try {
-      const { desc, session, apps } = await authenticateAndListSoftware(
-        normalized,
-        cred.username,
-        cred.password
-      )
+      const result = await loginWithSavedAccount(srv)
+      if (result.missing) {
+        openNewLoginView(srv)
+        return
+      }
+      const { normalized, cred, desc, session, apps } = result
       await completeLogin({
         serverUrl: normalized,
         serverName: srv.name || desc.brand,
@@ -189,7 +205,7 @@ export function LoginPage() {
       })
       toast.success(`欢迎回来，${session.user.username}`)
     } catch (err) {
-      const msg = err instanceof ApiError ? err.message : '登录失败，请检查账号或密码'
+      const msg = getApiErrorMessage(err, '登录失败，请检查账号或密码')
       openNewLoginView(srv)
       setError(msg)
     } finally {
@@ -266,7 +282,7 @@ export function LoginPage() {
       if (err instanceof ApiError && err.status === 403 && err.message.includes('初始化令牌')) {
         setRequireSetupToken(true)
       }
-      setError(err instanceof ApiError ? err.message : '操作失败')
+      setError(getApiErrorMessage(err, '操作失败'))
     } finally {
       setSubmitting(false)
     }

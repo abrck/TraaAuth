@@ -3,7 +3,7 @@
 // @order 20
 // @perm licenses
 
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { KeyRound, Plus } from 'lucide-react'
 import {
   Button,
@@ -14,7 +14,13 @@ import {
   EmptyTitle,
   useTraa
 } from '@traa/ui'
-import type { CardTypeRecord, LicenseRecord } from '../lib/format'
+import {
+  getErrorMessage,
+  invokeInChunks,
+  type CardTypeRecord,
+  type LicenseRecord
+} from '../lib/format'
+import { useCursorList } from '../lib/useCursorList'
 import { ConfirmActionDialog, ErrorAlert, TableSkeleton } from '../components/FormFields'
 import { CardTypesTab } from '../components/CardTypesTab'
 import {
@@ -38,12 +44,6 @@ export default function LicensesPage() {
   const seatModeFilter = traa.filters.seat_mode || ''
   const cardTypeFilter = traa.filters.card_type_id || ''
 
-  const [items, setItems] = useState<LicenseRecord[]>([])
-  const [cursor, setCursor] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
-  const [loadingMore, setLoadingMore] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
   const [cardTypes, setCardTypes] = useState<CardTypeRecord[]>([])
   const [typesLoading, setTypesLoading] = useState(false)
   const [typesError, setTypesError] = useState<string | null>(null)
@@ -61,7 +61,6 @@ export default function LicensesPage() {
   const [exporting, setExporting] = useState(false)
   const [confirmBatch, setConfirmBatch] = useState<BatchConfirmSpec | null>(null)
   const [batchBusy, setBatchBusy] = useState(false)
-  const seqRef = useRef(0)
 
   const loadCardTypes = useCallback(async () => {
     setTypesLoading(true)
@@ -70,7 +69,7 @@ export default function LicensesPage() {
       const res = await traa.invoke<{ items?: CardTypeRecord[] }>('card_types', {})
       setCardTypes(Array.isArray(res.items) ? res.items : [])
     } catch (err) {
-      setTypesError(err instanceof Error ? err.message : '加载卡种失败')
+      setTypesError(getErrorMessage(err, '加载卡种失败'))
     } finally {
       setTypesLoading(false)
     }
@@ -90,47 +89,39 @@ export default function LicensesPage() {
     return req
   }, [search, ownerFilter, statusFilter, seatModeFilter, cardTypeFilter])
 
-  const load = useCallback(
-    async (nextCursor?: string | null, append = false) => {
-      const seq = ++seqRef.current
-      if (append) setLoadingMore(true)
-      else setLoading(true)
-      setError(null)
-      try {
-        const baseInput = filterParams()
-        let rows: LicenseRecord[] = []
-        let cursorAfter: string | null = nextCursor || null
-        let hops = 0
-        while (true) {
-          const req = cursorAfter ? { ...baseInput, after: cursorAfter } : baseInput
-          const res = await traa.invoke<{ items?: LicenseRecord[]; after?: string }>('licenses', req)
-          if (seq !== seqRef.current) return
-          rows = Array.isArray(res.items) ? res.items : []
-          cursorAfter = res.after || null
-          if (append || rows.length > 0 || !cursorAfter || hops >= 8) break
-          hops++
-        }
-        setItems((prev) => (append ? [...prev, ...rows] : rows))
-        setCursor(cursorAfter)
-        if (!append) setSelectedIds(new Set())
-      } catch (err) {
-        if (seq !== seqRef.current) return
-        setError(err instanceof Error ? err.message : '加载卡密失败')
-      } finally {
-        if (seq === seqRef.current) {
-          setLoading(false)
-          setLoadingMore(false)
-        }
+  const fetchLicenses = useCallback(
+    async (nextCursor: string | null, append: boolean) => {
+      const baseInput = filterParams()
+      let rows: LicenseRecord[] = []
+      let cursorAfter: string | null = nextCursor
+      let hops = 0
+      while (true) {
+        const req = cursorAfter ? { ...baseInput, after: cursorAfter } : baseInput
+        const res = await traa.invoke<{ items?: LicenseRecord[]; after?: string }>('licenses', req)
+        rows = Array.isArray(res.items) ? res.items : []
+        cursorAfter = res.after || null
+        if (append || rows.length > 0 || !cursorAfter || hops >= 8) break
+        hops++
       }
+      return { items: rows, after: cursorAfter }
     },
     [filterParams]
   )
 
-  useEffect(() => {
-    if (tab !== 'list') return
-    const timer = window.setTimeout(() => void load(null, false), 160)
-    return () => window.clearTimeout(timer)
-  }, [tab, load])
+  const {
+    items,
+    setItems,
+    cursor,
+    loading,
+    loadingMore,
+    error,
+    reload: load
+  } = useCursorList(fetchLicenses, {
+    enabled: tab === 'list',
+    debounceMs: 160,
+    errorFallback: '加载卡密失败',
+    onReset: () => setSelectedIds(new Set())
+  })
 
   const selectedArray = useMemo(() => Array.from(selectedIds), [selectedIds])
   const selectedCanUnbind = useMemo(
@@ -147,7 +138,7 @@ export default function LicensesPage() {
       void traa.toast(`已断开 ${res.count ?? 0} 个在线会话`, 'success')
       await load(null, false)
     } catch (err) {
-      void traa.toast(err instanceof Error ? err.message : '断开会话失败', 'error')
+      void traa.toast(getErrorMessage(err, '断开会话失败'), 'error')
     }
   }
 
@@ -162,31 +153,23 @@ export default function LicensesPage() {
 
   const runChunkedBatch = async (action: string, ids: string[], successMsg: string) => {
     setBatchBusy(true)
-    let changed = 0
-    let doneChunks = 0
     try {
-      for (let i = 0; i < ids.length; i += 20) {
-        const chunk = ids.slice(i, i + 20)
-        const res = await traa.invoke<{ changed?: number }>(action, { ids: chunk })
-        changed += res.changed ?? chunk.length
-        doneChunks++
-      }
-      void traa.toast(`${successMsg}（${changed} 张）`, 'success')
-      setConfirmBatch(null)
-      setSelectedIds(new Set())
-      await load(null, false)
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : '操作失败'
-      if (doneChunks > 0) {
+      const res = await invokeInChunks(traa, action, ids)
+      if (!res.error) {
+        void traa.toast(`${successMsg}（${res.changed} 张）`, 'success')
+        setConfirmBatch(null)
+        setSelectedIds(new Set())
+        await load(null, false)
+      } else if (res.doneChunks > 0) {
         void traa.toast(
-          `已提交 ${doneChunks} 批共 ${changed} 张，第 ${doneChunks + 1} 批失败：${msg}`,
+          `已提交 ${res.doneChunks} 批共 ${res.changed} 张，第 ${res.doneChunks + 1} 批失败：${res.error}`,
           'error'
         )
         setConfirmBatch(null)
         setSelectedIds(new Set())
         await load(null, false)
       } else {
-        void traa.toast(msg, 'error')
+        void traa.toast(res.error, 'error')
       }
     } finally {
       setBatchBusy(false)
@@ -228,7 +211,7 @@ export default function LicensesPage() {
         void traa.toast(saved.error, 'error')
       }
     } catch (err) {
-      void traa.toast(err instanceof Error ? err.message : '导出失败', 'error')
+      void traa.toast(getErrorMessage(err, '导出失败'), 'error')
     } finally {
       setExporting(false)
     }
@@ -417,7 +400,7 @@ export default function LicensesPage() {
             await loadCardTypes()
             if (tab === 'list') await load(null, false)
           } catch (err) {
-            void traa.toast(err instanceof Error ? err.message : '删除失败', 'error')
+            void traa.toast(getErrorMessage(err, '删除失败'), 'error')
           }
         }}
       />

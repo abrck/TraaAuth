@@ -1,4 +1,4 @@
--- 业务模块共享的参数校验、通用属性与分页加载辅助函数。
+-- 业务模块共享的参数校验、通用属性、卡种读取与分页加载辅助函数。
 local validate = {}
 
 function validate.trim(value)
@@ -20,10 +20,6 @@ function validate.hex_lower(value, len)
     return type(value) == "string" and #value == len and not value:find("[^0-9a-f]")
 end
 
-function validate.hex_id(value, len)
-    return type(value) == "string" and #value == len and not value:find("[^%x]")
-end
-
 function validate.id_token(ctx, value, max_len, message)
     if
         type(value) ~= "string"
@@ -34,6 +30,22 @@ function validate.id_token(ctx, value, max_len, message)
         ctx.reject(400, message)
     end
     return value
+end
+
+function validate.card_type(ctx, id, opts)
+    opts = opts or {}
+    if opts.empty_msg and (type(id) ~= "string" or id == "") then
+        ctx.reject(400, opts.empty_msg)
+    end
+    validate.id_token(ctx, id, 32, opts.invalid_msg or "缺少有效的卡种 ID")
+    local record = ctx.data.get("card_type:" .. id)
+    if not record then
+        ctx.reject(404, opts.missing_msg or "卡种不存在")
+    end
+    if opts.require_enabled and record.enabled == false then
+        ctx.reject(403, opts.disabled_msg or "所选卡种已停用")
+    end
+    return record
 end
 
 function validate.utf8_text(ctx, value, max_bytes, message, no_ctrl)
@@ -152,17 +164,13 @@ function validate.apply_common_props(ctx, target, input, max_devices, opts)
         target.entitlements = #list > 0 and list or nil
     end
     if opts.card_type and input.card_type_id ~= nil then
-        if type(input.card_type_id) ~= "string" or input.card_type_id == "" then
-            ctx.reject(400, "请选择所属卡种")
-        end
-        validate.id_token(ctx, input.card_type_id, 32, "卡种 ID 格式无效")
-        local ct = ctx.data.get("card_type:" .. input.card_type_id)
-        if not ct then
-            ctx.reject(404, "所选卡种不存在")
-        end
-        if ct.enabled == false then
-            ctx.reject(403, "所选卡种已停用")
-        end
+        local ct = validate.card_type(ctx, input.card_type_id, {
+            empty_msg = "请选择所属卡种",
+            invalid_msg = "卡种 ID 格式无效",
+            missing_msg = "所选卡种不存在",
+            require_enabled = true,
+            disabled_msg = "所选卡种已停用",
+        })
         target.card_type_id = ct.id
     end
 end

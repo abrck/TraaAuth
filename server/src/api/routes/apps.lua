@@ -1,180 +1,111 @@
-local auth = require("admin.auth")
-local apps_store = require("storage.apps_store")
 local apps = require("admin.apps_service")
 
 local route = {}
 
-local function require_app_access(http, request, opts)
-    opts = opts or {}
-    local session, status, reason = http.authenticate(request)
-    if not session then
-        return nil, status, reason
-    end
-    local id = request:stash("id")
-    local app = apps_store.get(id)
-    if not app then
-        return nil, 404, "软件不存在或已删除"
-    end
-    if not auth.can_access_app(session, id) then
-        return nil, 403, "当前账号无权访问该软件"
-    end
-    if opts.capability and not auth.can(session, opts.capability) then
-        return nil, 403, opts.denied_message or "当前账号没有执行此操作的权限"
-    end
-    return session, app
-end
-
 function route.register(listener, http)
     listener:route(
         { path = "/api/apps", method = "GET" },
-        http.handle(function(req)
-            local session, status, reason = http.authenticate(req)
-            if not session then
-                return nil, status, reason
-            end
-            return apps.list(session)
+        http.handle({ auth = "user" }, function(_, ctx)
+            return apps.list(ctx.session)
         end)
     )
 
     listener:route(
         { path = "/api/apps", method = "POST" },
-        http.handle(function(req)
-            local session, status, reason = http.authenticate(req)
-            if not session then
-                return nil, status, reason
-            end
-            if not auth.can(session, "software_manage") then
-                return nil, 403, "当前账号没有创建软件权限"
-            end
-            local body, bstatus, breason = http.read_json(req, 64 * 1024)
-            if not body then
-                return nil, bstatus, breason
-            end
+        http.handle({
+            auth = "user",
+            capability = "software_manage",
+            denied_message = "当前账号没有创建软件权限",
+            json = 64 * 1024,
+        }, function(req, ctx)
             return apps.create(
-                body.name,
-                body.settings,
-                session.username,
-                req.peer and req.peer.host or nil
+                ctx.body.name,
+                ctx.body.settings,
+                ctx.session.username,
+                http.client_ip(req)
             )
         end)
     )
 
     listener:route(
         { path = "/api/apps/:id/diagnostics", method = "GET" },
-        http.handle(function(req)
-            local session, app, reason = require_app_access(http, req, {
-                capability = "resources",
-                denied_message = "当前账号没有查看运行诊断权限",
-            })
-            if not session then
-                return nil, app, reason
-            end
-            local rev, rstatus, rreason = http.parse_revision(req)
-            if rstatus then
-                return nil, rstatus, rreason
-            end
-            return apps.diagnostics(app.id, {}, rev, app)
+        http.handle({
+            auth = "app",
+            capability = "resources",
+            denied_message = "当前账号没有查看运行诊断权限",
+            revision = "query",
+        }, function(_, ctx)
+            return apps.diagnostics(ctx.app.id, {}, ctx.revision, ctx.app)
         end)
     )
 
     listener:route(
         { path = "/api/apps/:id/diagnostics", method = "DELETE" },
-        http.handle(function(req)
-            local session, app, reason = require_app_access(http, req, {
-                capability = "resources",
-                denied_message = "当前账号没有管理运行诊断权限",
-            })
-            if not session then
-                return nil, app, reason
-            end
-            return apps.clear_diagnostics(app.id, app)
+        http.handle({
+            auth = "app",
+            capability = "resources",
+            denied_message = "当前账号没有管理运行诊断权限",
+        }, function(_, ctx)
+            return apps.clear_diagnostics(ctx.app.id, ctx.app)
         end)
     )
 
     listener:route(
         { path = "/api/apps/:id/invoke/:action", method = "POST" },
-        http.handle(function(req)
-            local session, app, reason = require_app_access(http, req)
-            if not session then
-                return nil, app, reason
-            end
-            local body, bstatus, breason = http.read_json(req, 512 * 1024, true)
-            if not body then
-                return nil, bstatus, breason
-            end
-            local rev, rstatus, rreason = http.parse_revision(req)
-            if rstatus then
-                return nil, rstatus, rreason
-            end
-            return apps.invoke(app.id, req:stash("action"), body, {
-                app = app,
+        http.handle({
+            auth = "app",
+            json = 512 * 1024,
+            allow_empty = true,
+            revision = "query",
+        }, function(req, ctx)
+            return apps.invoke(ctx.app.id, req:stash("action"), ctx.body, {
+                app = ctx.app,
                 access_checked = true,
-                revision = rev,
-                session = session,
+                revision = ctx.revision,
+                session = ctx.session,
             })
         end)
     )
 
     listener:route(
         { path = "/api/apps/:id", method = "GET" },
-        http.handle(function(req)
-            local session, app, reason = require_app_access(http, req)
-            if not session then
-                return nil, app, reason
-            end
-            return app
+        http.handle({ auth = "app" }, function(_, ctx)
+            return ctx.app
         end)
     )
 
     listener:route(
         { path = "/api/apps/:id", method = "PUT" },
-        http.handle(function(req)
-            local session, app, reason = require_app_access(http, req, {
-                capability = "settings",
-                denied_message = "当前账号没有修改软件设置权限",
-            })
-            if not session then
-                return nil, app, reason
+        http.handle({
+            auth = "app",
+            capability = "settings",
+            denied_message = "当前账号没有修改软件设置权限",
+            json = 64 * 1024,
+            revision = "body",
+        }, function(_, ctx)
+            if ctx.revision ~= nil then
+                ctx.body.revision = ctx.revision
             end
-            local body, bstatus, breason = http.read_json(req, 64 * 1024)
-            if not body then
-                return nil, bstatus, breason
-            end
-            local rev, rstatus, rreason = http.parse_revision(req, body)
-            if rstatus then
-                return nil, rstatus, rreason
-            end
-            if rev ~= nil then
-                body.revision = rev
-            end
-            return apps.update(app.id, body, session.username, app)
+            return apps.update(ctx.app.id, ctx.body, ctx.session.username, ctx.app)
         end)
     )
 
     listener:route(
         { path = "/api/apps/:id", method = "DELETE" },
-        http.handle(function(req)
-            local session, app, reason = require_app_access(http, req, {
-                capability = "software_manage",
-                denied_message = "当前账号没有删除软件权限",
-            })
-            if not session then
-                return nil, app, reason
-            end
-            local body, bstatus, breason = http.read_json(req, 16 * 1024, true)
-            if not body then
-                return nil, bstatus, breason
-            end
-            local rev, rstatus, rreason = http.parse_revision(req, body)
-            if rstatus then
-                return nil, rstatus, rreason
-            end
+        http.handle({
+            auth = "app",
+            capability = "software_manage",
+            denied_message = "当前账号没有删除软件权限",
+            json = 16 * 1024,
+            allow_empty = true,
+            revision = "body",
+        }, function(req, ctx)
             return apps.delete(
-                app.id,
-                rev,
-                session.username,
-                req.peer and req.peer.host or nil,
-                app
+                ctx.app.id,
+                ctx.revision,
+                ctx.session.username,
+                http.client_ip(req),
+                ctx.app
             )
         end)
     )

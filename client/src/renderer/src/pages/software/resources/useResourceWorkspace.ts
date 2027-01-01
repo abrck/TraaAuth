@@ -1,12 +1,12 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react'
 import { toast } from 'sonner'
 import { useShallow } from 'zustand/react/shallow'
+import { DEFAULT_MAX_FILE_BYTES } from '@shared/url'
 import { getHost } from '@/host'
 import {
-  ApiError,
   createResourceEntry,
   deleteResourceEntry,
-  fetchAppFiles,
+  getApiErrorMessage,
   moveResourceEntry,
   readResourceFile,
   saveResourceFile,
@@ -15,10 +15,9 @@ import {
 import { bytesToBase64 } from '@/lib/format'
 import {
   clearSoftwareUiCache,
-  discoverSoftwarePagePaths,
+  extractSoftwarePages,
   isUiSourceFile,
-  parseSoftwarePageMeta,
-  sortSoftwarePages
+  loadSoftwareUiTree
 } from '@/lib/sandbox'
 import { useAppStore } from '@/store/useAppStore'
 import { entryBaseName, getImageMime, parentDirOf, type OpenTab } from './treeUtils'
@@ -97,46 +96,25 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null)
   const [debouncedDrafts, setDebouncedDrafts] = useState<Record<string, string>>({})
 
-  const applyPagesFromSnapshot = useCallback(
-    async (nextEntries: string[], uiFiles?: Record<string, string>) => {
-      const paths = discoverSoftwarePagePaths(appId, nextEntries)
-      if (uiFiles && typeof uiFiles === 'object') {
-        const metas = paths.map((p) => parseSoftwarePageMeta(appId, p, uiFiles[p] || ''))
-        setSoftwarePages(appId, sortSoftwarePages(metas))
-        return
-      }
-      const metas = await Promise.all(
-        paths.map(async (p) => {
-          try {
-            const res = await readResourceFile(getCallOptions(), appId, p)
-            return parseSoftwarePageMeta(appId, p, res.text || '')
-          } catch {
-            return parseSoftwarePageMeta(appId, p, '')
-          }
-        })
-      )
-      setSoftwarePages(appId, sortSoftwarePages(metas))
-    },
-    [appId, getCallOptions, setSoftwarePages]
-  )
-
   const loadTree = useCallback(async () => {
     setTreeLoading(true)
     try {
-      const snap = await fetchAppFiles(getCallOptions(), appId, {
-        index_only: true,
-        include_ui: true
-      })
-      const nextEntries = Array.isArray(snap.entries) ? snap.entries : []
+      clearSoftwareUiCache(appId)
+      const { entries: nextEntries, files, projectError: nextError } = await loadSoftwareUiTree(
+        getCallOptions(),
+        appId,
+        0,
+        Date.now()
+      )
       setEntries(nextEntries)
-      setProjectError(snap.project_error || null)
-      void applyPagesFromSnapshot(nextEntries, snap.ui_files)
+      setProjectError(nextError)
+      setSoftwarePages(appId, extractSoftwarePages(appId, nextEntries, files))
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '加载资源目录失败')
+      toast.error(getApiErrorMessage(err, '加载资源目录失败'))
     } finally {
       setTreeLoading(false)
     }
-  }, [getCallOptions, appId, applyPagesFromSnapshot])
+  }, [getCallOptions, appId, setSoftwarePages])
 
   useEffect(() => {
     setTabs([])
@@ -226,7 +204,7 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
           )
         )
       } catch (err) {
-        toast.error(err instanceof ApiError ? err.message : '打开文件失败')
+        toast.error(getApiErrorMessage(err, '打开文件失败'))
         setTabs((prev) => prev.filter((t) => t.path !== path))
       }
     },
@@ -272,7 +250,7 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
       if (!folder && res.path) void openFile(res.path)
       else if (res.path) setSelectedPath(res.path)
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '创建失败')
+      toast.error(getApiErrorMessage(err, '创建失败'))
     }
   }
 
@@ -302,7 +280,7 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
       await loadTree()
       bumpUiSourcesRevision()
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '重命名失败')
+      toast.error(getApiErrorMessage(err, '重命名失败'))
     }
   }
 
@@ -318,7 +296,7 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
       bumpUiSourcesRevision()
       toast.success('已移动')
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '移动失败')
+      toast.error(getApiErrorMessage(err, '移动失败'))
     }
   }
 
@@ -350,7 +328,7 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
         toast.success('已保存并动态生效')
       }
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '保存失败')
+      toast.error(getApiErrorMessage(err, '保存失败'))
     } finally {
       setSaving(false)
     }
@@ -365,13 +343,13 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
   }
 
   const handleUpload = async (targetDir?: string) => {
-    const file = await getHost().files.openFile({ binary: true, maxBytes: 8 * 1024 * 1024 })
+    const file = await getHost().files.openFile({ binary: true, maxBytes: DEFAULT_MAX_FILE_BYTES })
     if (file.error) return void toast.error(file.error)
     if (file.canceled || !file.base64 || !file.name) return
     try {
       await uploadBase64ToDir(file.name, file.base64, targetDir)
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '上传失败')
+      toast.error(getApiErrorMessage(err, '上传失败'))
     }
   }
 
@@ -386,7 +364,7 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
     if (internalPath) return moveNodeToDir(internalPath, targetDir)
 
     for (const file of Array.from(e.dataTransfer.files || [])) {
-      if (file.size > 8 * 1024 * 1024) {
+      if (file.size > DEFAULT_MAX_FILE_BYTES) {
         toast.error(`${file.name} 超过 8 MiB 限制`)
         continue
       }
@@ -394,7 +372,7 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
         const bytes = new Uint8Array(await file.arrayBuffer())
         await uploadBase64ToDir(file.name, bytesToBase64(bytes), targetDir)
       } catch (err) {
-        toast.error(err instanceof ApiError ? err.message : `上传 ${file.name} 失败`)
+        toast.error(getApiErrorMessage(err, `上传 ${file.name} 失败`))
       }
     }
   }
@@ -408,7 +386,7 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
         try {
           base64 = (await readResourceFile(getCallOptions(), appId, activeTab.path, true)).source
         } catch (err) {
-          toast.error(err instanceof ApiError ? err.message : '读取文件失败')
+          toast.error(getApiErrorMessage(err, '读取文件失败'))
           return
         }
       }
@@ -444,7 +422,7 @@ export function useResourceWorkspace(appId: string, refreshKey = 0) {
       await loadTree()
       bumpUiSourcesRevision()
     } catch (err) {
-      toast.error(err instanceof ApiError ? err.message : '删除失败')
+      toast.error(getApiErrorMessage(err, '删除失败'))
     }
   }
 

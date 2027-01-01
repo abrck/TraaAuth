@@ -1,9 +1,9 @@
 import { getHost } from '@/host'
 import {
-  ApiError,
   authLogout,
   authMe,
   fetchLoginDescriptor,
+  getApiErrorMessage,
   hasSavedCredentialFor,
   listSoftware,
   normalizeServerUrl,
@@ -15,13 +15,42 @@ import {
   removeAccountCredentials,
   saveAccountCredentials
 } from '@/lib/accountAuth'
-import type { SavedServer } from '@shared/types'
+import type { AdminUser, SavedServer, SoftwareSummary } from '@shared/types'
 import {
   DEFAULT_SOFTWARE_PAGE,
   type SessionActions,
   type StoreGet,
   type StoreSet
 } from './types'
+
+function buildConnectedWorkspaceState(params: {
+  serverUrl: string
+  serverDisplayName: string
+  brand: string
+  sessionToken: string
+  currentUser: AdminUser
+  apps: SoftwareSummary[]
+}) {
+  const firstId = params.apps[0]?.id ?? null
+  return {
+    connected: true,
+    webNeedsSetup: false,
+    autoLoginError: null,
+    serverUrl: params.serverUrl,
+    serverDisplayName: params.serverDisplayName,
+    brand: params.brand || 'TraaAuth',
+    sessionToken: params.sessionToken,
+    currentUser: params.currentUser,
+    apps: params.apps,
+    activeSoftwareId: firstId,
+    expandedSoftwareIds: firstId ? [firstId] : [],
+    softwarePage: DEFAULT_SOFTWARE_PAGE,
+    navHistory: firstId
+      ? [{ activeSoftwareId: firstId, softwarePage: DEFAULT_SOFTWARE_PAGE }]
+      : [],
+    navIndex: firstId ? 0 : -1
+  }
+}
 
 export function createSessionActions(set: StoreSet, get: StoreGet): SessionActions {
   return {
@@ -81,21 +110,14 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
               const firstId = apps[0]?.id ?? null
               set({
                 ...baseState,
-                autoLoginError: null,
-                connected: true,
-                serverUrl: targetUrl,
-                serverDisplayName: existingServer?.name || desc.brand || 'TraaAuth',
-                brand: desc.brand || 'TraaAuth',
-                sessionToken: session.token,
-                currentUser: session.user,
-                apps,
-                activeSoftwareId: firstId,
-                expandedSoftwareIds: firstId ? [firstId] : [],
-                softwarePage: DEFAULT_SOFTWARE_PAGE,
-                navHistory: firstId
-                  ? [{ activeSoftwareId: firstId, softwarePage: DEFAULT_SOFTWARE_PAGE }]
-                  : [],
-                navIndex: firstId ? 0 : -1
+                ...buildConnectedWorkspaceState({
+                  serverUrl: targetUrl,
+                  serverDisplayName: existingServer?.name || desc.brand || 'TraaAuth',
+                  brand: desc.brand || 'TraaAuth',
+                  sessionToken: session.token,
+                  currentUser: session.user,
+                  apps
+                })
               })
               void get().saveServerRecord({
                 url: targetUrl,
@@ -112,7 +134,7 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
           } catch (err) {
             set({
               ...baseState,
-              autoLoginError: err instanceof ApiError ? err.message : '自动登录失败，请重新登录'
+              autoLoginError: getApiErrorMessage(err, '自动登录失败，请重新登录')
             })
             return
           }
@@ -137,24 +159,16 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
         try {
           const me = await authMe('')
           const apps = await listSoftware({ serverUrl: '' })
-          const firstId = apps[0]?.id ?? null
           set({
             ...baseState,
-            brand,
-            webNeedsSetup: false,
-            connected: true,
-            serverUrl: '',
-            serverDisplayName: brand,
-            sessionToken: '',
-            currentUser: me.user,
-            apps,
-            activeSoftwareId: firstId,
-            expandedSoftwareIds: firstId ? [firstId] : [],
-            softwarePage: DEFAULT_SOFTWARE_PAGE,
-            navHistory: firstId
-              ? [{ activeSoftwareId: firstId, softwarePage: DEFAULT_SOFTWARE_PAGE }]
-              : [],
-            navIndex: firstId ? 0 : -1
+            ...buildConnectedWorkspaceState({
+              serverUrl: '',
+              serverDisplayName: brand,
+              brand,
+              sessionToken: '',
+              currentUser: me.user,
+              apps
+            })
           })
           return
         } catch {
@@ -277,23 +291,15 @@ export function createSessionActions(set: StoreSet, get: StoreGet): SessionActio
       const displayName = serverName?.trim() || existingServer?.name || brand || 'TraaAuth'
 
       set({
-        connected: true,
-        webNeedsSetup: false,
-        autoLoginError: null,
-        serverUrl: normalized,
-        serverDisplayName: displayName,
-        sessionToken: token,
-        currentUser: user,
-        brand: brand || 'TraaAuth',
-        apps,
+        ...buildConnectedWorkspaceState({
+          serverUrl: normalized,
+          serverDisplayName: displayName,
+          brand: brand || 'TraaAuth',
+          sessionToken: token,
+          currentUser: user,
+          apps
+        }),
         savedCredentialKeys,
-        activeSoftwareId: targetSoftwareId,
-        expandedSoftwareIds: targetSoftwareId ? [targetSoftwareId] : [],
-        softwarePage: DEFAULT_SOFTWARE_PAGE,
-        navHistory: targetSoftwareId
-          ? [{ activeSoftwareId: targetSoftwareId, softwarePage: DEFAULT_SOFTWARE_PAGE }]
-          : [],
-        navIndex: targetSoftwareId ? 0 : -1,
         pageFilters: {},
         softwarePagesBySoftware: {},
         softwarePagesLoaded: {},

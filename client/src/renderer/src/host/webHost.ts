@@ -6,14 +6,13 @@ import type {
   SaveFileResult
 } from '@shared/types'
 import type { HostAdapter, HostStartupInfo, OpenFileOptions, SaveFileOptions } from './types'
-import { bytesToBase64 } from '@/lib/format'
+import { DEFAULT_HTTP_TIMEOUT_MS, DEFAULT_MAX_FILE_BYTES } from '@shared/url'
+import { base64ToBytes, bytesToBase64 } from '@/lib/format'
 
 declare const __APP_VERSION__: string | undefined
 
 export const WEB_PREFS_STORAGE_KEY = 'traaauth:web-preferences:v1'
 
-const DEFAULT_TIMEOUT_MS = 30000
-const DEFAULT_MAX_FILE_BYTES = 8 * 1024 * 1024
 const DEFAULT_WEB_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0'
 
 function detectSystemDark(): boolean {
@@ -33,19 +32,12 @@ function sanitizeWebPreferences(input: Partial<HostPreferences>): HostPreference
   }
 }
 
-function base64ToBytes(encoded: string): Uint8Array<ArrayBuffer> {
-  const binary = atob(encoded)
-  const buffer = new ArrayBuffer(binary.length)
-  const bytes = new Uint8Array(buffer)
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i)
-  }
-  return bytes
-}
-
 async function performBrowserRequest(options: HttpRequestOptions): Promise<HttpResponsePayload> {
   const controller = new AbortController()
-  const timer = globalThis.setTimeout(() => controller.abort(), options.timeoutMs ?? DEFAULT_TIMEOUT_MS)
+  const timer = globalThis.setTimeout(
+    () => controller.abort(),
+    options.timeoutMs ?? DEFAULT_HTTP_TIMEOUT_MS
+  )
   try {
     const res = await fetch(options.url, {
       method: options.method,

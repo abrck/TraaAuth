@@ -1,5 +1,5 @@
 import type { WorkspaceFilesSnapshot, SoftwareSummary } from '@shared/types'
-import { bytesToBase64 } from '@/lib/format'
+import { base64ToBytes, bytesToBase64 } from '@/lib/format'
 import { apiRequest, type ApiCallOptions } from './http'
 
 function filesBase(appId: string): string {
@@ -97,11 +97,7 @@ export async function uploadResourceChunked(
   base64Full: string,
   expected?: string
 ): Promise<{ path: string }> {
-  const binaryString = atob(base64Full)
-  const bytes = new Uint8Array(binaryString.length)
-  for (let i = 0; i < binaryString.length; i++) {
-    bytes[i] = binaryString.charCodeAt(i)
-  }
+  const bytes = base64ToBytes(base64Full)
   const chunkSize = 192 * 1024
   const totalSize = bytes.length
   let offset = 0

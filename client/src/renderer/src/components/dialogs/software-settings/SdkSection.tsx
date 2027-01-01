@@ -6,7 +6,7 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldError, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { Separator } from '@/components/ui/separator'
-import { ApiError, fetchSigningKey, managementPortFromUrl } from '@/lib/api'
+import { fetchSigningKey, getApiErrorMessage, managementPortFromUrl } from '@/lib/api'
 import { copyText } from '@/lib/format'
 import { useAppStore } from '@/store/useAppStore'
 import type { SoftwareSummary } from '@shared/types'
@@ -81,15 +81,26 @@ int main(void) {
   }
 }
 
+function defaultPublicAddress(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl || 'http://127.0.0.1:8080')
+    parsed.port = '8081'
+    parsed.pathname = ''
+    parsed.search = ''
+    parsed.hash = ''
+    return parsed.toString().replace(/\/+$/, '')
+  } catch {
+    return 'http://127.0.0.1:8081'
+  }
+}
+
 export function SdkSection({ software }: { software: SoftwareSummary }) {
   const { serverUrl, getCallOptions } = useAppStore(
     useShallow((s) => ({ serverUrl: s.serverUrl, getCallOptions: s.getCallOptions }))
   )
   const [publicKey, setPublicKey] = useState('')
   const [keyError, setKeyError] = useState<string | null>(null)
-  const [address, setAddress] = useState(() =>
-    (serverUrl || 'http://127.0.0.1:8080').replace(/:\d+$/, ':8081')
-  )
+  const [address, setAddress] = useState(() => defaultPublicAddress(serverUrl))
 
   const loadKey = useCallback(async () => {
     setKeyError(null)
@@ -97,7 +108,7 @@ export function SdkSection({ software }: { software: SoftwareSummary }) {
       const res = await fetchSigningKey(getCallOptions())
       setPublicKey(res.public_key || '')
     } catch (err) {
-      setKeyError(err instanceof ApiError ? err.message : '读取签名公钥失败')
+      setKeyError(getApiErrorMessage(err, '读取签名公钥失败'))
     }
   }, [getCallOptions])
 

@@ -109,6 +109,18 @@ export function sortSoftwarePages(pages: SoftwarePageMeta[]): SoftwarePageMeta[]
   })
 }
 
+export function extractSoftwarePages(
+  softwareId: string,
+  entries: string[],
+  files: Record<string, string>
+): SoftwarePageMeta[] {
+  const paths = discoverSoftwarePagePaths(softwareId, entries)
+  const metas = paths.map((p) =>
+    parseSoftwarePageMeta(softwareId, p, files[toRelativeResourcePath(softwareId, p)] || '')
+  )
+  return sortSoftwarePages(metas)
+}
+
 export interface SoftwareNavItem {
   id: 'resources' | 'diagnostics' | `page:${string}`
   label: string

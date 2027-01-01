@@ -28,8 +28,7 @@ static int traa_detail_wire_cipher(traa_detail_wire* w, int dir, int enc,
         return 0;
     uint64_t seq= (*ctr)++;
     unsigned char nonce[12]= {0};
-    for (int i= 11; i >= 4; i--, seq>>= 8)
-        nonce[i]= (unsigned char)(seq & 0xff);
+    traa_detail_put_be64(nonce + 4, seq);
     const unsigned char* key= dir ? w->rx_key : w->tx_key;
     const unsigned char* aad= dir ? traa_detail_aad_s2c : traa_detail_aad_c2s;
     size_t alen=
@@ -198,11 +197,7 @@ static int traa_detail_tcp_connect(traa_detail_wire* w, const char* host,
             traa_detail_sock_close(s);
             continue;
         }
-#if defined(_WIN32)
-        int r= connect(s, ai->ai_addr, (int)ai->ai_addrlen);
-#else
-        int r= connect(s, ai->ai_addr, ai->ai_addrlen);
-#endif
+        int r= connect(s, ai->ai_addr, (traa_detail_socklen_t)ai->ai_addrlen);
         if (r == 0) {
             ok_fd= s;
             break;
@@ -210,11 +205,7 @@ static int traa_detail_tcp_connect(traa_detail_wire* w, const char* host,
         if (traa_detail_sock_wouldblock() &&
             traa_detail_poll_wait(s, 1, deadline)) {
             int err= 0;
-#if defined(_WIN32)
-            int elen= sizeof(err);
-#else
-            socklen_t elen= sizeof(err);
-#endif
+            traa_detail_socklen_t elen= sizeof(err);
             if (getsockopt(s, SOL_SOCKET, SO_ERROR, (char*)&err, &elen) == 0 &&
                 err == 0) {
                 ok_fd= s;
