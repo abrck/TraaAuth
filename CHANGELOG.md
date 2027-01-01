@@ -4,6 +4,22 @@
 
 ## [未发布]
 
+## [0.4.1] - 2027-01-01
+
+### 全仓复用重构、热路径减负与缺陷修复
+
+- **服务端核心与 WebUI 预压缩**：
+  - 统一 `infra/env.lua`、`infra/schema.lua`（`ensure_spaces` 先全检后建表）与 `infra/throttle.lua`（`throttle.pool`），管理端路由全面切换为声明式 `http.handle(opts, fn)` 守卫，并通过 `libz` 启动一次性预压缩同源静态 WebUI 文本资源（JS/CSS 传输体积减少 70.1%，支持 `-gz` ETag 与 `304 Not Modified`）。
+  - `app_kv`、`runtime`、`diagnostics`、`protocol` 与 `gateway` 热路径消除每请求闭包与二次帧拼接拷贝，实测 16C 加密 RPC 与 16T 完整登录+登出吞吐分别进一步提升 5.1% 与 6.6%、P50 延迟下降 13%–16%。
+  - 彻底清除旧单线程 `session_bus.wait` / `apps.next_event`、`app_kv.open`、无帧头 `seal` 兼容包装与手写 Cookie 回退解析等全部过渡代码，并修复管理端登录限速重置计数漂移与 `TRAAUTH_TRUSTED_PROXY` IP 识别不一致问题。
+- **默认软件模板（仅影响新创建软件）**：
+  - 抽离后端 `entitlement` / `validate` / `ratelimit` 共享逻辑与前端 `useCursorList` / `FormFields` 复用原语，消除单卡/会话路径重复读库与全表卡种加载。
+  - 修复发卡弹窗后台刷新卡种列表重置用户输入、以及批量编辑卡密部分失败后界面未刷新已成功项的问题。
+- **C11 SDK**：
+  - 为 JSON 构造与帧发送引入栈内联缓冲（按需回退堆分配），复写 `traa_get_vars(NULL)` 零构造与 HMAC/HKDF 共享上下文，抽离 Apple/BSD `sysctl` 指纹采集公共逻辑。
+- **前端双端**：
+  - 抽离 `vite.shared.ts` 与 `src/shared/` 跨边界路径、快捷键和主题令牌；全渲染层 100% 切换为 Zustand 细粒度选择器（`useShallow` / 单字段订阅）；修复资源管理器用含前缀路径索引相对键导致批量 UI 快照缓存未命中的问题。
+
 ## [0.4.0] - 2027-01-01
 
 ### 架构重组与全链路性能优化
