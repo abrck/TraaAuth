@@ -4,6 +4,21 @@
 
 ## [未发布]
 
+## [0.4.2] - 2027-01-02
+
+### 部署修复、全仓稳定性修复与文档重构
+
+- **Docker Compose 与发布构建修复**：
+  - 移除根目录 `docker-compose.yml` 中的 `build:` 段并拆分为独立 `docker-compose.build.yml` 覆盖文件，修复快速启动在空目录运行 `docker compose up -d` 误触发本地源码构建的问题。
+  - 修复 `.dockerignore` 补齐 `!server/src/**` 与 `vite.shared.ts`，解决容器与 `install.sh` 部署验证缺失服务端模块和前端共享构建配置的问题。
+- **服务端核心与默认模板修复**：
+  - 修复 `engine/workspace.lua` 移动/删除文件缺少冲突检查、默认模板 `card_types.lua` / `vars.lua` 中 `enabled = false` 三元运算失效以及 `config.lua` `unbind_*` 空值回退异常；理顺 `apps_store.lua` 与 `workspace.lua` 职责边界，清理冗余代码并通过全量 `stylua` / `luacheck` 校验。
+- **C11 SDK 安全与健壮性修复**：
+  - `json.h` 退出前擦除栈敏感缓冲、`fingerprint.h` 补齐 SMBIOS 边界检查与 Android 属性缓冲擦除、`platform.h` 补齐 `random_bytes(NULL, len)` 防护、`client.h` 强化 `traa_create` URL 校验、为 `traa_preauth_call` 增加 16 KiB 响应上限并在 `traa_logout` 复位线程错误状态，移除冗余 `traa_auth_opts.device` 字段。
+- **桌面端 / WebUI 交互统一与文档精简**：
+  - 统一成员、云变量、用户列表行尾三点操作菜单与右键菜单，收拢软件设置弹窗边界，移除残留 `Sheet` 导出与 `sourceCache` N+1 回退。
+  - 重构为英文默认 `README.md` + `README.zh-CN.md` 与精简四篇核心文档（`deploy` / `api` / `editing` / `developing`），新增 `scripts/check_repo.py` 机械校验门禁。
+
 ## [0.4.1] - 2027-01-01
 
 ### 全仓复用重构、热路径减负与缺陷修复
