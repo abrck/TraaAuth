@@ -369,11 +369,8 @@ local function push(link)
                 return
             end
         end
-        local step = threads.call(
-            "tx",
-            "traaauth.push_step",
-            { link.id, link.session, link.client }
-        )[1][1]
+        local step =
+            threads.call("tx", "traaauth.push_step", { link.id, link.session, link.client })[1][1]
         local event = step and step.event
         if not event then
             return

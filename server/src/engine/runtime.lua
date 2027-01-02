@@ -151,8 +151,14 @@ local function validate_project(chunk, id, files)
 end
 
 local function evaluate_project(chunk, id, files)
-    local ok, result =
-        pcall(sandbox.limited_strict, sandbox.default_instructions, validate_project, chunk, id, files)
+    local ok, result = pcall(
+        sandbox.limited_strict,
+        sandbox.default_instructions,
+        validate_project,
+        chunk,
+        id,
+        files
+    )
     if not ok then
         return nil, public_reason(result)
     end

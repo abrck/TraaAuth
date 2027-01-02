@@ -70,7 +70,12 @@ end
 function users.authenticate_credentials(ctx, username_raw, password_raw)
     ratelimit.check_ip_lock(ctx)
     local _, uname = validate.normalize_username(ctx, username_raw)
-    ratelimit.check(ctx, AUTH_FAIL_PREFIX .. uname, AUTH_FAIL_MAX, "账号尝试次数过多，请稍后再试")
+    ratelimit.check(
+        ctx,
+        AUTH_FAIL_PREFIX .. uname,
+        AUTH_FAIL_MAX,
+        "账号尝试次数过多，请稍后再试"
+    )
     if type(password_raw) ~= "string" then
         fail_auth(ctx, uname)
     end
@@ -325,7 +330,8 @@ local function load_claimable_card(ctx, key, label, for_renew, disallow_id)
     if card.owner ~= nil then
         ctx.reject(
             409,
-            for_renew and "该卡密已归属账号，不能作为续期券使用" or "该卡密已归属账号"
+            for_renew and "该卡密已归属账号，不能作为续期券使用"
+                or "该卡密已归属账号"
         )
     end
     local status = entitlement.license_status(card, ctx.now)
@@ -340,7 +346,8 @@ local function load_claimable_card(ctx, key, label, for_renew, disallow_id)
     elseif status ~= "unused" then
         ctx.reject(
             409,
-            for_renew and "该卡密已激活，无法作为续期券使用" or "该卡密已激活，无法认领"
+            for_renew and "该卡密已激活，无法作为续期券使用"
+                or "该卡密已激活，无法认领"
         )
     end
     local ct
@@ -496,7 +503,8 @@ function users.renew_license(ctx)
         ctx.reject(409, "目标授权已是永久授权，无需续期")
     end
 
-    local renew_id, renew_card = load_claimable_card(ctx, ctx.input.key, "续期卡密", true, target_id)
+    local renew_id, renew_card =
+        load_claimable_card(ctx, ctx.input.key, "续期卡密", true, target_id)
 
     if target.card_type_id ~= renew_card.card_type_id then
         ctx.reject(

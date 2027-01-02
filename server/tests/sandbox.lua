@@ -11,7 +11,10 @@ do
     local res = sandbox.limited(function()
         assert(jit.status() == jit_was_on, "默认模式不应关闭 JIT")
         assert(string.rep == native_rep, "默认模式不应猴补 string.rep")
-        assert(getmetatable("").__index == native_mt_index, "默认模式不应替换字符串元表")
+        assert(
+            getmetatable("").__index == native_mt_index,
+            "默认模式不应替换字符串元表"
+        )
         return ("a"):rep(8)
     end)
     assert(res == "aaaaaaaa")

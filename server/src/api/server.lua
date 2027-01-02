@@ -54,7 +54,9 @@ do
         ok, lib = pcall(ffi.load, "z")
     end
     if ok then
-        local cdef_ok = pcall(ffi.cdef, [[
+        local cdef_ok = pcall(
+            ffi.cdef,
+            [[
             const char *zlibVersion(void);
             typedef struct z_stream_s {
                 const unsigned char *next_in;
@@ -77,7 +79,8 @@ do
             int deflate(z_stream *strm, int flush);
             int deflateEnd(z_stream *strm);
             unsigned long deflateBound(z_stream *strm, unsigned long sourceLen);
-        ]])
+        ]]
+        )
         if cdef_ok then
             zlib_lib = lib
         end
@@ -391,7 +394,8 @@ local function preload_static_tree(web_root)
 end
 
 local function read_static_file(req_path, if_none_match, accept_encoding)
-    local clean = req_path == "" and "/index.html" or (req_path == "/" and "/index.html" or req_path)
+    local clean = req_path == "" and "/index.html"
+        or (req_path == "/" and "/index.html" or req_path)
     if clean:find("\0", 1, true) or clean:find("\\", 1, true) or clean:find("..", 1, true) then
         return nil
     end

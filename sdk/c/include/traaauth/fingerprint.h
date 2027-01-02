@@ -73,7 +73,7 @@ static void traa_detail_win_smbios(char out_board[65]) {
         if (8 + tlen > got)
             tlen= got - 8;
         const unsigned char *p= buf + 8, *end= p + tlen;
-        char uuid[64]= {0}, ser[128]= {0};
+        char uuid[64]= {0}, serial[128]= {0};
         while (p + 4 <= end) {
             unsigned char type= p[0], slen= p[1];
             if (slen < 4 || p + slen > end)
@@ -99,20 +99,20 @@ static void traa_detail_win_smbios(char out_board[65]) {
                 }
             } else if (type == 2 && slen >= 8) {
                 const char* s= traa_detail_smbios_str(strs, send, p[7]);
-                if (s && *s && !ser[0])
-                    traa_detail_strcopy(ser, sizeof(ser), s);
+                if (s && *s && !serial[0])
+                    traa_detail_strcopy(serial, sizeof(serial), s);
             }
             if (type == 127 || next + 2 > end)
                 break;
             p= next + 2;
         }
         char comb[256]= {0};
-        if (uuid[0] && ser[0])
-            snprintf(comb, sizeof(comb), "%s|%s", uuid, ser);
+        if (uuid[0] && serial[0])
+            snprintf(comb, sizeof(comb), "%s|%s", uuid, serial);
         else if (uuid[0])
             traa_detail_strcopy(comb, sizeof(comb), uuid);
-        else if (ser[0])
-            traa_detail_strcopy(comb, sizeof(comb), ser);
+        else if (serial[0])
+            traa_detail_strcopy(comb, sizeof(comb), serial);
         if (comb[0])
             traa_detail_hash_factor(comb, out_board);
         crypto_wipe(comb, sizeof(comb));

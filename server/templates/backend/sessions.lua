@@ -80,8 +80,7 @@ end
 local function start_session(ctx, id, device, expires, owner)
     local secret = ctx.random()
     local lease_timeout = timeout(ctx)
-    local _, slot =
-        record(ctx, secret, id, device, lease_timeout, interval(ctx), expires, owner)
+    local _, slot = record(ctx, secret, id, device, lease_timeout, interval(ctx), expires, owner)
     return {
         session = slot .. "." .. secret,
         expires = expires,
@@ -100,7 +99,10 @@ local function validate_session_entitlement(ctx, live, card, ct, owner_user, rej
     if not live.info.owner then
         if card.require_user == true or (ct and ct.require_user == true) then
             if reject_on_fail then
-                ctx.reject(403, "该授权仅限绑定账号使用，请先注册或登录账号认领")
+                ctx.reject(
+                    403,
+                    "该授权仅限绑定账号使用，请先注册或登录账号认领"
+                )
             end
             return false
         end

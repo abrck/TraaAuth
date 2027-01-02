@@ -81,7 +81,12 @@ function ratelimit.check_ip_lock(ctx)
     if max_failures <= 0 then
         return
     end
-    ratelimit.check(ctx, ip_fail_key(ctx), max_failures, "请求失败次数过多，请稍后再试")
+    ratelimit.check(
+        ctx,
+        ip_fail_key(ctx),
+        max_failures,
+        "请求失败次数过多，请稍后再试"
+    )
 end
 
 function ratelimit.record_ip_fail(ctx)

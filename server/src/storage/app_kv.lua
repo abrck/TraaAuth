@@ -300,8 +300,7 @@ local function build_records_handle(id)
         else
             error("分页位置无效", 0)
         end
-        local tuples =
-            indexes.index.primary:select(search_key, { iterator = iterator, limit = 21 })
+        local tuples = indexes.index.primary:select(search_key, { iterator = iterator, limit = 21 })
         local items = schema.seq()
         local check_prefix = not is_exact and prefix ~= ""
         for i = 1, #tuples do

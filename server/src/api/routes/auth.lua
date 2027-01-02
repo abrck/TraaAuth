@@ -45,8 +45,7 @@ function route.register(listener, http)
         http.handle({ json = 16 * 1024 }, function(req, ctx)
             local ip = http.client_ip(req)
             local host = ip or "local"
-            local res, err_status, err_reason =
-                auth.login(ctx.body.username, ctx.body.password, ip)
+            local res, err_status, err_reason = auth.login(ctx.body.username, ctx.body.password, ip)
             if not res then
                 if err_status == 401 and not login_failures.allow(host, clock.monotonic()) then
                     return nil, 429, "登录尝试过于频繁，请稍后再试"

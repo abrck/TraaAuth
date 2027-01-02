@@ -352,7 +352,12 @@ function auth.reset_password_cli(username_raw, password_raw)
         revoke_user_sessions(row.id)
     end)
     user_cache[row.id] = nil
-    audit.add("警告", "认证", "通过本机 CLI 重置了管理员密码：" .. row.username, "cli")
+    audit.add(
+        "警告",
+        "认证",
+        "通过本机 CLI 重置了管理员密码：" .. row.username,
+        "cli"
+    )
     return row.username
 end
 
@@ -738,7 +743,12 @@ function auth.change_password(session, input, ip)
     })
     user_cache[target.id] = nil
     revoke_user_sessions(target.id, session.token_hash)
-    audit.add("信息", "认证", "成员 " .. target.username .. " 修改了登录密码", target.username)
+    audit.add(
+        "信息",
+        "认证",
+        "成员 " .. target.username .. " 修改了登录密码",
+        target.username
+    )
     audit.record("auth", "change_password", {
         actor = target.username,
         ip = ip,

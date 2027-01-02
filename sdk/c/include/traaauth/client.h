@@ -272,8 +272,8 @@ static int traa_detail_handshake(traa_client* c, const char* action,
     static const unsigned char info[]= "TraaAuth/3 login";
     traa_detail_hpke_ctx hctx;
     unsigned char enc[32];
-    size_t clen= jb.len + 16;
-    unsigned char* cipher= (unsigned char*)TRAA_MALLOC(clen);
+    size_t cipher_len= jb.len + 16;
+    unsigned char* cipher= (unsigned char*)TRAA_MALLOC(cipher_len);
     int sealed= cipher &&
                 traa_detail_hpke_setup_sender(&hctx, enc, c->wire.receiver,
                                               info, sizeof(info) - 1) &&
@@ -295,13 +295,13 @@ static int traa_detail_handshake(traa_client* c, const char* action,
     crypto_wipe(&hctx, sizeof(hctx));
 
     char key_b64[64], enc_b64[64];
-    char* body_b64= (char*)TRAA_MALLOC(4 * ((clen + 2) / 3) + 1);
+    char* body_b64= (char*)TRAA_MALLOC(4 * ((cipher_len + 2) / 3) + 1);
     traa_detail_jbuf env;
     traa_detail_jbuf_init(&env);
     if (keys_ok && body_b64) {
         traa_detail_b64_encode(key_b64, c->wire.receiver, 32);
         traa_detail_b64_encode(enc_b64, enc, 32);
-        traa_detail_b64_encode(body_b64, cipher, clen);
+        traa_detail_b64_encode(body_b64, cipher, cipher_len);
         mjson_printf(traa_detail_jbuf_fn, &env,
                      "{\"key\":%Q,\"enc\":%Q,\"body\":%Q}", key_b64, enc_b64,
                      body_b64);
@@ -486,9 +486,10 @@ static int traa_detail_handle_message(traa_client* c, const char* msg,
                    : TRAA_VERIFY;
     }
     char ch[65];
-    int clen= traa_detail_json_obj_str(msg, mlen, "challenge", ch, sizeof(ch));
-    if (strcmp(type, "verify") || clen <= 0 ||
-        strspn(ch, "0123456789abcdefABCDEF") != (size_t)clen)
+    int ch_len=
+        traa_detail_json_obj_str(msg, mlen, "challenge", ch, sizeof(ch));
+    if (strcmp(type, "verify") || ch_len <= 0 ||
+        strspn(ch, "0123456789abcdefABCDEF") != (size_t)ch_len)
         return TRAA_VERIFY;
 
     char body[96];

@@ -10,7 +10,8 @@ local session_bus = require("realtime.session_bus")
 
 local apps = {}
 local strip = string.strip
-local INVALID_NAME_MSG = "软件名称需为 1–64 个字符，不能包含斜杠、反斜杠或控制字符"
+local INVALID_NAME_MSG =
+    "软件名称需为 1–64 个字符，不能包含斜杠、反斜杠或控制字符"
 
 local function valid_software_name(value)
     if type(value) ~= "string" or value:find("[%c/\\]") then

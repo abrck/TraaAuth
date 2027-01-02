@@ -63,7 +63,8 @@ local function indexed_license_page(ctx, index_name, index_key, after, type_map)
     end)
     local counts = first and ctx.live.counts(sessions.prefix(first), sessions.prefix(last)) or {}
     for i, card in ipairs(cards) do
-        cards[i] = decorate_card(ctx, card.id, card, counts[sessions.prefix(card.id)] or 0, type_map)
+        cards[i] =
+            decorate_card(ctx, card.id, card, counts[sessions.prefix(card.id)] or 0, type_map)
     end
     return cards, next_cursor and next_cursor.doc_key or nil
 end
@@ -163,13 +164,8 @@ local function list_licenses(ctx)
         local exact_id = validate.hex_lower(search, 64) and search or ctx.sha256(raw_search)
         local direct = ctx.data.get("license:" .. exact_id)
         if direct then
-            local card = decorate_card(
-                ctx,
-                exact_id,
-                direct,
-                ctx.live.count(sessions.prefix(exact_id)),
-                nil
-            )
+            local card =
+                decorate_card(ctx, exact_id, direct, ctx.live.count(sessions.prefix(exact_id)), nil)
             if
                 matches_card(card, status, seat_mode_filter, search, card_type_filter, owner_filter)
             then
