@@ -109,6 +109,9 @@ def check_build_manifests() -> None:
                 errors.append(f"[build-manifest] {rel}: missing client/{name}")
     if "!server/src/**" not in dockerignore:
         errors.append("[build-manifest] .dockerignore: must include '!server/src/**'")
+    compose = (ROOT / "docker-compose.yml").read_text(encoding="utf-8")
+    if re.search(r"^\s+build:\s*$", compose, flags=re.M):
+        errors.append("[build-manifest] docker-compose.yml: must pull prebuilt image (keep build: in docker-compose.build.yml)")
 
 
 def main() -> None:

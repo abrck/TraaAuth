@@ -1,8 +1,5 @@
 services:
   traaauth:
-    build:
-      context: .
-      dockerfile: server/Dockerfile
     image: ${TRAAUTH_IMAGE:-ghcr.io/abrck/traaauth:latest}
     container_name: ${TRAAUTH_CONTAINER:-traaauth}
     restart: unless-stopped

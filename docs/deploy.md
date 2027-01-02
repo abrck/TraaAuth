@@ -21,7 +21,7 @@ docker compose up -d
 
 - Open `http://127.0.0.1:8080` (or your configured `TRAAUTH_PORT`) to create the first owner account.
 - When initializing an empty database from a non-loopback address, copy the one-time **Setup Token** printed in `docker logs traaauth` (or pre-seed via `TRAAUTH_ADMIN_USER` + `TRAAUTH_ADMIN_PASS_FILE`).
-- To build locally from a source checkout: `docker compose up -d --build` (the multi-stage [`server/Dockerfile`](../server/Dockerfile) builds the WebUI automatically).
+- To build locally from a source checkout: `docker compose -f docker-compose.yml -f docker-compose.build.yml up -d --build` (or `make compose-up`; the multi-stage [`server/Dockerfile`](../server/Dockerfile) builds the WebUI automatically).
 
 ## Linux Interactive Installer (systemd)
 
