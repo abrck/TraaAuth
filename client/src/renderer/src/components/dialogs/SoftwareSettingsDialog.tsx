@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
-import { AlertCircle, Code2, KeyRound, RotateCcw, Save, SlidersHorizontal, Trash2 } from 'lucide-react'
+import { AlertCircle, Code2, KeyRound, RotateCcw, Save, SlidersHorizontal } from 'lucide-react'
 import { toast } from 'sonner'
 import { useShallow } from 'zustand/react/shallow'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -8,7 +8,6 @@ import { Button } from '@/components/ui/button'
 import { Field, FieldGroup, FieldLabel } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { ScrollArea } from '@/components/ui/scroll-area'
-import { Separator } from '@/components/ui/separator'
 import { Spinner } from '@/components/ui/spinner'
 import { Textarea } from '@/components/ui/textarea'
 import {
@@ -16,10 +15,9 @@ import {
   getApiErrorMessage,
   invokeSoftwareAction
 } from '@/lib/api'
-import { hasPermission, useAppStore } from '@/store/useAppStore'
+import { useAppStore } from '@/store/useAppStore'
 import type { SoftwareSummary } from '@shared/types'
 import {
-  DeleteSoftwareAlertDialog,
   SidebarDialogLayout,
   type SidebarDialogNavItem
 } from './DialogPrimitives'
@@ -76,7 +74,6 @@ function formFromSoftware(sw: SoftwareSummary): SoftwarePolicyFormState {
 export function SoftwareSettingsDialog() {
   const {
     apps,
-    currentUser,
     softwareSettingsTargetId,
     getCallOptions,
     updateAppSummary,
@@ -84,7 +81,6 @@ export function SoftwareSettingsDialog() {
   } = useAppStore(
     useShallow((s) => ({
       apps: s.apps,
-      currentUser: s.currentUser,
       softwareSettingsTargetId: s.softwareSettingsTargetId,
       getCallOptions: s.getCallOptions,
       updateAppSummary: s.updateAppSummary,
@@ -100,7 +96,6 @@ export function SoftwareSettingsDialog() {
     [apps, softwareSettingsTargetId]
   )
 
-  const canDelete = hasPermission(currentUser, 'software_manage')
   const baseline = useMemo(() => (software ? formFromSoftware(software) : null), [software])
 
   const [section, setSection] = useState<SectionId>('general')
@@ -111,7 +106,6 @@ export function SoftwareSettingsDialog() {
   } | null>(null)
   const [defaultsError, setDefaultsError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [confirmDelete, setConfirmDelete] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
 
   useEffect(() => {
@@ -218,8 +212,7 @@ export function SoftwareSettingsDialog() {
   }, [software, isDirty, saving, handleSave])
 
   return (
-    <>
-      <SidebarDialogLayout
+    <SidebarDialogLayout
         open={Boolean(software)}
         onClose={closeSoftwareSettings}
         title={software ? `软件设置 · ${software.name}` : '软件设置'}
@@ -278,23 +271,6 @@ export function SoftwareSettingsDialog() {
                         />
                       </Field>
                     </FieldGroup>
-
-                    {canDelete && (
-                      <>
-                        <Separator />
-                        <div className="flex items-center justify-between gap-4">
-                          <span className="text-sm font-medium text-destructive">删除软件</span>
-                          <Button
-                            size="sm"
-                            variant="destructive"
-                            onClick={() => setConfirmDelete(true)}
-                          >
-                            <Trash2 data-icon="inline-start" />
-                            删除
-                          </Button>
-                        </div>
-                      </>
-                    )}
                   </div>
                 )}
 
@@ -340,12 +316,6 @@ export function SoftwareSettingsDialog() {
             )}
           </div>
         )}
-      </SidebarDialogLayout>
-
-      <DeleteSoftwareAlertDialog
-        software={confirmDelete ? software : null}
-        onClose={() => setConfirmDelete(false)}
-      />
-    </>
+    </SidebarDialogLayout>
   )
 }

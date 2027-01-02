@@ -174,7 +174,7 @@ export function App() {
                 variant="destructive"
                 onClick={() => {
                   setConfirmCloseWindow(false)
-                  void getHost().window.control('force-close')
+                  void getHost().window.forceClose()
                 }}
               >
                 仍然关闭

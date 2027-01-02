@@ -105,25 +105,16 @@ function users.verify_auth_token(ctx, token)
     return rec.uname, user
 end
 
-function users.resolve_identity(ctx)
+local function resolve_identity(ctx)
     if ctx.input.auth_token ~= nil then
-        local uname, user = users.verify_auth_token(ctx, ctx.input.auth_token)
-        return uname, user, nil
+        return users.verify_auth_token(ctx, ctx.input.auth_token)
     end
     if type(ctx.session) == "string" and ctx.session ~= "" then
         local _, live, _, session_user = sessions.check(ctx)
         if not live.info.owner then
             ctx.reject(403, "仅账号会话或身份令牌可执行此操作")
         end
-        local uname = live.info.owner
-        local user = session_user or ctx.data.get(USER_PREFIX .. uname)
-        if not user then
-            ctx.reject(404, "账号不存在")
-        end
-        if user.banned then
-            ctx.reject(403, "账号已封禁")
-        end
-        return uname, user, live.info.id
+        return live.info.owner, session_user
     end
     ctx.reject(401, "请先认证账号或提供身份令牌")
 end
@@ -372,10 +363,6 @@ local function claim_card_for_user(ctx, uname, key)
     return id, card, ct
 end
 
-local function specs_match(target, renew_card)
-    return target.card_type_id == renew_card.card_type_id
-end
-
 local function reg_ip_key(ctx)
     return ratelimit.ip_key(ctx, REG_IP_PREFIX)
 end
@@ -472,7 +459,7 @@ function users.register(ctx)
 end
 
 function users.claim_license(ctx)
-    local uname = users.resolve_identity(ctx)
+    local uname = resolve_identity(ctx)
     local id, card, ct = claim_card_for_user(ctx, uname, ctx.input.key)
     return {
         license = project_license(ctx, id, card, nil, false, nil, ct),
@@ -481,7 +468,7 @@ end
 
 function users.renew_license(ctx)
     ratelimit.check_ip_lock(ctx)
-    local uname = users.resolve_identity(ctx)
+    local uname = resolve_identity(ctx)
 
     local target_id = ctx.input.license_id
     if not validate.hex_lower(target_id, 64) then
@@ -511,7 +498,7 @@ function users.renew_license(ctx)
 
     local renew_id, renew_card = load_claimable_card(ctx, ctx.input.key, "续期卡密", true, target_id)
 
-    if not specs_match(target, renew_card) then
+    if target.card_type_id ~= renew_card.card_type_id then
         ctx.reject(
             409,
             "续期卡规格与目标授权不一致，请使用认领作为独立授权添加"
@@ -521,8 +508,7 @@ function users.renew_license(ctx)
     if is_permanent(renew_card) then
         target.hours, target.expires = nil, nil
     else
-        local add_sec = renew_card.hours and (renew_card.hours * 3600)
-            or math.max(0, (renew_card.expires or 0) - ctx.now)
+        local add_sec = renew_card.hours * 3600
         if target.expires then
             if target.frozen and target.expires > target.frozen then
                 target.expires = target.expires + add_sec
@@ -547,7 +533,7 @@ function users.renew_license(ctx)
 end
 
 function users.change_password(ctx)
-    local uname, user = users.resolve_identity(ctx)
+    local uname, user = resolve_identity(ctx)
     if type(ctx.input.current_password) ~= "string" then
         ctx.reject(400, "请填写当前密码")
     end
@@ -605,7 +591,7 @@ local function mutate_license_member(ctx, license_id, target_raw, action, requir
 end
 
 function users.public_assign_member(ctx)
-    local uname = users.resolve_identity(ctx)
+    local uname = resolve_identity(ctx)
     local license_id = ctx.input.license_id
     local card = mutate_license_member(ctx, license_id, ctx.input.username, "assign", uname)
     return {
@@ -614,7 +600,7 @@ function users.public_assign_member(ctx)
 end
 
 function users.public_remove_member(ctx)
-    local uname = users.resolve_identity(ctx)
+    local uname = resolve_identity(ctx)
     local license_id = ctx.input.license_id
     local card = mutate_license_member(ctx, license_id, ctx.input.username, "remove", uname)
     return {

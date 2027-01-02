@@ -218,7 +218,7 @@ prompt_interactive() {
 prepare_server() {
     local source=$stage/source root image prebuilt=''
     local files=(.dockerignore LICENSE
-        client/{src,assets,licenses,package.json,package-lock.json,components.json,electron.vite.config.ts,vite.sandbox.config.ts,vite.web.config.ts,tsconfig.json,tsconfig.node.json,tsconfig.web.json,vitest.config.ts}
+        client/{src,assets,licenses,package.json,package-lock.json,components.json,electron.vite.config.ts,vite.shared.ts,vite.sandbox.config.ts,vite.web.config.ts,tsconfig.json,tsconfig.node.json,tsconfig.web.json,vitest.config.ts}
         server/Dockerfile server/src sdk/c server/templates server/start.sh server/run-container.sh
         server/deploy/{traaauth,traaauth.service,nginx.conf,https.sh,backup.sh})
     if [[ -n $revision ]]; then

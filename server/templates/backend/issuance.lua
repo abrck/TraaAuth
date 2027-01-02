@@ -30,10 +30,6 @@ local card_prop_opts = {
     is_license = true,
 }
 
-local function properties(ctx, card, input)
-    validate.apply_common_props(ctx, card, input, devices.max, card_prop_opts)
-end
-
 local function resolve_owner(ctx, raw)
     if raw == nil or raw == "" then
         return nil
@@ -157,9 +153,7 @@ local function generate(ctx, count, spec_override)
         if owner then
             ctx.data.index_put("owner", owner, id)
         end
-        if template.card_type_id then
-            ctx.data.index_put("card_type", template.card_type_id, id)
-        end
+        ctx.data.index_put("card_type", template.card_type_id, id)
         items[#items + 1] = { id = id, key = key, owner = owner }
     end
     return items
@@ -173,7 +167,7 @@ local function edit(ctx, card)
     local old_require_user = card.require_user == true
     local old_card_type, old_owner = card.card_type_id or "", card.owner or ""
     local hours, expires = card.hours, card.expires
-    properties(ctx, card, input)
+    validate.apply_common_props(ctx, card, input, devices.max, card_prop_opts)
     if input.owner ~= nil then
         if type(input.owner) ~= "string" then
             ctx.reject(400, "归属用户名无效")

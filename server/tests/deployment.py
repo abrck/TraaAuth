@@ -117,13 +117,13 @@ def main():
         assert (server / "image.tar").stat().st_size > 0
         check_https(server)
         assert not list(server.rglob("*.py"))
-        for name in ("package.json", "package-lock.json", "components.json", "vite.sandbox.config.ts",
-                     "vite.web.config.ts", "src/main/index.ts", "assets/traaauth.ico",
-                     "licenses/Lucide.txt", "licenses/Apache-2.0.txt"):
+        for name in ("package.json", "package-lock.json", "components.json", "vite.shared.ts",
+                     "vite.sandbox.config.ts", "vite.web.config.ts", "src/main/index.ts",
+                     "assets/traaauth.ico", "licenses/Lucide.txt", "licenses/Apache-2.0.txt"):
             assert (host / name).read_bytes() == (Path("client") / name).read_bytes()
         for name in ("node_modules", "out", "dist", "release", "target"):
             assert not (host / name).exists()
-        assert (server / "src/routes/apps.lua").is_file()
+        assert (server / "src/api/routes/apps.lua").is_file()
         assert (server / "templates/config.lua").is_file()
         if not os.getuid():
             for directory in (server / "src", host, server / "templates"):

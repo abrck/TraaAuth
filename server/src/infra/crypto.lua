@@ -126,19 +126,9 @@ function crypto.verify(pin, message, signature)
     return result == 1
 end
 
-function crypto.sha256(value)
-    assert(type(value) == "string")
-    return digest.sha256(value)
-end
-
 function crypto.sha256_hex(value)
     assert(type(value) == "string")
     return digest.sha256_hex(value)
-end
-
-function crypto.random(size)
-    assert(size == 32 or size == 80)
-    return digest.urandom(size)
 end
 
 function crypto.hmac(key, input)
@@ -207,7 +197,7 @@ local function aead_run(ctx, encrypt, aad, input, frame_prefix)
 end
 
 function crypto.aead(encrypt, key, nonce, aad, input)
-    assert(#key == 32 and #nonce == 12 and (encrypt or #input >= 16))
+    assert(#key == 32 and #nonce == 12)
     check(lib.EVP_CIPHER_CTX_reset(oneshot_ctx))
     check(
         lib.EVP_CipherInit_ex(oneshot_ctx, chacha20_poly1305, nil, key, nonce, encrypt and 1 or 0)

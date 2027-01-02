@@ -78,7 +78,7 @@ export function CardTypesTab({
   }, [cardTypes, search])
 
   const handleToggle = async (ct: CardTypeRecord) => {
-    const nextEnabled = ct.enabled === false
+    const nextEnabled = !ct.enabled
     setTogglingId(ct.id)
     try {
       await traa.invoke('toggle_card_type', {
@@ -142,7 +142,7 @@ export function CardTypesTab({
         </TableHeader>
         <TableBody>
           {filtered.map((ct) => {
-            const active = ct.enabled !== false
+            const active = ct.enabled
             const ents = Array.isArray(ct.entitlements) ? ct.entitlements : []
             const count = ct.license_count ?? 0
             const menuGroups: ActionMenuItemSpec[][] = [

@@ -5,8 +5,7 @@ local sessions = require("backend.sessions")
 
 local MAX_DEVICES = 200
 
-local function device_limit(ctx, card)
-    local _ = ctx
+local function device_limit(card)
     if card.seat_mode == "unlimited" then
         return nil
     end
@@ -37,12 +36,6 @@ local function resolve_existing(ctx, card, device, factors)
 end
 
 local function bind(ctx, card, device, limit, factors, id, matched_device)
-    if not limit then
-        return device
-    end
-    if not device then
-        ctx.reject(400, "请提供设备标识")
-    end
     card.devices, card.usage = card.devices or {}, card.usage or {}
     local target = matched_device or resolve_existing(ctx, card, device, factors)
     if not target then
@@ -52,7 +45,7 @@ local function bind(ctx, card, device, limit, factors, id, matched_device)
         end
         card.devices[#card.devices + 1] = target
     end
-    if id and #card.devices > 0 then
+    if id then
         ctx.data.index_put("bound_license", id, id)
     end
     local info = card.usage[target] or { uses = 0 }

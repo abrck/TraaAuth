@@ -18,7 +18,6 @@ export function createWorkspaceActions(set: StoreSet, get: StoreGet): WorkspaceA
     const { navHistory, navIndex, softwarePagesBySoftware, currentUser } = get()
     for (let i = navIndex + delta; i >= 0 && i < navHistory.length; i += delta) {
       const target = navHistory[i]
-      if (!target) continue
       if (isSystemPage(target.softwarePage) && !isOwnerUser(currentUser)) continue
       if (
         !isSystemPage(target.softwarePage) &&

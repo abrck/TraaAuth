@@ -87,7 +87,6 @@ typedef struct {
 typedef struct {
     const char* username;
     const char* password;
-    const char* device;
 } traa_auth_opts;
 
 TRAA_API traa_client* traa_create(const traa_config* cfg, int* err_out);

@@ -1,6 +1,11 @@
 #ifndef TRAAAUTH_CRYPTO_H
 #define TRAAAUTH_CRYPTO_H
 
+#define TRAA_DETAIL_FRAME_MAX (96 * 1024)
+
+static const unsigned char traa_detail_hpke_suite[10]= {
+    'H', 'P', 'K', 'E', 0x00, 0x20, 0x00, 0x01, 0x00, 0x03};
+
 static uint32_t traa_detail_be32(const unsigned char* p) {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) |
            ((uint32_t)p[2] << 8) | (uint32_t)p[3];
@@ -259,7 +264,7 @@ static size_t traa_detail_b64_encode(char* out, const unsigned char* raw,
 static int traa_detail_b64_decode_into(const char* s, size_t len,
                                        unsigned char* out, size_t cap,
                                        size_t* outn) {
-    if (!s || !len || (len & 3) || len > 96 * 1024)
+    if (!s || !len || (len & 3) || len > TRAA_DETAIL_FRAME_MAX)
         return 0;
     size_t pad= (size_t)(s[len - 1] == '=') + (size_t)(s[len - 2] == '=');
     size_t n= (len / 4) * 3 - pad;
@@ -291,22 +296,6 @@ static int traa_detail_b64_decode_into(const char* s, size_t len,
     if (outn)
         *outn= n;
     return 1;
-}
-
-static unsigned char* traa_detail_b64_decode(const char* s, size_t len,
-                                             size_t* outn) {
-    if (!s || !len || (len & 3) || len > 96 * 1024)
-        return NULL;
-    size_t pad= (size_t)(s[len - 1] == '=') + (size_t)(s[len - 2] == '=');
-    size_t n= (len / 4) * 3 - pad;
-    unsigned char* raw= (unsigned char*)TRAA_MALLOC(n ? n : 1);
-    if (!raw)
-        return NULL;
-    if (!traa_detail_b64_decode_into(s, len, raw, n, outn)) {
-        TRAA_FREE(raw);
-        return NULL;
-    }
-    return raw;
 }
 
 static int traa_detail_decode_fixed(const char* s, size_t len,
@@ -378,22 +367,21 @@ static int traa_detail_hpke_schedule(traa_detail_hpke_ctx* ctx,
                                      const unsigned char ss[32],
                                      const unsigned char* info,
                                      size_t info_len) {
-    static const unsigned char suite[10]= {'H',  'P',  'K',  'E',  0x00,
-                                           0x20, 0x00, 0x01, 0x00, 0x03};
     unsigned char ks[65], secret[32];
     ks[0]= 0x00;
-    int ok= traa_detail_hpke_extract(suite, 10, NULL, 0, "psk_id_hash", NULL, 0,
-                                     ks + 1) &&
-            traa_detail_hpke_extract(suite, 10, NULL, 0, "info_hash", info,
-                                     info_len, ks + 33) &&
-            traa_detail_hpke_extract(suite, 10, ss, 32, "secret", NULL, 0,
-                                     secret) &&
-            traa_detail_hpke_expand(suite, 10, secret, "key", ks, 65, ctx->key,
-                                    32) &&
-            traa_detail_hpke_expand(suite, 10, secret, "base_nonce", ks, 65,
-                                    ctx->base_nonce, 12) &&
-            traa_detail_hpke_expand(suite, 10, secret, "exp", ks, 65,
-                                    ctx->exporter_secret, 32);
+    int ok=
+        traa_detail_hpke_extract(traa_detail_hpke_suite, 10, NULL, 0,
+                                 "psk_id_hash", NULL, 0, ks + 1) &&
+        traa_detail_hpke_extract(traa_detail_hpke_suite, 10, NULL, 0,
+                                 "info_hash", info, info_len, ks + 33) &&
+        traa_detail_hpke_extract(traa_detail_hpke_suite, 10, ss, 32, "secret",
+                                 NULL, 0, secret) &&
+        traa_detail_hpke_expand(traa_detail_hpke_suite, 10, secret, "key", ks,
+                                65, ctx->key, 32) &&
+        traa_detail_hpke_expand(traa_detail_hpke_suite, 10, secret,
+                                "base_nonce", ks, 65, ctx->base_nonce, 12) &&
+        traa_detail_hpke_expand(traa_detail_hpke_suite, 10, secret, "exp", ks,
+                                65, ctx->exporter_secret, 32);
     ctx->seq= 0;
     crypto_wipe(ks, sizeof(ks));
     crypto_wipe(secret, sizeof(secret));
@@ -455,10 +443,9 @@ static int traa_detail_hpke_seal(traa_detail_hpke_ctx* ctx,
 static int traa_detail_hpke_export(const traa_detail_hpke_ctx* ctx,
                                    const unsigned char* ec, size_t ec_len,
                                    unsigned char* out, size_t L) {
-    static const unsigned char suite[10]= {'H',  'P',  'K',  'E',  0x00,
-                                           0x20, 0x00, 0x01, 0x00, 0x03};
-    return traa_detail_hpke_expand(suite, 10, ctx->exporter_secret, "sec", ec,
-                                   ec_len, out, L);
+    return traa_detail_hpke_expand(traa_detail_hpke_suite, 10,
+                                   ctx->exporter_secret, "sec", ec, ec_len, out,
+                                   L);
 }
 
 static void traa_detail_hex_encode(const unsigned char* raw, size_t len,

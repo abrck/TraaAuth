@@ -12,10 +12,16 @@ local audit = require("storage.audit")
 local workspace = {}
 local cache = {}
 
-local startswith = rawget(string, "startswith")
-local endswith = rawget(string, "endswith")
-
-workspace.root = files.app_root
+function workspace.verify_entries(id)
+    local root = files.app_root(id):sub(2)
+    for _, entry in ipairs({ "backend/main.lua", "config.lua" }) do
+        local file = fio.lstat(root .. entry)
+        assert(
+            file and file:is_reg(),
+            "软件项目缺少 " .. entry .. "，请恢复完整项目 " .. id
+        )
+    end
+end
 
 local function ensure_owner(id, path, path2)
     if files.owner(path) ~= id or (path2 ~= nil and files.owner(path2) ~= id) then
@@ -96,26 +102,26 @@ function workspace.unload(id)
     runtime.remove(id)
 end
 
-function workspace.contains(id, path)
+local function contains(id, path)
     return cache[id] and cache[id].stamps[path] ~= nil
 end
 
-function workspace.check(id, changes)
+local function check_change(id, changes)
     local project = cache[id] or workspace.load(id)
     return runtime.check_change(apps_store.get(id), changes, project.files)
 end
 
 local function validate_lua(path, source)
     local id = files.owner(path)
-    if not id or not endswith(path, ".lua") then
+    if not id or not string.endswith(path, ".lua") then
         return true
     end
     local relative = path:sub(#files.app_root(id) + 1)
-    return workspace.check(id, { [relative] = source })
+    return check_change(id, { [relative] = source })
 end
 
 local function resolve_paths(id, path, fast)
-    if fast and workspace.contains(id, path) then
+    if fast and contains(id, path) then
         return files.indexed_file(path)
     end
     local root = files.app_root(id)
@@ -125,7 +131,7 @@ end
 local function collect_ui_files(project)
     local ui_files = schema.map()
     for relative, item in pairs(project.files or {}) do
-        if startswith(relative, "ui/") and type(item.text) == "string" then
+        if string.startswith(relative, "ui/") and type(item.text) == "string" then
             ui_files[relative] = item.text
         end
     end
@@ -134,10 +140,7 @@ end
 
 function workspace.snapshot(id, opts)
     opts = opts or {}
-    local known = opts.version
-    if opts.index_only == true or opts.include_ui == true then
-        known = nil
-    end
+    local known = opts.include_ui == true and nil or opts.version
     local project = cache[id]
     if not project or clock.monotonic() - project.checked >= 3 then
         project = workspace.load(id)
@@ -214,7 +217,7 @@ function workspace.move_entry(id, path, parent, name, actor)
         return nil, status, reason
     end
     local paths = resolve_paths(id, path, false)
-    local result, mstatus, mreason = files.change("move", path, parent, name, paths, workspace.check)
+    local result, mstatus, mreason = files.change("move", path, parent, name, paths, check_change)
     if result then
         workspace.load(id)
         audit.add("信息", "资源", "已重命名或移动软件资源", actor)
@@ -228,7 +231,7 @@ function workspace.delete_entry(id, path, actor)
         return nil, status, reason
     end
     local paths = resolve_paths(id, path, false)
-    local result, dstatus, dreason = files.change("delete", path, nil, nil, paths, workspace.check)
+    local result, dstatus, dreason = files.change("delete", path, nil, nil, paths, check_change)
     if result then
         workspace.load(id)
         audit.add("信息", "资源", "已删除软件资源", actor)

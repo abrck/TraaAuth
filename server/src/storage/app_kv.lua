@@ -16,7 +16,7 @@ local strict_json = json.new()
 strict_json.cfg({ encode_invalid_numbers = false })
 
 local MAX_KEY_PAD = string.rep("\255", 256)
-local startswith = rawget(string, "startswith")
+local startswith = string.startswith
 
 local data_format = {
     { name = "app_id", type = "string" },
@@ -297,14 +297,6 @@ local function build_records_handle(id)
             end
             search_key = { id, index_name, after.index_key, after.doc_key }
             iterator = "GT"
-        elseif type(after) == "string" then
-            check_index_key(after)
-            assert(not is_exact, "精确查询分页需要完整游标")
-            if prefix ~= "" then
-                assert(startswith(after, prefix), "分页位置无效")
-            end
-            search_key = { id, index_name, after, MAX_KEY_PAD }
-            iterator = "GT"
         else
             error("分页位置无效", 0)
         end
@@ -560,9 +552,6 @@ end
 
 local clear_batch = 1000
 local function clear_space_batched(space, id, key_fn)
-    if not space then
-        return
-    end
     while true do
         local keys = {}
         for _, row in space:pairs({ id }) do
@@ -591,7 +580,7 @@ local function record_row_key(id, row)
     return { id, row.key }
 end
 
-function kv.clear_indexes(id)
+local function clear_indexes(id)
     clear_space_batched(indexes, id, index_row_key)
 end
 
@@ -600,10 +589,9 @@ function kv.clear_records(id)
     record_handles[id] = nil
     live_handles[id] = nil
     clear_space_batched(records, id, record_row_key)
-    kv.clear_indexes(id)
+    clear_indexes(id)
 end
 
 kv.encode_strict = encode_strict
-kv.strict_json = strict_json
 
 return kv

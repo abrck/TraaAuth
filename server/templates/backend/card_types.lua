@@ -145,7 +145,7 @@ function card_types.save(ctx)
         end
     end
 
-    local enabled = existing and (existing.enabled ~= false) or true
+    local enabled = not existing or existing.enabled ~= false
     if input.enabled ~= nil then
         if type(input.enabled) ~= "boolean" then
             ctx.reject(400, "启用状态无效")

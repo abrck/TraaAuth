@@ -9,7 +9,7 @@ import {
 } from './types'
 import { createWorkspaceActions } from './workspaceActions'
 
-declare const __APP_VERSION__: string | undefined
+declare const __APP_VERSION__: string
 
 const initialHost = getHost()
 
@@ -17,7 +17,7 @@ const initialState: AppDataState = {
   initialized: false,
   isWebMode: !initialHost.isDesktop,
   platform: initialHost.isDesktop ? 'win32' : 'web',
-  appVersion: typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0',
+  appVersion: __APP_VERSION__,
   startupServerUrl: null,
   systemDark:
     typeof window !== 'undefined' && typeof window.matchMedia === 'function'

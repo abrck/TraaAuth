@@ -13,9 +13,8 @@ local function read(app, path)
     return response.text
 end
 local function inspect(app)
-    local snap = assert(projects.snapshot(app.id, { index_only = true }))
+    local snap = assert(projects.snapshot(app.id))
     for _, file in ipairs({
-        "ui/pages/README.md",
         "ui/pages/overview.tsx",
         "ui/pages/licenses.tsx",
         "ui/pages/devices.tsx",
@@ -63,8 +62,8 @@ do
         assert(text ~= old)
         assert(projects.save_file(alpha.id, path, text, old))
     end
-    modify("ui/pages/README.md", function(s)
-        return s .. "\nAlpha 独立说明\n"
+    modify("ui/pages/vars.tsx", function(s)
+        return s .. "\n// Alpha 独立说明\n"
     end)
     modify("backend/auth.lua", function(s)
         return (s:gsub("请输入卡密", "Alpha 自定义规则"))
@@ -72,11 +71,11 @@ do
     local _, as, ae = apps.public(alpha.id, "login", {}, {})
     local _, bs, be = apps.public(beta.id, "login", {}, {})
     assert(as == 403 and bs == 403 and ae == "Alpha 自定义规则" and be == "请输入卡密")
-    assert(read(alpha, root(alpha) .. "ui/pages/README.md"):find("Alpha 独立说明"))
+    assert(read(alpha, root(alpha) .. "ui/pages/vars.tsx"):find("Alpha 独立说明"))
     local beta_state = assert(projects.snapshot(beta.id, { version = b.version }))
     assert(not beta_state.entries and beta_state.version == b.version)
     print("Alpha new UI and rule active, Beta version and rule unchanged")
-    local ok, status = projects.read_file(alpha.id, "/templates/ui/pages/README.md")
+    local ok, status = projects.read_file(alpha.id, "/templates/ui/pages/overview.tsx")
     assert(not ok and status == 403)
     print("Template inaccessible in software window")
     modify("config.lua", function(s)
@@ -283,7 +282,7 @@ do
     local _, conflict =
         projects.upload_chunk(alpha.id, { path = path, source = "", offset = 0, size = 0 })
     assert(conflict == 409)
-    local snapshot = assert(projects.snapshot(alpha.id, { index_only = true }))
+    local snapshot = assert(projects.snapshot(alpha.id))
     local _, invalid = projects.upload_chunk(alpha.id, {
         path = auth,
         expected = snapshot.stamps[auth],
@@ -303,7 +302,7 @@ do
     assert(bad == 400)
     payload.path = root(alpha) .. "resources/Test.bin"
     assert(projects.upload_chunk(alpha.id, payload))
-    local files = assert(projects.snapshot(alpha.id, { index_only = true }))
+    local files = assert(projects.snapshot(alpha.id))
     assert(files.stamps[payload.path] and not files.contents)
     print(
         "Atomic import, binary download, software scope, conflicts, native modules and Lua validation verified"
@@ -351,7 +350,7 @@ do
     local good = assert(io.open(base:sub(2) .. "good.txt", "wb"))
     assert(good:write("x") and good:close())
     projects.load(app.id)
-    local snapshot = assert(projects.snapshot(app.id, { index_only = true }))
+    local snapshot = assert(projects.snapshot(app.id))
     assert(snapshot.stamps[base .. "good.txt"], "可见文件应保留")
     for _, name in ipairs(names) do
         assert(not snapshot.stamps[base .. name], "不应发布不可见名称 " .. name)
@@ -472,7 +471,7 @@ do
         source = chunk("x"),
         transfer = code2.transfer,
     })
-    local stamps = assert(projects.snapshot(app.id, { index_only = true })).stamps
+    local stamps = assert(projects.snapshot(app.id)).stamps
     rejected(409, {
         path = base .. "hello.txt",
         size = 5,

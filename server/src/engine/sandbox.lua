@@ -36,7 +36,7 @@ local raw_rep, raw_concat = stdlib.string.rep, stdlib.table.concat
 local raw_gsub = stdlib.string.gsub
 local raw_find, raw_match, raw_gmatch =
     stdlib.string.find, stdlib.string.match, stdlib.string.gmatch
-local endswith = rawget(string, "endswith")
+local endswith = string.endswith
 
 local function to_integer(value)
     local number = tonumber(value)
@@ -624,7 +624,6 @@ return {
     limited_with = limited_with,
     limited_strict = limited_strict,
     default_instructions = default_instructions,
-    default_slice = default_slice,
     reset_slice = reset_slice,
     is_strict = is_strict,
     set_strict = set_strict,

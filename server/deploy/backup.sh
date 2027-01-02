@@ -1,5 +1,5 @@
 #!/bin/sh
-# 停服后备份同一版本的服务、软件项目和原生工程。根目录只收集构建输入。
+# 停服后备份同一版本的服务、软件项目和客户端工程。根目录只收集构建输入。
 set -eu
 umask 077
 server=$(CDPATH='' cd -- "$(dirname "$0")/.." && pwd -P)
@@ -31,9 +31,9 @@ case "${1:-}" in
         trap 'rm -f -- "$tmp"' EXIT
         tar -C "$server/.." -czf "$tmp" server sdk .dockerignore LICENSE \
             client/src client/assets client/licenses client/package.json client/package-lock.json \
-            client/components.json client/electron.vite.config.ts client/vite.sandbox.config.ts \
-            client/vite.web.config.ts client/tsconfig.json client/tsconfig.node.json \
-            client/tsconfig.web.json client/vitest.config.ts
+            client/components.json client/electron.vite.config.ts client/vite.shared.ts \
+            client/vite.sandbox.config.ts client/vite.web.config.ts client/tsconfig.json \
+            client/tsconfig.node.json client/tsconfig.web.json client/vitest.config.ts
         tar -tzf "$tmp" >/dev/null
         ln -T -- "$tmp" "$dest"
         echo "已创建备份 $dest。文件含签名私钥和卡密，请妥善保存。"

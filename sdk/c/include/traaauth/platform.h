@@ -138,8 +138,10 @@ static char* traa_detail_strdup(const char* s) {
 }
 
 static int traa_detail_random_bytes(unsigned char* out, size_t len) {
-    if (!out || !len)
+    if (!len)
         return 1;
+    if (!out)
+        return 0;
 #if defined(_WIN32)
     return BCryptGenRandom(NULL, out, (ULONG)len,
                            BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
@@ -246,8 +248,6 @@ static void traa_detail_sock_close(traa_detail_sock_t s) {
         closesocket(s);
 }
 static int traa_detail_sock_poll(traa_detail_sock_t s, int wr, long long ms) {
-    if (ms <= 0)
-        return 0;
     WSAPOLLFD ev= {s, (SHORT)(wr ? POLLOUT : POLLIN), 0};
     return WSAPoll(&ev, 1, ms > INT_MAX ? INT_MAX : (int)ms);
 }
@@ -316,8 +316,6 @@ static void traa_detail_sock_close(traa_detail_sock_t s) {
         close(s);
 }
 static int traa_detail_sock_poll(traa_detail_sock_t s, int wr, long long ms) {
-    if (ms <= 0)
-        return 0;
     struct pollfd ev= {s, (short)(wr ? POLLOUT : POLLIN), 0};
     return poll(&ev, 1, ms > INT_MAX ? INT_MAX : (int)ms);
 }

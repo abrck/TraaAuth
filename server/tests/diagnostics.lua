@@ -2,6 +2,7 @@ local fio = require("fio")
 assert(not fio.stat("data") and not fio.stat("resources"), "请使用空白测试目录")
 assert(fio.mkdir("data"))
 box.cfg({ memtx_dir = "data", wal_dir = "data", vinyl_dir = "data" })
+require("storage.audit").initialize()
 require("storage.apps_store").initialize()
 local projects = require("engine.workspace")
 projects.initialize()
@@ -24,7 +25,7 @@ local function read(path)
     return assert(projects.read_file(a.id, root .. path)).text
 end
 local function stamp(path)
-    return assert(projects.snapshot(a.id, { index_only = true })).stamps[root .. path]
+    return assert(projects.snapshot(a.id)).stamps[root .. path]
 end
 local function save(path, expected, source)
     local result = assert(projects.save_file(a.id, root .. path, source, expected))
@@ -196,8 +197,8 @@ local events = require("storage.audit")
 local batch = events.read({})
 assert(not json.encode(batch):find("frame-probe", 1, true))
 local last = batch.items[#batch.items].serial
-assert(json.encode(events.read({ started = batch.started, after = last }).items) == "[]")
-assert(#events.read({ started = 0, after = last }).items == #batch.items)
+assert(json.encode(events.read({ after = last }).items) == "[]")
+assert(#events.read({ after = 0 }).items == #batch.items)
 local _, false_status = events.read({ after = false })
 assert(false_status == 400)
 local _, null_status = events.read({ after = box.NULL })

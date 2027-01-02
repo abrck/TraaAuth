@@ -13,7 +13,7 @@ local auth = require("admin.auth")
 
 local http = {}
 local static_cache = {}
-local trusted_proxies = env.trusted_proxies()
+local trusted_proxies = {}
 
 local SESSION_COOKIE = "traa_session"
 
@@ -390,16 +390,13 @@ local function preload_static_tree(web_root)
     walk(web_root, "")
 end
 
-local function read_static_file(web_root, req_path, if_none_match, accept_encoding)
-    if not web_root then
-        return nil
-    end
+local function read_static_file(req_path, if_none_match, accept_encoding)
     local clean = req_path == "" and "/index.html" or (req_path == "/" and "/index.html" or req_path)
     if clean:find("\0", 1, true) or clean:find("\\", 1, true) or clean:find("..", 1, true) then
         return nil
     end
     local item = static_cache[clean]
-    if not item and (clean:match("/[^/%.]+$") or clean == "/index.html") then
+    if not item and clean:match("/[^/%.]+$") then
         item = static_cache["/index.html"]
     end
     if not item then
@@ -442,7 +439,6 @@ local function register_routes(listener, web_root)
                 return json_response(404, { error = "接口不存在" })
             end
             local res = read_static_file(
-                web_root,
                 path,
                 request.headers["if-none-match"],
                 request.headers["accept-encoding"]

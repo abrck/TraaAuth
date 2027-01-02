@@ -71,6 +71,8 @@ jobs:
         run: python -m pip install --disable-pip-version-check zizmor==1.33.1
       - name: 安全审计工作流
         run: zizmor .github/workflows
+      - name: 仓库机械门禁检查（断链 / 架构边界 / 构建清单）
+        run: python3 scripts/check_repo.py
 
   dependency-review:
     name: 依赖变更审查
@@ -171,15 +173,16 @@ jobs:
           cmake -S sdk/c -B build/sdk-c -DCMAKE_C_STANDARD=11 -DCMAKE_C_EXTENSIONS=OFF
           cmake --build build/sdk-c --config Release
           ctest --test-dir build/sdk-c -C Release --output-on-failure
-      - name: Clang 严格模式交叉构建与测试
+      - name: Clang 严格模式构建与测试
         if: matrix.os == 'ubuntu-latest'
         run: |
           CC=clang cmake -S sdk/c -B build/sdk-c-clang -DCMAKE_C_STANDARD=11 -DCMAKE_C_EXTENSIONS=OFF -DCMAKE_C_FLAGS="-Wall -Wextra -Werror"
           cmake --build build/sdk-c-clang
           ctest --test-dir build/sdk-c-clang --output-on-failure
       - name: Android NDK（arm64-v8a）交叉编译验证
-        if: matrix.os == 'ubuntu-latest' && env.ANDROID_NDK_LATEST_HOME != ''
+        if: matrix.os == 'ubuntu-latest'
         run: |
+          test -n "${ANDROID_NDK_LATEST_HOME:-}"
           cmake -S sdk/c -B build/sdk-c-android \
             -DCMAKE_TOOLCHAIN_FILE="$ANDROID_NDK_LATEST_HOME/build/cmake/android.toolchain.cmake" \
             -DANDROID_ABI=arm64-v8a \

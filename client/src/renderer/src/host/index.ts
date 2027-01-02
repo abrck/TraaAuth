@@ -16,8 +16,6 @@ export function getHost(): HostAdapter {
   return cachedHost
 }
 
-export const host: HostAdapter = getHost()
-
 export { createDesktopHost } from './desktopHost'
 export { createWebHost, WEB_PREFS_STORAGE_KEY } from './webHost'
 export type {
@@ -29,6 +27,5 @@ export type {
   HostWindowAdapter,
   OpenFileOptions,
   SaveFileOptions,
-  WindowControlAction,
   WindowMode
 } from './types'

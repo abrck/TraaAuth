@@ -26,7 +26,7 @@ import {
 } from '../lib/format'
 import { ErrorAlert } from './FormFields'
 
-export function UserDetailDrawer({
+export function UserDetailDialog({
   user,
   refreshKey,
   onClose,

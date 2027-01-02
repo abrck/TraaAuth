@@ -75,10 +75,7 @@ export function useEnabledCardTypes(
   active: boolean,
   preferredId?: string
 ) {
-  const enabledTypes = useMemo(
-    () => cardTypes.filter((ct) => ct.enabled !== false),
-    [cardTypes]
-  )
+  const enabledTypes = useMemo(() => cardTypes.filter((ct) => ct.enabled), [cardTypes])
   const [selectedId, setSelectedId] = useState('')
 
   useEffect(() => {
@@ -89,7 +86,6 @@ export function useEnabledCardTypes(
         : enabledTypes[0]?.id || ''
     setSelectedId(preferred)
     // 仅在弹窗打开或指定初始卡种变化时重置选项，避免卡种刷新抹掉用户正在填写的表单。
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active, preferredId])
 
   useEffect(() => {

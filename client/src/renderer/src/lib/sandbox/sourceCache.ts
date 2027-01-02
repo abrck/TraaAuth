@@ -1,5 +1,5 @@
-import { fetchAppFiles, readResourceFile, type ApiCallOptions } from '@/lib/api'
-import { discoverUiModulePaths, toRelativeResourcePath } from './pages'
+import { fetchAppFiles, type ApiCallOptions } from '@/lib/api'
+import { toRelativeResourcePath } from './pages'
 
 export interface SoftwareUiTree {
   entries: string[]
@@ -29,7 +29,7 @@ export async function loadSoftwareUiTree(
     return hit.promise
   }
   const promise = (async () => {
-    const snap = await fetchAppFiles(opts, softwareId, { index_only: true, include_ui: true })
+    const snap = await fetchAppFiles(opts, softwareId, { include_ui: true })
     const entries = Array.isArray(snap.entries) ? snap.entries : []
     const files: Record<string, string> = {}
 
@@ -39,20 +39,6 @@ export async function loadSoftwareUiTree(
           files[toRelativeResourcePath(softwareId, fullPath)] = text
         }
       }
-    } else {
-      const paths = discoverUiModulePaths(softwareId, entries)
-      await Promise.all(
-        paths.map(async (fullPath) => {
-          try {
-            const res = await readResourceFile(opts, softwareId, fullPath)
-            if (res.text !== undefined) {
-              files[toRelativeResourcePath(softwareId, fullPath)] = res.text
-            }
-          } catch {
-            // 忽略单个辅助文件读取失败，入口缺失会在编译阶段提示
-          }
-        })
-      )
     }
 
     return { entries, files, projectError: snap.project_error || null }

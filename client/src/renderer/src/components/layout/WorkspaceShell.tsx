@@ -151,7 +151,6 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
   useEffect(() => {
     const targets = new Set<string>(expandedSoftwareIds)
     if (activeSoftwareId) targets.add(activeSoftwareId)
-    if (softwareSettingsTargetId) targets.add(softwareSettingsTargetId)
     for (const id of targets) {
       const sw = apps.find((a) => a.id === id)
       if (!sw) continue
@@ -160,19 +159,12 @@ export function WorkspaceShell({ onRequestDisconnect }: { onRequestDisconnect: (
       scannedSigRef.current[id] = sig
       void scanSoftwarePages(sw)
     }
-  }, [
-    apps,
-    activeSoftwareId,
-    expandedSoftwareIds,
-    softwareSettingsTargetId,
-    uiSourcesRevision,
-    scanSoftwarePages
-  ])
+  }, [apps, activeSoftwareId, expandedSoftwareIds, uiSourcesRevision, scanSoftwarePages])
 
   const activeVisiblePages = useMemo(() => {
     if (!activeSoftware) return []
-    return (softwarePagesBySoftware[activeSoftware.id] || []).filter(
-      (p) => p.slug !== 'settings' && canSeeSoftwarePage(currentUser, p.perm)
+    return (softwarePagesBySoftware[activeSoftware.id] || []).filter((p) =>
+      canSeeSoftwarePage(currentUser, p.perm)
     )
   }, [activeSoftware, softwarePagesBySoftware, currentUser])
 

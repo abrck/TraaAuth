@@ -53,10 +53,8 @@ static const char* traa_detail_smbios_str(const unsigned char* base,
     for (unsigned char cur= 1; cur < idx && p < end; cur++) {
         while (p < end && *p)
             p++;
-        if (p >= end || !*p) {
-            if (++p >= end || !*p)
-                return NULL;
-        }
+        if (p >= end || ++p >= end || !*p)
+            return NULL;
     }
     return (p < end && *p) ? (const char*)p : NULL;
 }
@@ -138,7 +136,7 @@ static int traa_detail_win_reg_str(const char* subkey, const char* name,
         buf[sz]= '\0';
     return ok;
 }
-#else
+#elif !defined(__APPLE__) && !defined(__ANDROID__)
 static int traa_detail_read_line(const char* path, char* buf, size_t cap) {
     FILE* fp= fopen(path, "r");
     if (!fp)
@@ -171,7 +169,9 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
     if (!out)
         return 0;
     memset(out, 0, sizeof(*out));
+#if !defined(__APPLE__) && !defined(__ANDROID__)
     char raw[512];
+#endif
 
 #if defined(_WIN32)
     if (traa_detail_win_reg_str("SOFTWARE\\Microsoft\\Cryptography",
@@ -224,6 +224,7 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
     char prop[PROP_VALUE_MAX + 1];
     if (__system_property_get("ro.hardware", prop) > 0)
         traa_detail_hash_factor(prop, out->cpu);
+    crypto_wipe(prop, sizeof(prop));
 #elif defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__) ||   \
     defined(__DragonFly__)
     if (!traa_detail_sysctl_factor("kern.hostuuid", out->machine_guid) &&
@@ -243,14 +244,12 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
     if (fp) {
         char line[512];
         while (fgets(line, (int)sizeof(line), fp)) {
-            if (!out->cpu[0] && (!strncmp(line, "model name", 10) ||
-                                 !strncmp(line, "Hardware", 8) ||
-                                 !strncmp(line, "Processor", 9))) {
+            if (!strncmp(line, "model name", 10) ||
+                !strncmp(line, "Hardware", 8) ||
+                !strncmp(line, "Processor", 9)) {
                 char* col= strchr(line, ':');
-                if (col) {
-                    traa_detail_hash_factor(col + 1, out->cpu);
+                if (col && traa_detail_hash_factor(col + 1, out->cpu))
                     break;
-                }
             }
         }
         fclose(fp);
@@ -273,7 +272,9 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
 
     if (host_id && *host_id) {
         if (!traa_detail_hash_factor(host_id, out->machine_guid)) {
+#if !defined(__APPLE__) && !defined(__ANDROID__)
             crypto_wipe(raw, sizeof(raw));
+#endif
             return 0;
         }
     }
@@ -294,7 +295,9 @@ TRAA_API int traa_collect_device_profile(traa_device_profile* out,
         n= snprintf(comb, sizeof(comb), "v1:host:%s", host);
     }
     int ok= n > 0 && traa_hash_region(comb, (size_t)n, out->device_id);
+#if !defined(__APPLE__) && !defined(__ANDROID__)
     crypto_wipe(raw, sizeof(raw));
+#endif
     crypto_wipe(comb, sizeof(comb));
     return ok;
 }

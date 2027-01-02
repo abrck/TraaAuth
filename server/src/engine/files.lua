@@ -8,12 +8,11 @@ local env = require("infra.env")
 local schema = require("infra.schema")
 
 local files = {}
-local data_dir = fio.abspath(env.str("TRAAUTH_DATA", "data"))
 local max_resource = 8 * 1024 * 1024
 local uploads = {}
 
-local startswith = rawget(string, "startswith")
-local endswith = rawget(string, "endswith")
+local startswith = string.startswith
+local endswith = string.endswith
 
 local function hidden(name)
     local lower = name:lower()
@@ -100,9 +99,6 @@ function files.editable(path)
 end
 
 function files.protected(path)
-    if path == "/resources/" then
-        return true
-    end
     local id = files.owner(path)
     if not id then
         return false
@@ -128,9 +124,6 @@ function files.scan(directory)
     local paths, entries, sizes = {}, {}, {}
     local stamps = schema.map()
     local function visit(file, alias)
-        if fio.abspath(file) == data_dir then
-            return
-        end
         local stat = fio.lstat(file)
         if not stat then
             return
@@ -179,7 +172,7 @@ function files.indexed_file(path)
     end
     for pos in file:gmatch("()/") do
         local stat = fio.lstat(file:sub(1, pos - 1))
-        if not stat or not stat:is_dir() or fio.abspath(file:sub(1, pos - 1)) == data_dir then
+        if not stat or not stat:is_dir() then
             return {}
         end
     end
@@ -416,9 +409,6 @@ function files.upload_cancel(id)
 end
 
 function files.upload_receive(id, request, validator)
-    if not id then
-        return nil, 403, "请先进入软件"
-    end
     local path, size, offset = request.path, request.size, request.offset
     if type(path) ~= "string" then
         return nil, 400, "文件路径无效"

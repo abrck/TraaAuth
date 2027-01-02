@@ -54,7 +54,7 @@ function sessions.touch(ctx, slot, live, lease_timeout, verify_interval)
     ctx.live.set("recent_card:" .. info.license .. ":" .. info.id, key, lease_timeout + 300)
 end
 
-function sessions.record(ctx, secret, id, device, lease_timeout, verify_interval, expires, owner)
+local function record(ctx, secret, id, device, lease_timeout, verify_interval, expires, owner)
     local session_id = ctx.random():sub(1, 16)
     local slot = SESS_PREFIX .. id .. "." .. session_id
     local info = {
@@ -81,7 +81,7 @@ local function start_session(ctx, id, device, expires, owner)
     local secret = ctx.random()
     local lease_timeout = timeout(ctx)
     local _, slot =
-        sessions.record(ctx, secret, id, device, lease_timeout, interval(ctx), expires, owner)
+        record(ctx, secret, id, device, lease_timeout, interval(ctx), expires, owner)
     return {
         session = slot .. "." .. secret,
         expires = expires,
@@ -150,7 +150,7 @@ local function try_check(ctx)
     return (validate_session_entitlement(ctx, live, card, ct, owner_user, false))
 end
 
-function sessions.finish(ctx, info, status)
+local function finish(ctx, info, status)
     ctx.notify(info.id)
     info.status, info.ended = status, ctx.now
     ctx.live.set("recent:" .. info.id, info, math.max(1, info.deadline + 300 - ctx.now))
@@ -167,7 +167,7 @@ local function invalidate_prefix(ctx, prefix, device, owner)
             local ok_dev = not device or info.device == device
             local ok_owner = not owner or info.owner == owner
             if ok_dev and ok_owner then
-                sessions.finish(ctx, info, "offline")
+                finish(ctx, info, "offline")
                 if slots then
                     slots[#slots + 1] = info.slot
                 end
@@ -333,21 +333,21 @@ local function disconnect(ctx)
     if not live or live.info.id ~= id then
         ctx.reject(409, "会话已结束")
     end
-    sessions.finish(ctx, info, "disconnected")
+    finish(ctx, info, "disconnected")
     ctx.live.delete(info.slot)
     return { closed = true }
 end
 
 local function logout(ctx)
     local slot, live = valid_session(ctx)
-    sessions.finish(ctx, live.info, "logout")
+    finish(ctx, live.info, "logout")
     ctx.live.delete(slot)
     return { logged_out = true }
 end
 
 local function close_session(ctx)
     local slot, live = valid_session(ctx)
-    sessions.finish(ctx, live.info, "offline")
+    finish(ctx, live.info, "offline")
     ctx.live.delete(slot)
     return { closed = true }
 end

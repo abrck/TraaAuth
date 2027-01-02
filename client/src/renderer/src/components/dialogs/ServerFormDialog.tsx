@@ -105,7 +105,6 @@ export function ServerFormDialog({
     return () => {
       cancelled = true
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, editing])
 
   const handleSubmit = async (e: React.FormEvent) => {

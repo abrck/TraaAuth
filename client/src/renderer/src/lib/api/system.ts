@@ -19,18 +19,14 @@ export async function saveSystemBrand(
 
 export async function fetchServerLogs(
   opts: ApiCallOptions,
-  params?: { after?: number; started?: number }
-): Promise<{ started?: number; first?: number; items: ServerLogItem[] }> {
-  const data = await apiRequest<{ started?: number; first?: number; items?: ServerLogItem[] }>(
-    opts,
-    {
-      method: 'GET',
-      path: '/api/system/logs',
-      query: params
-    }
-  )
+  params?: { after?: number }
+): Promise<{ first?: number; items: ServerLogItem[] }> {
+  const data = await apiRequest<{ first?: number; items?: ServerLogItem[] }>(opts, {
+    method: 'GET',
+    path: '/api/system/logs',
+    query: params
+  })
   return {
-    started: data.started,
     first: data.first,
     items: Array.isArray(data.items) ? data.items : []
   }

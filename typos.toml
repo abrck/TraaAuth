@@ -8,7 +8,7 @@ extend-exclude = [
     "*.svg",
     "*.ico",
     "*.zip",
-    "sdk/c/include/**",
+    "sdk/c/include/traaauth/vendor/**",
 ]
 
 [default]

@@ -141,7 +141,6 @@ export function CardTypeDialog({
     try {
       const payload: Record<string, unknown> = {
         name: trimmed,
-        enabled: editing ? editing.enabled !== false : true,
         seat_mode: form.seat_mode,
         require_user: form.require_user,
         entitlements: finalEntitlements

@@ -46,7 +46,7 @@ export function CardTypeIssueFields({
   value: IssueCardChoice
   onChange: (next: IssueCardChoice) => void
 }) {
-  const enabledTypes = cardTypes.filter((ct) => ct.enabled !== false)
+  const enabledTypes = cardTypes.filter((ct) => ct.enabled)
   const selected = enabledTypes.find((ct) => ct.id === value.card_type_id) || null
 
   if (enabledTypes.length === 0) {

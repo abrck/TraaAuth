@@ -212,7 +212,7 @@ export function AccountTab({ onRequestDisconnect }: { onRequestDisconnect: () =>
 
   return (
     <div className="flex flex-col gap-6">
-      <div className="flex items-center justify-between gap-3">
+      <div className="flex items-center justify-between gap-3 pr-10">
         <h2 className="text-sm font-semibold">我的账户</h2>
         <Button
           size="xs"

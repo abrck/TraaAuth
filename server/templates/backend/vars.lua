@@ -115,7 +115,7 @@ function vars.set(ctx)
     if not existing and #load_all_vars(ctx) >= MAX_VARS then
         ctx.reject(409, "环境变量数量已达上限（" .. MAX_VARS .. "）")
     end
-    local enabled = existing and (existing.enabled ~= false) or true
+    local enabled = not existing or existing.enabled ~= false
     if input.enabled ~= nil then
         if type(input.enabled) ~= "boolean" then
             ctx.reject(400, "启用状态无效")

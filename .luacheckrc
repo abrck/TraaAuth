@@ -1,15 +1,21 @@
 stds.tarantool = {
     read_globals = {
+        box = { other_fields = true },
         utf8 = { other_fields = true },
         table = { fields = { copy = {} } },
-        string = { fields = { hex = {}, fromhex = {} } },
+        string = {
+            fields = {
+                hex = {},
+                fromhex = {},
+                startswith = {},
+                endswith = {},
+                strip = {},
+            },
+        },
     },
 }
 std = "luajit+tarantool"
 
-globals = { "box", "_TARANTOOL", "tonumber64" }
-
 exclude_files = {
     "**/.rocks/**",
-    "**/.git/**",
 }

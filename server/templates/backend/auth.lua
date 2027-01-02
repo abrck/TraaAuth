@@ -27,7 +27,7 @@ end
 
 local function activate_and_start(ctx, id, card, device, owner, factors, role, preloaded_ct)
     local mode = card.seat_mode
-    local limit = devices.limit(ctx, card)
+    local limit = devices.limit(card)
     local bound_device = device
     local dirty = false
 
@@ -71,7 +71,7 @@ local function activate_and_start(ctx, id, card, device, owner, factors, role, p
     reply.license_id = id
     reply.card_type_id = card.card_type_id
     reply.seat_mode = mode
-    reply.entitlements = entitlement.resolve_entitlements(ctx, card, nil, preloaded_ct)
+    reply.entitlements = entitlement.resolve_entitlements(ctx, card, nil, preloaded_ct or false)
     if owner then
         reply.owner = owner
     end
@@ -173,9 +173,6 @@ local function unbind(ctx)
         local _, live, live_card = sessions.check(ctx)
         id = live.info.license
         card = live_card
-        if not id or not card then
-            ctx.reject(403, "当前会话没有绑定设备")
-        end
         if ctx.input.device ~= nil then
             target_device = match_bound_device(ctx, card, ctx.input.device)
         else

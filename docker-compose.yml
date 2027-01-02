@@ -6,21 +6,12 @@ services:
     image: ${TRAAUTH_IMAGE:-ghcr.io/abrck/traaauth:latest}
     container_name: ${TRAAUTH_CONTAINER:-traaauth}
     restart: unless-stopped
-    working_dir: /work
-    entrypoint: ["env", "-u", "TT_INSTANCE_NAME", "-u", "TT_CONFIG", "tarantool", "init.lua"]
     ports:
       # 管理端 API 与同源 WebUI（默认仅监听本机回环；公网请通过反代 TLS 暴露）
       - "${TRAAUTH_BIND:-127.0.0.1}:${TRAAUTH_PORT:-8080}:8080"
       # 终端公开授权与实时信道（/api/realtime）
       - "${TRAAUTH_PUBLIC_BIND:-0.0.0.0}:${TRAAUTH_PUBLIC_PORT:-8081}:8081"
     environment:
-      TRAAUTH_HOST: "0.0.0.0"
-      TRAAUTH_PORT: "8080"
-      TRAAUTH_PUBLIC_HOST: "0.0.0.0"
-      TRAAUTH_PUBLIC_PORT: "8081"
-      TRAAUTH_DATA: "/data"
-      LUA_PATH: "/work/.rocks/share/tarantool/?.lua;;"
-      LUA_CPATH: "/work/.rocks/lib/tarantool/?.so;;"
       # 首次启动可选自动创建超级管理员（推荐用 TRAAUTH_ADMIN_PASS_FILE 或使用启动日志中的一次性 Setup Token）
       TRAAUTH_ADMIN_USER: "${TRAAUTH_ADMIN_USER:-}"
       TRAAUTH_ADMIN_PASS: "${TRAAUTH_ADMIN_PASS:-}"
@@ -46,16 +37,6 @@ services:
       nofile:
         soft: 65536
         hard: 65536
-    healthcheck:
-      test:
-        [
-          "CMD-SHELL",
-          "curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8081/health && curl -fsS --max-time 3 -o /dev/null http://127.0.0.1:8080/health",
-        ]
-      interval: 15s
-      timeout: 10s
-      retries: 3
-      start_period: 5s
 
 volumes:
   traaauth_data:

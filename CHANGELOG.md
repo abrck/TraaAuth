@@ -71,7 +71,7 @@
 
 ### 纯在线防破解与原生索引升级
 
-- **纯在线防破解体系（详见 [ADR-0005](docs/adr/0005-online-anti-crack-and-reliability-primitives.md)）**：
+- **纯在线防破解体系**：
   - 新增可编辑模板模块 `backend/shield.lua`，提供加权模糊硬件指纹匹配（`fuzzy_device_threshold`）、VM/调试器/Hook 环境风控信号（`block_vm` / `block_debugger`）、心跳远程完整性校验（`require_attestation` + `attest_secret` / `attest_digests`，支持 `disconnect` 踢下线与 `degrade` 静默标脏）。
   - 宿主运行时新增 `ctx.hmac_sha256` 与 `ctx.live.delete(key, on_reject?)`；管理模板「软件设置」与「设备」同步集成安全策略表单与会话标脏（`tainted`）状态展示。
   - C11 SDK 在 `traaauth/crypto.h` 提供内存擦除、密钥掩码拆片、内存段 SHA-256、HMAC-SHA256，在 `traaauth/fingerprint.h` 提供跨平台硬件指纹采集（`traa_login` 自动采集或通过 `.profile` 传入），并新增 `cfg.on_attest`/`cfg.on_attest_range` 回调及 `examples/shield.c`。
@@ -79,18 +79,18 @@
 
 ### 统一身份与授权模型重构（破坏性变更）
 
-- **单一授权真源与正交策略配置（详见 [ADR-0004](docs/adr/0004-unified-identity-and-entitlement-model.md)）**：废弃分裂的 `auth_mode`（`license`/`account`/`hybrid`）、`free_mode`、`verify_device`、`allow_register`、`register_require_key` 与双套授权实体，统一为 `User`（纯身份）`1 ── 0..N` `License`（唯一授权、设备与会话载体）；`config.lua` 收敛为单选项 `auth_mode`（`key`/`password`/`mixed`）与 `register_policy`（`open`/`disabled`/`require_key`），设备与同时在线席位上传统一由卡种 `max_devices`（`0` 为不限设备）控制。
+- **单一授权真源与正交策略配置**：废弃分裂的 `auth_mode`（`license`/`account`/`hybrid`）、`free_mode`、`verify_device`、`allow_register`、`register_require_key` 与双套授权实体，统一为 `User`（纯身份）`1 ── 0..N` `License`（唯一授权、设备与会话载体）；`config.lua` 收敛为单选项 `auth_mode`（`key`/`password`/`mixed`）与 `register_policy`（`open`/`disabled`/`require_key`），设备与同时在线席位上传统一由卡种 `max_devices`（`0` 为不限设备）控制。
 - **AuthN / AuthZ 分离与反白嫖同规格续期**：新增 `public.authenticate` 签发 5 分钟短效 `auth_token` 供预登录自助操作，`public.login` 专注实时会话租约签发；废弃 `public.redeem`，拆分为 `claim_license`（独立认领）与严格校验规格一致的 `renew_license`（源卡标记 `renewed`），新增 `unbind` 支持预登录解绑；管理侧新增 `user_detail` 与卡密 `owner` 归属字段并移除 `user_freeze`/`user_thaw`/`user_unbind`。
 - **防爆破与注册限流原语**：宿主运行时 `ctx.live.set(key, val, ttl, on_reject?)` 支持 `4xx` 拒绝回滚后保留临时计数状态，模板默认启用按用户名防爆破锁定（300 秒内 8 次失败锁 300 秒）与按 IP 注册限流（3600 秒限 10 次）。
 
 ### v2 架构升级与破坏性变更
 
-- **RESTful 管理 API 迁移（破坏性变更）**：移除单一路由 `POST /api/manage` 与隐式作用域头 `X-Traaauth-Software`，按资源领域拆分为 `server/src/routes/{auth,system,apps,files}.lua`（`/api/auth/*`、`/api/system/*`、`/api/apps/*`、`/api/apps/:id/invoke/:action`、`/api/apps/:id/files/*`），软件作用域由 URL 路径 `:id` 显式表达，乐观锁通过 `revision` 参数或 `X-TraaAuth-Revision` 请求头传递。桌面端、WebUI 与外部自动化调用脚本需同步切换至 v2 路由（公开终端协议 `traaauth/3` 保持兼容）。详见 [ADR-0002](docs/adr/0002-restful-management-api-and-declarative-permissions.md)。
+- **RESTful 管理 API 迁移（破坏性变更）**：移除单一路由 `POST /api/manage` 与隐式作用域头 `X-Traaauth-Software`，按资源领域拆分为 `server/src/routes/{auth,system,apps,files}.lua`（`/api/auth/*`、`/api/system/*`、`/api/apps/*`、`/api/apps/:id/invoke/:action`、`/api/apps/:id/files/*`），软件作用域由 URL 路径 `:id` 显式表达，乐观锁通过 `revision` 参数或 `X-TraaAuth-Revision` 请求头传递。桌面端、WebUI 与外部自动化调用脚本需同步切换至 v2 路由（公开终端协议 `traaauth/3` 保持兼容）。
 - **声明式动作权限（破坏性变更）**：服务端核心移除管理动作硬编码权限表，改为读取每款软件 `backend/main.lua` 导出的 `permissions` 表（默认拒绝未声明动作，支持 `"public"`、`"owner"`、单项能力、`"licenses_or_sessions"` 与能力数组）。已有软件升级前须在 `backend/main.lua` 中导出 `permissions`。
 - **单文件软件配置（破坏性变更）**：新软件模板将原 `config/settings.lua` 与 `config/policy.lua` 合并为项目根目录单一 `config.lua`（导出 `defaults`、`settings`、`before_manage`）。已有软件升级前须同步合并为 `config.lua`。
 - **服务端核心模块收拢**：移除多层透传模块 `core/management.lua`、`core/workspace.lua`、`core/tree.lua`、`core/files.lua`、`core/uploads.lua`、`core/workbench.lua`，重组为职责清晰的文件原语 `core/fs.lua` 与项目热加载管理 `core/projects.lua`。
-- **前端统一宿主适配器与模块化拆解**：引入 `HostAdapter`（`client/src/renderer/src/host/{types,desktopHost,webHost}.ts`）消除业务层散落的桌面/Web 分支（见 [ADR-0003](docs/adr/0003-unified-host-adapter-for-electron-and-web.md)）；将单体 `api.ts`、`softwarePages.ts`、`ResourceWorkspacePage.tsx` 与主进程拆分为 `lib/api/*`、`lib/sandbox/*`、`pages/software/resources/*`、`main/{index,storage,httpProxy}.ts`。
-- **开源工程标准化**：根目录新增一键启动 `docker-compose.yml`、安全漏洞披露政策 `SECURITY.md`、GitHub Issue/PR 模板、软件作者[可编辑开发手册](docs/EDITING-GUIDE.md)与三篇架构决策记录（`docs/adr/`）；精简 `AGENTS.md` 并扩展 `Makefile` 常用目标（`build-web`、`compose-up`、`compose-down`）。
+- **前端统一宿主适配器与模块化拆解**：引入 `HostAdapter`（`client/src/renderer/src/host/{types,desktopHost,webHost}.ts`）消除业务层散落的桌面/Web 分支；将单体 `api.ts`、`softwarePages.ts`、`ResourceWorkspacePage.tsx` 与主进程拆分为 `lib/api/*`、`lib/sandbox/*`、`pages/software/resources/*`、`main/{index,storage,httpProxy}.ts`。
+- **开源工程标准化**：根目录新增一键启动 `docker-compose.yml`、安全漏洞披露政策 `SECURITY.md`、GitHub Issue/PR 模板、软件作者[可编辑开发手册](docs/editing.md)与架构决策记录；精简 `AGENTS.md` 并扩展 `Makefile` 常用目标（`build-web`、`compose-up`、`compose-down`）。
 
 ### 精细化功能升级与冗余移除
 
@@ -135,7 +135,7 @@
 ### 升级前必读
 
 - 桌面端统一使用原生窗口。已移除 Web、Tauri、Svelte、PWA 和移动端入口。
-- 终端统一使用 TraaAuth/3。服务端、代理、软件业务和 C11、Lua 终端需要[配套升级](server/README.md#升级前检查数据和客户端)。
+- 终端统一使用 TraaAuth/3。服务端、代理、软件业务和 C11、Lua 终端需要[配套升级](docs/deploy.md#backup-restore--upgrade)。
 - 管理接口使用 `traaauth/2`。读取资源必须回显 `path`，按软件查询列表必须回显 `software` 并仅返回当前软件。主工作台、软件和维护窗口统一请求 `runtime_config`。每个页面必须声明非空 `group`，每页概览响应必须包含 `today`、`start_day`、`end_day` 和 `offset`。
 - 本版不支持原有数据库格式或目录布局。请先保留完整停服备份，在独立目录使用空库或同版备份验证，客户端与服务端配套切换。
 - 每条连接占用一个会话名额。`max_sessions` 控制并发，`max_devices` 控制设备绑定。关闭设备校验仍受并发上限约束。

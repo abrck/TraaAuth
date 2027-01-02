@@ -163,5 +163,4 @@ export interface SoftwarePageMeta {
   icon: string
   order: number
   perm?: PermissionCapability | 'licenses_or_sessions'
-  description?: string
 }

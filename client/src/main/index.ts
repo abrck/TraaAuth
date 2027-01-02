@@ -253,20 +253,10 @@ function registerIpc(): void {
     performHttpRequest(options)
   )
 
-  ipcMain.handle('traa:window-control', (_event, action: string) => {
-    if (!mainWindow) return { maximized: false }
-    if (action === 'minimize') {
-      mainWindow.minimize()
-    } else if (action === 'toggle-maximize') {
-      if (mainWindow.isMaximized()) mainWindow.unmaximize()
-      else mainWindow.maximize()
-    } else if (action === 'close') {
-      mainWindow.close()
-    } else if (action === 'force-close') {
-      allowForceClose = true
-      mainWindow.close()
-    }
-    return { maximized: mainWindow?.isMaximized() ?? false }
+  ipcMain.handle('traa:force-close', () => {
+    if (!mainWindow) return
+    allowForceClose = true
+    mainWindow.close()
   })
 
   ipcMain.handle('traa:set-window-mode', (_event, mode: 'login' | 'workspace') => {

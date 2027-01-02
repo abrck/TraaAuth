@@ -19,7 +19,6 @@ export class ApiError extends Error {
 }
 
 export function getApiErrorMessage(err: unknown, fallback: string): string {
-  if (err instanceof ApiError && err.message) return err.message
   if (err instanceof Error && err.message) return err.message
   return fallback
 }

@@ -1,4 +1,4 @@
-# 基础镜像固定到同一 RepoDigest；升级时同步 run-container.sh 与 docs/RELEASE.md。
+# 基础镜像固定到同一 RepoDigest；升级时同步 run-container.sh 与 docs/developing.md。
 FROM node:22-slim AS web-builder
 WORKDIR /build/client
 ENV ELECTRON_SKIP_BINARY_DOWNLOAD=1

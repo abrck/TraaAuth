@@ -15,7 +15,7 @@ import {
 import { Button } from '@/components/ui/button'
 import { Spinner } from '@/components/ui/spinner'
 import { cn } from '@/lib/utils'
-import { getApiErrorMessage, managementPortFromUrl } from '@/lib/api'
+import { getApiErrorMessage } from '@/lib/api'
 import { toRelativeResourcePath } from '@/lib/sandbox/pages'
 import { clearSoftwareUiCache, loadSoftwareUiTree } from '@/lib/sandbox/sourceCache'
 import { handleSandboxRpc, type ConfirmRequest } from './sandbox/rpcHandler'
@@ -59,7 +59,6 @@ export function SoftwarePageView({
 }) {
   const dark = useAppStore(selectEffectiveDark)
   const {
-    serverUrl,
     currentUser,
     pageFilters,
     uiSourcesRevision,
@@ -70,13 +69,11 @@ export function SoftwarePageView({
     setSoftwarePage,
     setPageFilter,
     openSettings,
-    openSoftwareSettings,
     navigateBack,
     navigateForward,
     runWithDraftGuard
   } = useAppStore(
     useShallow((s) => ({
-      serverUrl: s.serverUrl,
       currentUser: s.currentUser,
       pageFilters: s.pageFilters,
       uiSourcesRevision: s.uiSourcesRevision,
@@ -87,7 +84,6 @@ export function SoftwarePageView({
       setSoftwarePage: s.setSoftwarePage,
       setPageFilter: s.setPageFilter,
       openSettings: s.openSettings,
-      openSoftwareSettings: s.openSoftwareSettings,
       navigateBack: s.navigateBack,
       navigateForward: s.navigateForward,
       runWithDraftGuard: s.runWithDraftGuard
@@ -144,7 +140,6 @@ export function SoftwarePageView({
   const bootShellHtml = useMemo(
     () => (sandboxRuntime ? sandboxRuntime.buildSandboxBootShell(channelId, dark) : ''),
     // 主题切换由 postMessage 实时同步，不重载引导壳
-    // eslint-disable-next-line react-hooks/exhaustive-deps
     [sandboxRuntime, channelId]
   )
 
@@ -206,7 +201,6 @@ export function SoftwarePageView({
   const bundle = useMemo<{ code?: string; compileError?: string } | null>(() => {
     if (!mergedFiles || !sandboxRuntime) return null
     return sandboxRuntime.compileUiBundle(entryRelPath, mergedFiles, ++mountSeqRef.current)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mergedFiles, sandboxRuntime, entryRelPath, channelId, refreshKey])
 
   // 沙箱就绪后将编译好的模块表推送挂载（热刷新 < 5ms，无白屏）
@@ -224,13 +218,10 @@ export function SoftwarePageView({
         software: app,
         permissions,
         filters: currentFilters,
-        serverUrl,
-        managementPort: managementPortFromUrl(serverUrl),
         dark
       },
       '*'
     )
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [sandboxReady, bundle?.code, entryRelPath, channelId])
 
   useEffect(() => {
@@ -248,13 +239,11 @@ export function SoftwarePageView({
         type: 'context-update',
         software: app,
         permissions,
-        filters: currentFilters,
-        serverUrl,
-        managementPort: managementPortFromUrl(serverUrl)
+        filters: currentFilters
       },
       '*'
     )
-  }, [app, permissions, currentFilters, serverUrl, sandboxReady, channelId])
+  }, [app, permissions, currentFilters, sandboxReady, channelId])
 
   useEffect(() => {
     const onMessage = async (event: MessageEvent) => {
@@ -294,8 +283,7 @@ export function SoftwarePageView({
             removeAppSummary,
             setSoftwarePage,
             setPageFilter,
-            openResourceAt,
-            openSoftwareSettings
+            openResourceAt
           }
         )
         reply(result)
@@ -319,7 +307,6 @@ export function SoftwarePageView({
     setPageFilter,
     openResourceAt,
     openSettings,
-    openSoftwareSettings,
     navigateBack,
     navigateForward,
     runWithDraftGuard

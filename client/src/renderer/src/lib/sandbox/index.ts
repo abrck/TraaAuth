@@ -1,7 +1,6 @@
 export {
   buildSoftwareNavItems,
   discoverSoftwarePagePaths,
-  discoverUiModulePaths,
   extractSoftwarePages,
   isSoftwarePageFile,
   isUiSourceFile,

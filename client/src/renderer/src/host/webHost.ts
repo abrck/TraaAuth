@@ -9,11 +9,9 @@ import type { HostAdapter, HostStartupInfo, OpenFileOptions, SaveFileOptions } f
 import { DEFAULT_HTTP_TIMEOUT_MS, DEFAULT_MAX_FILE_BYTES } from '@shared/url'
 import { base64ToBytes, bytesToBase64 } from '@/lib/format'
 
-declare const __APP_VERSION__: string | undefined
+declare const __APP_VERSION__: string
 
 export const WEB_PREFS_STORAGE_KEY = 'traaauth:web-preferences:v1'
-
-const DEFAULT_WEB_VERSION = typeof __APP_VERSION__ !== 'undefined' ? __APP_VERSION__ : '0.4.0'
 
 function detectSystemDark(): boolean {
   if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
@@ -133,7 +131,7 @@ function browserSaveFile(opts: SaveFileOptions): Promise<SaveFileResult> {
   }
 }
 
-export function createWebHost(appVersion = DEFAULT_WEB_VERSION): HostAdapter {
+export function createWebHost(appVersion = __APP_VERSION__): HostAdapter {
   let hasUnsaved = false
   const handleBeforeUnload = (event: BeforeUnloadEvent): void => {
     event.preventDefault()
@@ -195,12 +193,11 @@ export function createWebHost(appVersion = DEFAULT_WEB_VERSION): HostAdapter {
     },
 
     window: {
-      control: async () => ({ maximized: false }),
+      forceClose: async () => undefined,
       setMode: async () => undefined,
       setUnsaved: async (dirty: boolean) => {
-        const nextDirty = Boolean(dirty)
-        if (nextDirty === hasUnsaved) return
-        hasUnsaved = nextDirty
+        if (dirty === hasUnsaved) return
+        hasUnsaved = dirty
         if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return
         if (hasUnsaved) {
           window.addEventListener('beforeunload', handleBeforeUnload)

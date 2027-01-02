@@ -25,7 +25,7 @@ for file in "${sdk[@]}"; do
 done
 cp --parents -- "${sdk[@]}" "$stage/TraaAuth"
 # 只在完整仓库中提供依赖服务端测试目录的操作步骤。
-sed -i '/^真实服务端联调/,$d' "$stage/TraaAuth/sdk/c/README.md"
+sed -i '/^## Live Server Integration/,$d' "$stage/TraaAuth/sdk/c/README.md"
 cp docker-compose.yml "$stage/docker-compose.yml"
 cp .env.example "$stage/env.example"
 if [[ -n $release_tag ]]; then

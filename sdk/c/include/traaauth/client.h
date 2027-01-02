@@ -234,7 +234,7 @@ static int traa_detail_parse_response(const char* msg, int msg_len,
         }
         return TRAA_OK;
     }
-    if (code < 400 || code > 599)
+    if (code < 400)
         return TRAA_VERIFY;
     if (detail) {
         if (traa_detail_json_obj_str(msg, msg_len, "error", detail,
@@ -265,7 +265,7 @@ static int traa_detail_handshake(traa_client* c, const char* action,
     mjson_printf(traa_detail_jbuf_fn, &jb,
                  "{\"version\":3,\"id\":%Q,\"action\":%Q,\"input\":%s}",
                  c->cfg.app_id, action, input_json);
-    if (jb.err || !jb.ptr) {
+    if (jb.err) {
         traa_detail_jbuf_wipe_free(&jb);
         return TRAA_SYSTEM;
     }
@@ -308,7 +308,7 @@ static int traa_detail_handshake(traa_client* c, const char* action,
     }
     TRAA_FREE(cipher);
     TRAA_FREE(body_b64);
-    if (!keys_ok || env.err || !env.ptr) {
+    if (!keys_ok || env.err) {
         traa_detail_jbuf_free(&env);
         return TRAA_SYSTEM;
     }
@@ -374,14 +374,14 @@ static int traa_detail_send_req(traa_client* c, const char* action,
                                 long long until) {
     if (!traa_authorized(c))
         return TRAA_SESSION;
-    if (!input_json || strlen(input_json) > 16384)
+    if (strlen(input_json) > 16384)
         return TRAA_INVALID;
     traa_detail_jbuf jb;
     traa_detail_jbuf_init(&jb);
     mjson_printf(traa_detail_jbuf_fn, &jb,
                  "{\"id\":%d,\"action\":%Q,\"input\":%s}", id, action,
                  input_json);
-    if (jb.err || !jb.ptr) {
+    if (jb.err) {
         traa_detail_jbuf_free(&jb);
         return TRAA_SYSTEM;
     }
@@ -697,6 +697,20 @@ TRAA_API traa_client* traa_create(const traa_config* cfg, int* err_out) {
             *err_out= TRAA_INVALID;
         return NULL;
     }
+    char norm_url[300], tmp_host[256], tmp_port[16], tmp_hdr[280];
+    size_t ulen_raw= path ? (size_t)(path - cfg->url) : strlen(cfg->url);
+    if (ulen_raw >= sizeof(norm_url)) {
+        if (err_out)
+            *err_out= TRAA_INVALID;
+        return NULL;
+    }
+    memcpy(norm_url, cfg->url, ulen_raw);
+    norm_url[ulen_raw]= '\0';
+    if (!traa_detail_parse_http_origin(norm_url, tmp_host, tmp_port, tmp_hdr)) {
+        if (err_out)
+            *err_out= TRAA_INVALID;
+        return NULL;
+    }
     traa_client* c= (traa_client*)TRAA_MALLOC(sizeof(*c));
     if (!c) {
         if (err_out)
@@ -760,6 +774,7 @@ TRAA_API int traa_logout(traa_client* c) {
         rc= TRAA_SESSION;
     } else if (c->had_session) {
         rc= traa_detail_a32_load(&c->stop_code);
+        traa_detail_tls_err.text[0]= '\0';
     }
     traa_detail_stop(c, rc);
     traa_detail_join_worker(c);
@@ -840,7 +855,7 @@ TRAA_API int traa_login(traa_client* c, const traa_login_opts* opts) {
             mjson_printf(traa_detail_jbuf_fn, &jb, "}");
     }
     mjson_printf(traa_detail_jbuf_fn, &jb, "}");
-    if (jb.err || !jb.ptr) {
+    if (jb.err) {
         traa_detail_jbuf_wipe_free(&jb);
         return traa_detail_finish_front(c, TRAA_SYSTEM);
     }
@@ -853,7 +868,7 @@ static int traa_detail_validate_call_input(const char** json_io) {
     if (!*json_io)
         *json_io= "{}";
     size_t jlen= strlen(*json_io);
-    return traa_detail_json_valid_object(*json_io, jlen) &&
+    return jlen <= 16384 && traa_detail_json_valid_object(*json_io, jlen) &&
            traa_detail_json_find_last(*json_io, (int)jlen, "session", NULL,
                                       NULL) == MJSON_TOK_INVALID;
 }
@@ -883,15 +898,9 @@ TRAA_API int traa_authenticate(traa_client* c, const traa_auth_opts* opts,
         return traa_detail_finish_front(c, TRAA_INVALID);
     traa_detail_jbuf jb;
     traa_detail_jbuf_init(&jb);
-    if (opts->device && *opts->device)
-        mjson_printf(traa_detail_jbuf_fn, &jb,
-                     "{\"username\":%Q,\"password\":%Q,\"device\":%Q}",
-                     opts->username, opts->password, opts->device);
-    else
-        mjson_printf(traa_detail_jbuf_fn, &jb,
-                     "{\"username\":%Q,\"password\":%Q}", opts->username,
-                     opts->password);
-    if (jb.err || !jb.ptr) {
+    mjson_printf(traa_detail_jbuf_fn, &jb, "{\"username\":%Q,\"password\":%Q}",
+                 opts->username, opts->password);
+    if (jb.err) {
         traa_detail_jbuf_wipe_free(&jb);
         return traa_detail_finish_front(c, TRAA_SYSTEM);
     }
@@ -931,7 +940,7 @@ TRAA_API int traa_get_vars(traa_client* c, const char* key, char** json_out) {
     traa_detail_jbuf jb;
     traa_detail_jbuf_init(&jb);
     mjson_printf(traa_detail_jbuf_fn, &jb, "{\"key\":%Q}", key);
-    if (jb.err || !jb.ptr) {
+    if (jb.err) {
         traa_detail_jbuf_free(&jb);
         return traa_detail_finish_front(c, TRAA_SYSTEM);
     }

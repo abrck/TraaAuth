@@ -1,16 +1,10 @@
 #define TRAAAUTH_IMPLEMENTATION
+#define TRAA_TEST_MOCK_SERVER
+/* clang-format off */
 #include "traaauth.h"
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <pthread.h>
-#include <signal.h>
+#include "test_server.h"
+/* clang-format on */
 #include <stdio.h>
-#include <sys/socket.h>
-#include <time.h>
-#include <unistd.h>
-#ifndef MSG_NOSIGNAL
-#define MSG_NOSIGNAL 0
-#endif
 
 #define CHECK(v)                                                               \
     do {                                                                       \
@@ -52,162 +46,32 @@ static void barrier_destroy(test_barrier* b) {
 }
 
 enum { THREADS= 8, ROUNDS= 16 };
-static traa_detail_a32 stop_server, saw_confirm, connections;
+static traa_detail_a32 stop_server, saw_confirm;
+static int connections;
 static int listen_fd;
 static unsigned char signer_sk[64], signer_pub[32];
 static unsigned char receiver_sk[32], receiver_pub[32];
 static traa_client* client;
 static test_barrier barrier;
-static traa_detail_a32 stops, stop_reason;
-static int failures;
-
-static void sleep_ms(long ms) {
-    struct timespec w= {ms / 1000, (ms % 1000) * 1000000L};
-    nanosleep(&w, NULL);
-}
-static int read_all(int fd, unsigned char* p, size_t n) {
-    while (n) {
-        ssize_t g= read(fd, p, n);
-        if (g <= 0)
-            return 0;
-        p+= g;
-        n-= (size_t)g;
-    }
-    return 1;
-}
-static int write_all(int fd, const void* d, size_t n) {
-    const unsigned char* p= (const unsigned char*)d;
-    while (n) {
-        ssize_t s= send(fd, p, n, MSG_NOSIGNAL);
-        if (s <= 0)
-            return 0;
-        p+= s;
-        n-= (size_t)s;
-    }
-    return 1;
-}
-static int send_frame(int fd, traa_detail_wire* w, int sealed,
-                      const char* json) {
-    size_t n= strlen(json), len= n + (sealed ? 16 : 0);
-    unsigned char* buf= (unsigned char*)malloc(4 + len);
-    CHECK(buf);
-    traa_detail_put_be32(buf, (uint32_t)len);
-    memcpy(buf + 4, json, n);
-    int ok= (!sealed || traa_detail_wire_cipher(w, 1, 1, buf + 4, n)) &&
-            write_all(fd, buf, 4 + len);
-    free(buf);
-    return ok;
-}
-static char* recv_frame(int fd, traa_detail_wire* w, int sealed) {
-    unsigned char h[4];
-    if (!read_all(fd, h, 4))
-        return NULL;
-    size_t len= traa_detail_be32(h);
-    if (!len || len > TRAA_DETAIL_FRAME_MAX || (sealed && len <= 16))
-        return NULL;
-    unsigned char* buf= (unsigned char*)malloc(len + 1);
-    if (!buf || !read_all(fd, buf, len)) {
-        free(buf);
-        return NULL;
-    }
-    if (sealed) {
-        len-= 16;
-        if (!traa_detail_wire_cipher(w, 0, 0, buf, len)) {
-            free(buf);
-            return NULL;
-        }
-    }
-    buf[len]= '\0';
-    return (char*)buf;
-}
+static traa_detail_a32 stops, stop_reason, failures;
 
 static void serve(int fd) {
     traa_detail_wire wire;
-    memset(&wire, 0, sizeof(wire));
-    char hdr[1024];
-    size_t sz= 0;
-    while (sz + 1 < sizeof(hdr)) {
-        unsigned char c;
-        if (!read_all(fd, &c, 1))
-            return;
-        hdr[sz++]= (char)c;
-        if (sz >= 4 && !memcmp(hdr + sz - 4, "\r\n\r\n", 4))
-            break;
-    }
-    static const char up[]=
-        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: "
-        "traaauth/3\r\n\r\n";
-    CHECK(write_all(fd, up, sizeof(up) - 1));
-
-    long long exp= (long long)time(NULL) + 60;
-    unsigned char smsg[sizeof("TraaAuth/3 signing") + 32 + 24]=
-        "TraaAuth/3 signing";
-    size_t off= sizeof("TraaAuth/3 signing");
-    memcpy(smsg + off, receiver_pub, 32);
-    off+= 32;
-    int dig= snprintf((char*)smsg + off, 24, "%lld", exp);
-    unsigned char sig[64];
-    crypto_ed25519_sign(sig, signer_sk, smsg, off + (size_t)dig);
-    char k64[64], s64[128], exp_s[32], offer[512];
-    traa_detail_b64_encode(k64, receiver_pub, 32);
-    traa_detail_b64_encode(s64, sig, 64);
-    snprintf(exp_s, sizeof(exp_s), "%lld", exp);
-    mjson_snprintf(offer, sizeof(offer),
-                   "{\"key\":%Q,\"signature\":%Q,\"expires\":%s}", k64, s64,
-                   exp_s);
-    CHECK(send_frame(fd, &wire, 0, offer));
-
-    char* env= recv_frame(fd, &wire, 0);
-    if (!env)
+    char* opened=
+        test_server_handshake(fd, &wire, signer_sk, receiver_sk, receiver_pub);
+    if (!opened)
         return;
-    char enc64[128], body64[8192];
-    CHECK(traa_json_str(env, "$.enc", enc64, sizeof(enc64)) > 0 &&
-          traa_json_str(env, "$.body", body64, sizeof(body64)) > 0);
-    free(env);
-    size_t encl= 0, bodyl= 0;
-    unsigned char* enc= traa_detail_b64_decode(enc64, strlen(enc64), &encl);
-    unsigned char* body= traa_detail_b64_decode(body64, strlen(body64), &bodyl);
-    CHECK(enc && body && encl == 32 && bodyl > 16);
-
-    static const unsigned char kem[5]= {'K', 'E', 'M', 0x00, 0x20};
-    static const unsigned char info[]= "TraaAuth/3 login";
-    unsigned char dh[32], prk[32], kctx[64], ss[32];
-    traa_detail_hpke_ctx hctx;
-    crypto_x25519(dh, receiver_sk, enc);
-    memcpy(kctx, enc, 32);
-    memcpy(kctx + 32, receiver_pub, 32);
-    CHECK(traa_detail_hpke_extract(kem, 5, NULL, 0, "eae_prk", dh, 32, prk) &&
-          traa_detail_hpke_expand(kem, 5, prk, "shared_secret", kctx, 64, ss,
-                                  32) &&
-          traa_detail_hpke_schedule(&hctx, ss, info, sizeof(info) - 1));
-    unsigned char* opened= (unsigned char*)malloc(bodyl);
-    crypto_aead_ctx aead;
-    crypto_aead_init_ietf(&aead, hctx.key, hctx.base_nonce);
-    CHECK(opened && crypto_aead_read(&aead, opened, body + bodyl - 16, NULL, 0,
-                                     body, bodyl - 16) == 0);
-    opened[bodyl - 16]= '\0';
     int64_t ver= 0;
     char act[32]= {0};
-    CHECK(traa_json_int((const char*)opened, "$.version", &ver) && ver == 3 &&
-          traa_json_str((const char*)opened, "$.action", act, sizeof(act)) >
-              0 &&
+    CHECK(traa_json_int(opened, "$.version", &ver) && ver == 3 &&
+          traa_json_str(opened, "$.action", act, sizeof(act)) > 0 &&
           !strcmp(act, "login"));
-    CHECK(traa_detail_hpke_export(&hctx, traa_detail_aad_c2s,
-                                  sizeof(traa_detail_aad_c2s) - 1, wire.tx_key,
-                                  32) &&
-          traa_detail_hpke_export(&hctx, traa_detail_aad_s2c,
-                                  sizeof(traa_detail_aad_s2c) - 1, wire.rx_key,
-                                  32));
     free(opened);
-    free(enc);
-    free(body);
 
-    CHECK(send_frame(fd, &wire, 1,
-                     "{\"id\":0,\"status\":200,\"data\":{\"valid_for\":30}}"));
-    int ci= traa_detail_a32_load(&connections);
-    traa_detail_a32_store(&connections, ci + 1);
-    if (ci == 0) {
-        CHECK(send_frame(
+    CHECK(test_send_frame(
+        fd, &wire, 1, "{\"id\":0,\"status\":200,\"data\":{\"valid_for\":30}}"));
+    if (connections++ == 0) {
+        CHECK(test_send_frame(
             fd, &wire, 1,
             "{\"type\":\"verify\",\"challenge\":"
             "\"0000000000000000000000000000000000000000000000000000000000000001"
@@ -215,7 +79,7 @@ static void serve(int fd) {
     }
 
     for (;;) {
-        char* req= recv_frame(fd, &wire, 1);
+        char* req= test_recv_frame(fd, &wire, 1);
         if (!req)
             break;
         char action[32]= {0};
@@ -229,21 +93,21 @@ static void serve(int fd) {
             snprintf(rep, sizeof(rep),
                      "{\"id\":%lld,\"status\":200,\"data\":{\"valid_for\":30}}",
                      (long long)id);
-            CHECK(send_frame(fd, &wire, 1, rep));
+            CHECK(test_send_frame(fd, &wire, 1, rep));
         } else if (!strcmp(action, "echo")) {
             char val[64]= {0};
             traa_json_str(req, "$.input.value", val, sizeof(val));
             mjson_snprintf(rep, sizeof(rep),
                            "{\"id\":%d,\"status\":200,\"data\":{\"value\":%Q}}",
                            (int)id, val);
-            CHECK(send_frame(fd, &wire, 1, rep));
+            CHECK(test_send_frame(fd, &wire, 1, rep));
         } else if (!strcmp(action, "deny")) {
             snprintf(rep, sizeof(rep),
                      "{\"id\":%lld,\"status\":403,\"error\":\"denied\"}",
                      (long long)id);
-            CHECK(send_frame(fd, &wire, 1, rep));
+            CHECK(test_send_frame(fd, &wire, 1, rep));
         } else if (!strcmp(action, "closed_test")) {
-            CHECK(send_frame(
+            CHECK(test_send_frame(
                 fd, &wire, 1,
                 "{\"type\":\"closed\",\"status\":403,\"error\":\"已停用\"}"));
             done= 1;
@@ -252,7 +116,7 @@ static void serve(int fd) {
                      "{\"id\":%lld,\"status\":200,\"data\":{\"logged_out\":"
                      "true}}",
                      (long long)id);
-            CHECK(send_frame(fd, &wire, 1, rep));
+            CHECK(test_send_frame(fd, &wire, 1, rep));
             done= 1;
         } else {
             done= 1;
@@ -262,7 +126,7 @@ static void serve(int fd) {
             break;
     }
     shutdown(fd, SHUT_WR);
-    sleep_ms(50);
+    test_sleep_ms(50);
 }
 
 static void* server_loop(void* arg) {
@@ -293,7 +157,7 @@ static void* worker(void* arg) {
         int rc= traa_call(client, "echo", in, &out);
         barrier_wait(&barrier);
         if (rc || !out || strcmp(out, exp) || *traa_last_error(client))
-            failures++;
+            traa_detail_a32_store(&failures, 1);
         traa_free(out);
     }
     return NULL;
@@ -341,7 +205,7 @@ int main(void) {
     for (int i= 0; i < 300; i++) {
         if (traa_detail_a32_load(&saw_confirm))
             break;
-        sleep_ms(10);
+        test_sleep_ms(10);
     }
     CHECK(traa_detail_a32_load(&saw_confirm) &&
           traa_detail_a32_load(&stops) == 0);
@@ -356,7 +220,7 @@ int main(void) {
     for (int i= 0; i < THREADS; i++)
         pthread_join(threads[i], NULL);
     barrier_destroy(&barrier);
-    CHECK(failures == 0 && traa_authorized(client) &&
+    CHECK(traa_detail_a32_load(&failures) == 0 && traa_authorized(client) &&
           traa_detail_a32_load(&stops) == 0);
 
     char* out= NULL;
@@ -365,7 +229,7 @@ int main(void) {
           traa_authorized(client));
     CHECK(traa_call(client, "closed_test", NULL, &out) == 403 && !out);
     for (int i= 0; i < 200 && traa_detail_a32_load(&stops) < 1; i++)
-        sleep_ms(10);
+        test_sleep_ms(10);
     CHECK(!traa_authorized(client) && traa_detail_a32_load(&stops) == 1 &&
           traa_detail_a32_load(&stop_reason) == 403);
     CHECK(traa_login(client, &(traa_login_opts){.card= "card2",
@@ -373,7 +237,7 @@ int main(void) {
           traa_authorized(client));
     CHECK(traa_logout(client) == 0 && !traa_authorized(client));
     for (int i= 0; i < 200 && traa_detail_a32_load(&stops) < 2; i++)
-        sleep_ms(10);
+        test_sleep_ms(10);
     CHECK(traa_detail_a32_load(&stops) == 2 &&
           traa_detail_a32_load(&stop_reason) == 0);
     traa_destroy(client);

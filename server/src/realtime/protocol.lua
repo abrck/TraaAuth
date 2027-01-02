@@ -92,9 +92,9 @@ function protocol.length(header, limit)
     return n
 end
 
-local function codec(ctx, client)
-    local tx_aad = client and "TraaAuth/3 c2s" or "TraaAuth/3 s2c"
-    local rx_aad = client and "TraaAuth/3 s2c" or "TraaAuth/3 c2s"
+local function codec(ctx)
+    local tx_aad = "TraaAuth/3 s2c"
+    local rx_aad = "TraaAuth/3 c2s"
     local seal_framed = crypto.aead_stream(true, hpke_export(ctx, tx_aad, 32), tx_aad, true)
     local open = crypto.aead_stream(false, hpke_export(ctx, rx_aad, 32), rx_aad, false)
     return {
@@ -126,7 +126,7 @@ function protocol.receive(receiver, envelope)
             and type(message.input) == "table"
             and message.input.session == nil
     )
-    return message, codec(ctx, false)
+    return message, codec(ctx)
 end
 
 return protocol

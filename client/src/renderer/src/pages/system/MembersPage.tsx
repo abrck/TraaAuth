@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react'
-import { AlertCircle, Pencil, Plus, Shield, Trash2 } from 'lucide-react'
+import { AlertCircle, MoreHorizontal, Plus, Shield } from 'lucide-react'
 import { toast } from 'sonner'
 import { useShallow } from 'zustand/react/shallow'
 import { Alert, AlertDescription } from '@/components/ui/alert'
@@ -31,6 +31,14 @@ import {
   DialogHeader,
   DialogTitle
 } from '@/components/ui/dialog'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger
+} from '@/components/ui/dropdown-menu'
 import {
   Field,
   FieldError,
@@ -273,27 +281,43 @@ export function MembersPage({ refreshKey = 0 }: { refreshKey?: number }) {
                           </Badge>
                         </TableCell>
                         <TableCell className="text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={`编辑 ${u.username}`}
-                              onClick={() => openEdit(u)}
-                            >
-                              <Pencil />
-                            </Button>
-                            {!isSelf && (
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
                               <Button
                                 size="icon-xs"
                                 variant="ghost"
-                                className="text-destructive hover:text-destructive"
-                                aria-label={`删除 ${u.username}`}
-                                onClick={() => setDeleteTarget(u)}
+                                aria-label={`操作 ${u.username}`}
                               >
-                                <Trash2 />
+                                <MoreHorizontal />
                               </Button>
-                            )}
-                          </div>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-40">
+                              <DropdownMenuGroup>
+                                <DropdownMenuItem onSelect={() => openEdit(u)}>
+                                  编辑成员
+                                </DropdownMenuItem>
+                              </DropdownMenuGroup>
+                              {!isSelf && (
+                                <>
+                                  <DropdownMenuSeparator />
+                                  <DropdownMenuGroup>
+                                    <DropdownMenuItem
+                                      disabled={togglingId === u.id}
+                                      onSelect={() => void handleToggleEnabled(u)}
+                                    >
+                                      {u.enabled ? '停用成员' : '启用成员'}
+                                    </DropdownMenuItem>
+                                    <DropdownMenuItem
+                                      variant="destructive"
+                                      onSelect={() => setDeleteTarget(u)}
+                                    >
+                                      删除成员
+                                    </DropdownMenuItem>
+                                  </DropdownMenuGroup>
+                                </>
+                              )}
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </TableCell>
                       </TableRow>
                     </ContextMenuTrigger>

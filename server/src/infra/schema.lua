@@ -4,27 +4,12 @@ local schema = {}
 local SEQ_MT = { __serialize = "seq" }
 local MAP_MT = { __serialize = "map" }
 
-schema.SEQ_MT = SEQ_MT
-schema.MAP_MT = MAP_MT
-
 function schema.seq()
     return setmetatable({}, SEQ_MT)
 end
 
 function schema.map()
     return setmetatable({}, MAP_MT)
-end
-
-local function part_fieldno(format, part)
-    if type(part[1]) == "number" then
-        return part[1]
-    end
-    for i, field in ipairs(format) do
-        if field.name == part[1] then
-            return i
-        end
-    end
-    return nil
 end
 
 function schema.assert_space(name, opts)
@@ -52,9 +37,7 @@ function schema.assert_space(name, opts)
         end
         assert(#idx.parts == #spec.parts, unsupported)
         for i, part in ipairs(spec.parts) do
-            local fieldno = part_fieldno(format, part)
-            local ptype = part[2] or (fieldno and format[fieldno] and format[fieldno].type)
-            assert(idx.parts[i].fieldno == fieldno and idx.parts[i].type == ptype, unsupported)
+            assert(idx.parts[i].fieldno == part[1] and idx.parts[i].type == part[2], unsupported)
         end
     end
     return space
@@ -64,13 +47,6 @@ end
 function schema.ensure_space(name, opts)
     local existing = schema.assert_space(name, opts)
     if existing then
-        for _, spec in ipairs(opts.create_indexes or {}) do
-            existing:create_index(spec.name, {
-                parts = spec.parts,
-                unique = spec.unique,
-                if_not_exists = true,
-            })
-        end
         return existing, true
     end
     local space = box.schema.space.create(name, {
@@ -80,21 +56,6 @@ function schema.ensure_space(name, opts)
         if_not_exists = true,
     })
     for _, spec in ipairs(opts.indexes or {}) do
-        local parts = {}
-        for i, part in ipairs(spec.parts) do
-            if type(part[1]) == "number" then
-                parts[i] = { part[1], part[2] }
-            else
-                parts[i] = part[1]
-            end
-        end
-        space:create_index(spec.name, {
-            parts = parts,
-            unique = spec.unique,
-            if_not_exists = true,
-        })
-    end
-    for _, spec in ipairs(opts.create_indexes or {}) do
         space:create_index(spec.name, {
             parts = spec.parts,
             unique = spec.unique,

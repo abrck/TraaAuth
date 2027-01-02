@@ -284,10 +284,8 @@ end
 
 local function transmit(link, message)
     if message.raw_data then
-        local id_str = type(message.id) == "number" and tostring(message.id)
-            or json.encode(message.id)
         local body = '{"id":'
-            .. id_str
+            .. tostring(message.id)
             .. ',"status":'
             .. message.status
             .. ',"data":'

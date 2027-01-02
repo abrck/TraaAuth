@@ -22,7 +22,7 @@ export function createDesktopHost(bridge: TraaHostApi): HostAdapter {
       saveFile: (opts) => bridge.saveFile(opts)
     },
     window: {
-      control: (action) => bridge.windowControl(action),
+      forceClose: () => bridge.forceClose(),
       setMode: (mode) => bridge.setWindowMode(mode),
       setUnsaved: (dirty) => bridge.setUnsaved(dirty),
       onSystemTheme: (cb) => bridge.onSystemTheme(cb),

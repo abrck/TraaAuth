@@ -1,5 +1,8 @@
 #define TRAAAUTH_IMPLEMENTATION
+/* clang-format off */
 #include "traaauth.h"
+#include "test_server.h"
+/* clang-format on */
 #include <stdio.h>
 #include <string.h>
 
@@ -32,51 +35,6 @@ static int hex_decode(const char* hex, unsigned char* out, size_t out_len) {
         out[i]= (unsigned char)((hi << 4) | lo);
     }
     return 1;
-}
-
-static int hpke_open_test(const unsigned char enc[32],
-                          const unsigned char skR[32],
-                          const unsigned char pkR[32],
-                          const unsigned char* info, size_t info_len,
-                          const unsigned char* ct, size_t ct_len,
-                          unsigned char* pt, traa_detail_hpke_ctx* out_ctx) {
-    static const unsigned char kem[5]= {'K', 'E', 'M', 0x00, 0x20};
-    unsigned char dh[32], prk[32], kctx[64], ss[32];
-    crypto_x25519(dh, skR, enc);
-    memcpy(kctx, enc, 32);
-    memcpy(kctx + 32, pkR, 32);
-    if (!traa_detail_hpke_extract(kem, 5, NULL, 0, "eae_prk", dh, 32, prk) ||
-        !traa_detail_hpke_expand(kem, 5, prk, "shared_secret", kctx, 64, ss,
-                                 32) ||
-        !traa_detail_hpke_schedule(out_ctx, ss, info, info_len))
-        return 0;
-    crypto_aead_ctx aead;
-    crypto_aead_init_ietf(&aead, out_ctx->key, out_ctx->base_nonce);
-    return crypto_aead_read(&aead, pt, ct + ct_len - 16, NULL, 0, ct,
-                            ct_len - 16) == 0;
-}
-
-static int make_signed_offer(const unsigned char sk[64],
-                             const unsigned char pub[32], long long expires,
-                             char* out, size_t cap) {
-    unsigned char msg[sizeof("TraaAuth/3 signing") + 32 + 24]=
-        "TraaAuth/3 signing";
-    size_t off= sizeof("TraaAuth/3 signing");
-    memcpy(msg + off, pub, 32);
-    off+= 32;
-    int digits= snprintf((char*)msg + off, 24, "%lld", expires);
-    if (digits <= 0)
-        return 0;
-    unsigned char sig[64];
-    crypto_ed25519_sign(sig, sk, msg, off + (size_t)digits);
-    char k64[64], s64[128], exp_s[32];
-    traa_detail_b64_encode(k64, pub, 32);
-    traa_detail_b64_encode(s64, sig, 64);
-    snprintf(exp_s, sizeof(exp_s), "%lld", expires);
-    int n=
-        mjson_snprintf(out, cap, "{\"key\":%Q,\"signature\":%Q,\"expires\":%s}",
-                       k64, s64, exp_s);
-    return n > 0 && (size_t)n < cap;
 }
 
 static int crypto_cases(void) {
@@ -149,13 +107,11 @@ static int crypto_cases(void) {
     CHECK(crypto_aead_read(&aead, dec, tag, aad, sizeof(aad), ct, plen) != 0);
 
     size_t n= 0;
-    unsigned char* raw= traa_detail_b64_decode("TQ==", 4, &n);
+    unsigned char* raw= test_b64_decode("TQ==", 4, &n);
     CHECK(raw && n == 1 && raw[0] == 'M');
     TRAA_FREE(raw);
-    CHECK(!traa_detail_b64_decode("AB==", 4, &n) &&
-          !traa_detail_b64_decode("A A=", 4, &n) &&
-          !traa_detail_b64_decode("AAA", 3, &n) &&
-          !traa_detail_b64_decode("", 0, &n));
+    CHECK(!test_b64_decode("AB==", 4, &n) && !test_b64_decode("A A=", 4, &n) &&
+          !test_b64_decode("AAA", 3, &n) && !test_b64_decode("", 0, &n));
 
     unsigned char s2[32], pin[32], sk2[64];
     CHECK(traa_detail_random_bytes(s2, 32));
@@ -164,12 +120,12 @@ static int crypto_cases(void) {
     memset(&w, 0, sizeof(w));
     memcpy(w.pin, pin, 32);
     char offer[512];
-    CHECK(make_signed_offer(sk2, pin, (long long)time(NULL) + 60, offer,
-                            sizeof(offer)));
+    CHECK(test_make_signed_offer(sk2, pin, (long long)time(NULL) + 60, offer,
+                                 sizeof(offer)));
     CHECK(traa_detail_verify_offer(&w, offer, (int)strlen(offer)) &&
           !memcmp(w.receiver, pin, 32));
-    CHECK(make_signed_offer(sk2, pin, (long long)time(NULL) - 1, offer,
-                            sizeof(offer)));
+    CHECK(test_make_signed_offer(sk2, pin, (long long)time(NULL) - 1, offer,
+                                 sizeof(offer)));
     CHECK(!traa_detail_verify_offer(&w, offer, (int)strlen(offer)));
 
     unsigned char rsk[32], rpk[32], enc[32];
@@ -183,12 +139,12 @@ static int crypto_cases(void) {
         traa_detail_hpke_setup_sender(&snd, enc, rpk, info, sizeof(info) - 1));
     CHECK(traa_detail_hpke_seal(&snd, (const unsigned char*)login,
                                 strlen(login), sealed));
-    CHECK(hpke_open_test(enc, rsk, rpk, info, sizeof(info) - 1, sealed,
+    CHECK(test_hpke_open(enc, rsk, rpk, info, sizeof(info) - 1, sealed,
                          strlen(login) + 16, opened, &rcv));
     CHECK(!memcmp(opened, login, strlen(login)));
     sealed[0]^= 1;
     traa_detail_hpke_ctx rcv2;
-    CHECK(!hpke_open_test(enc, rsk, rpk, info, sizeof(info) - 1, sealed,
+    CHECK(!test_hpke_open(enc, rsk, rpk, info, sizeof(info) - 1, sealed,
                           strlen(login) + 16, opened, &rcv2));
 
     CHECK(traa_detail_hpke_export(&snd, traa_detail_aad_c2s,
@@ -302,7 +258,7 @@ int main(void) {
     if (crypto_cases())
         return 1;
 
-    puts("C11 stb/sokol SDK: mjson, Monocypher RFC vectors, HPKE and "
+    puts("C11 stb-style SDK: mjson, Monocypher RFC vectors, HPKE and "
          "lifecycle OK");
     return 0;
 }

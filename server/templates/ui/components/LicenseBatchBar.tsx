@@ -296,7 +296,7 @@ export function LicenseToolbar({
                     {cardTypes.map((ct) => (
                       <SelectItem key={ct.id} value={ct.id}>
                         {ct.name}
-                        {ct.enabled === false ? '（停用）' : ''}
+                        {!ct.enabled ? '（停用）' : ''}
                       </SelectItem>
                     ))}
                   </SelectGroup>

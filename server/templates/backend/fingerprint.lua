@@ -57,10 +57,7 @@ function fingerprint.parse(ctx)
     return count > 0 and factors or nil
 end
 
-function fingerprint.similarity(incoming, saved)
-    if type(incoming) ~= "table" or type(saved) ~= "table" then
-        return 0, 0
-    end
+local function similarity(incoming, saved)
     local common, total_saved, matched, anchor_matched = 0, 0, 0, 0
     for key, weight in pairs(FACTOR_WEIGHTS) do
         if saved[key] then
@@ -77,9 +74,9 @@ function fingerprint.similarity(incoming, saved)
         end
     end
     if common < 2 or anchor_matched < 1 or total_saved == 0 then
-        return 0, common
+        return 0
     end
-    return matched / total_saved, common
+    return matched / total_saved
 end
 
 function fingerprint.match_bound(ctx, card, factors)
@@ -97,8 +94,8 @@ function fingerprint.match_bound(ctx, card, factors)
         then
             local current, baseline = profile.current, profile.baseline
             local drift_count = tonumber(profile.drift_count) or 0
-            local cur_score = fingerprint.similarity(factors, current)
-            local base_score = fingerprint.similarity(factors, baseline)
+            local cur_score = similarity(factors, current)
+            local base_score = similarity(factors, baseline)
             local exact_cur = factors_equal(factors, current)
             local drift_ok = exact_cur or (drift_count < MAX_DRIFT_COUNT)
             if
@@ -115,9 +112,6 @@ function fingerprint.match_bound(ctx, card, factors)
 end
 
 function fingerprint.merge_profile(card, dev_id, factors)
-    if not factors then
-        return
-    end
     card.device_profiles = card.device_profiles or {}
     local existing = card.device_profiles[dev_id]
     if not existing then

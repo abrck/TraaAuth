@@ -200,11 +200,20 @@ if (( ${#packages[@]} )); then
     apt-get install -y --no-remove "${packages[@]}"
     check_site
 fi
+enable_renewal_timer() {
+    local t
+    for t in certbot.timer certbot-renew.timer snap.certbot.renew.timer; do
+        if systemctl cat "$t" >/dev/null 2>&1; then
+            systemctl enable --now "$t"
+            echo "已启用证书续期任务 $t。"
+            return 0
+        fi
+    done
+    return 1
+}
+
 if $management; then
     if $prepare; then exit 0; fi
-    if [[ -n $renewal_timer ]]; then
-        systemctl enable --now "$renewal_timer"
-    fi
 fi
 systemctl enable --now nginx
 mkdir -p "$webroot"
@@ -226,23 +235,9 @@ url_suffix=$([[ $tls_port == 443 ]] && echo '' || echo ":$tls_port")
 if $management; then
     echo "管理地址 https://$domain$url_suffix"
     echo '本机 HTTPS 登录检查通过。'
-    for timer in certbot.timer certbot-renew.timer snap.certbot.renew.timer; do
-        if systemctl cat "$timer" >/dev/null 2>&1; then
-            systemctl enable --now "$timer"
-            echo "已启用证书续期任务 $timer。"
-            break
-        fi
-    done
+    enable_renewal_timer || true
     exit 0
 fi
 echo "已启用 https://$domain。请从外部验证终端登录、自动续验和退出重登。"
-renewal='请核对本机的 Certbot 自动续期任务。'
-for timer in certbot.timer certbot-renew.timer snap.certbot.renew.timer; do
-    if systemctl cat "$timer" >/dev/null 2>&1; then
-        systemctl enable --now "$timer"
-        renewal="已启用证书续期任务 $timer。"
-        break
-    fi
-done
-echo "$renewal"
+enable_renewal_timer || echo '请核对本机的 Certbot 自动续期任务。'
 echo '管理站点配置保持不变。'

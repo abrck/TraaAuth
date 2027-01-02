@@ -28,7 +28,6 @@ import {
   buildSoftwareNavItems,
   compileUiBundle,
   discoverSoftwarePagePaths,
-  discoverUiModulePaths,
   parseSoftwarePageMeta,
   sortSoftwarePages
 } from './sandbox'
@@ -91,7 +90,7 @@ describe('v2 REST API 协议映射', () => {
     await updateAdmin(opts, 'alice', { enabled: false })
     await editSoftware(opts, app, 'Demo', { register_policy: 'open' })
     await deleteSoftware(opts, app)
-    await fetchAppFiles(opts, 'app-1', { index_only: true })
+    await fetchAppFiles(opts, 'app-1', { include_ui: true })
     await readResourceFile(opts, 'app-1', '/resources/app-1/config.lua')
     await saveResourceFile(opts, 'app-1', '/resources/app-1/config.lua', 'old', 'new')
     await deleteResourceEntry(opts, 'app-1', '/resources/app-1/tmp.txt')
@@ -108,7 +107,7 @@ describe('v2 REST API 协议映射', () => {
     expect(calls[3]).toMatchObject({ method: 'PUT', url: 'http://127.0.0.1:8080/api/system/admins/alice' })
     expect(calls[4]).toMatchObject({ method: 'PUT', url: 'http://127.0.0.1:8080/api/apps/app-1' })
     expect(calls[5]).toMatchObject({ method: 'DELETE', url: 'http://127.0.0.1:8080/api/apps/app-1?revision=7' })
-    expect(calls[6]).toMatchObject({ method: 'GET', url: 'http://127.0.0.1:8080/api/apps/app-1/files?index_only=1' })
+    expect(calls[6]).toMatchObject({ method: 'GET', url: 'http://127.0.0.1:8080/api/apps/app-1/files?include_ui=1' })
     expect(calls[7]).toMatchObject({
       method: 'GET',
       url: 'http://127.0.0.1:8080/api/apps/app-1/files/content?path=%2Fresources%2Fapp-1%2Fconfig.lua'
@@ -166,22 +165,6 @@ describe('项目化可编辑页面与多文件 React 沙箱', () => {
     expect(found).toEqual([
       `/resources/${id}/ui/pages/overview.tsx`,
       `/resources/${id}/ui/pages/vip/index.tsx`
-    ])
-
-    const modules = discoverUiModulePaths(id, [
-      `/resources/${id}/ui/pages/report.html`,
-      `/resources/${id}/ui/pages/overview.tsx`,
-      `/resources/${id}/ui/lib/format.ts`,
-      `/resources/${id}/ui/styles/main.css`,
-      `/resources/${id}/ui/data.json`,
-      `/resources/${id}/ui/pages/README.md`,
-      `/resources/${id}/backend/main.lua`
-    ])
-    expect(modules).toEqual([
-      `/resources/${id}/ui/data.json`,
-      `/resources/${id}/ui/lib/format.ts`,
-      `/resources/${id}/ui/pages/overview.tsx`,
-      `/resources/${id}/ui/styles/main.css`
     ])
   })
 
@@ -331,7 +314,7 @@ describe('工作台前进/后退导航历史与侧栏手风琴', () => {
     store.navigateForward()
     expect(useAppStore.getState().softwarePage).toBe('resources')
 
-    store.setSoftwarePage('page:settings')
+    store.setSoftwarePage('page:vars')
     expect(useAppStore.getState().navHistory).toHaveLength(4)
     expect(useAppStore.getState().navIndex).toBe(3)
 

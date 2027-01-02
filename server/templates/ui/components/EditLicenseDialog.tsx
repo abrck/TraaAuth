@@ -296,9 +296,9 @@ export function EditLicenseModal({
                       <SelectGroup>
                         <SelectItem value="__keep__">保持原卡种</SelectItem>
                         {cardTypes.map((ct) => (
-                          <SelectItem key={ct.id} value={ct.id} disabled={ct.enabled === false}>
+                          <SelectItem key={ct.id} value={ct.id} disabled={!ct.enabled}>
                             {ct.name}
-                            {ct.enabled === false ? '（已停用）' : ''}
+                            {!ct.enabled ? '（已停用）' : ''}
                           </SelectItem>
                         ))}
                       </SelectGroup>

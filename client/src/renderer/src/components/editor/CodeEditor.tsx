@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react'
+import { useEffect, useRef } from 'react'
 import { Compartment, EditorState, StateEffect, StateField } from '@codemirror/state'
 import {
   Decoration,
@@ -92,7 +92,6 @@ export function CodeEditor({
   path,
   value,
   dark,
-  readOnly = false,
   targetLine,
   onChange,
   onSave
@@ -100,7 +99,6 @@ export function CodeEditor({
   path: string
   value: string
   dark: boolean
-  readOnly?: boolean
   targetLine?: number
   onChange: (next: string) => void
   onSave?: () => void
@@ -109,7 +107,6 @@ export function CodeEditor({
   const viewRef = useRef<EditorView | null>(null)
   const revealTimerRef = useRef<number | null>(null)
   const themeComp = useRef(new Compartment())
-  const readOnlyComp = useRef(new Compartment())
   const onChangeRef = useRef(onChange)
   const onSaveRef = useRef(onSave)
   onChangeRef.current = onChange
@@ -148,8 +145,7 @@ export function CodeEditor({
           }
         }),
         languageForPath(path),
-        themeComp.current.of(createEditorTheme(dark)),
-        readOnlyComp.current.of(EditorState.readOnly.of(readOnly))
+        themeComp.current.of(createEditorTheme(dark))
       ]
     })
 
@@ -178,12 +174,6 @@ export function CodeEditor({
       effects: themeComp.current.reconfigure(createEditorTheme(dark))
     })
   }, [dark])
-
-  useEffect(() => {
-    viewRef.current?.dispatch({
-      effects: readOnlyComp.current.reconfigure(EditorState.readOnly.of(readOnly))
-    })
-  }, [readOnly])
 
   useEffect(() => {
     const view = viewRef.current

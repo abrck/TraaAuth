@@ -27,7 +27,7 @@ local CAPABILITY_KEYS = {
 auth.SESSION_TTL = SESSION_TTL
 auth.CAPABILITIES = CAPABILITY_KEYS
 
-local strip = rawget(string, "strip")
+local strip = string.strip
 local constant_equal = crypto.equal
 
 local function now_sec()
@@ -173,17 +173,7 @@ function auth.can_access_app(session, app_id)
     if perms.all_apps then
         return true
     end
-    if session.app_id_set then
-        return session.app_id_set[app_id] == true
-    end
-    if type(perms.app_ids) == "table" then
-        for _, id in ipairs(perms.app_ids) do
-            if id == app_id then
-                return true
-            end
-        end
-    end
-    return false
+    return session.app_id_set ~= nil and session.app_id_set[app_id] == true
 end
 
 local function cached_user_view(user_id)
@@ -265,9 +255,9 @@ function auth.initialize()
             { name = "updated_at", type = "unsigned" },
             { name = "permissions", type = "map", is_nullable = true },
         },
-        create_indexes = {
-            { name = "primary", parts = { "id" } },
-            { name = "username", parts = { "username" }, unique = true },
+        indexes = {
+            { name = "primary", unique = true, parts = { { 1, "string" } } },
+            { name = "username", unique = true, parts = { { 2, "string" } } },
         },
     })
 
@@ -281,10 +271,10 @@ function auth.initialize()
             { name = "created_at", type = "unsigned" },
             { name = "expires_at", type = "unsigned" },
         },
-        create_indexes = {
-            { name = "primary", parts = { "token_hash" } },
-            { name = "user_id", parts = { "user_id" }, unique = false },
-            { name = "expires_at", parts = { "expires_at" }, unique = false },
+        indexes = {
+            { name = "primary", unique = true, parts = { { 1, "string" } } },
+            { name = "user_id", unique = false, parts = { { 2, "string" } } },
+            { name = "expires_at", unique = false, parts = { { 6, "unsigned" } } },
         },
     })
 

@@ -1,7 +1,7 @@
 NPM = cd client && npm
 CLANG_FORMAT ?= clang-format
 
-.PHONY: typecheck typos lua-lint c-format lint test build build-web dev compose-up compose-down
+.PHONY: typecheck typos lua-lint c-format check-repo lint test build build-web dev compose-up compose-down
 
 typecheck:
 	$(NPM) run typecheck
@@ -16,7 +16,10 @@ lua-lint:
 c-format:
 	find sdk/c -type f \( -name '*.c' -o -name '*.h' \) -print0 | xargs -0 $(CLANG_FORMAT) --dry-run --Werror
 
-lint: typecheck typos lua-lint c-format
+check-repo:
+	python3 scripts/check_repo.py
+
+lint: typecheck typos lua-lint c-format check-repo
 
 test:
 	$(NPM) test

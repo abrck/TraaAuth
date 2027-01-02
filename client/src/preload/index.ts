@@ -24,14 +24,14 @@ const traaHost = {
 
   canStoreCredentials: (): Promise<boolean> => ipcRenderer.invoke('traa:can-store-cred'),
 
-  getSavedCredentials: (url: string): Promise<SavedCredentials | null> =>
-    ipcRenderer.invoke('traa:get-saved-cred', url),
+  getSavedCredentials: (key: string): Promise<SavedCredentials | null> =>
+    ipcRenderer.invoke('traa:get-saved-cred', key),
 
-  saveCredentials: (url: string, cred: SavedCredentials): Promise<boolean> =>
-    ipcRenderer.invoke('traa:save-cred', url, cred),
+  saveCredentials: (key: string, cred: SavedCredentials): Promise<boolean> =>
+    ipcRenderer.invoke('traa:save-cred', key, cred),
 
-  deleteCredentials: (url: string): Promise<void> =>
-    ipcRenderer.invoke('traa:delete-cred', url),
+  deleteCredentials: (key: string): Promise<void> =>
+    ipcRenderer.invoke('traa:delete-cred', key),
 
   listSavedCredentialKeys: (): Promise<string[]> =>
     ipcRenderer.invoke('traa:list-saved-cred-keys'),
@@ -39,9 +39,7 @@ const traaHost = {
   httpRequest: (options: HttpRequestOptions): Promise<HttpResponsePayload> =>
     ipcRenderer.invoke('traa:http-request', options),
 
-  windowControl: (
-    action: 'minimize' | 'toggle-maximize' | 'close' | 'force-close'
-  ): Promise<{ maximized: boolean }> => ipcRenderer.invoke('traa:window-control', action),
+  forceClose: (): Promise<void> => ipcRenderer.invoke('traa:force-close'),
 
   setWindowMode: (mode: 'login' | 'workspace'): Promise<void> =>
     ipcRenderer.invoke('traa:set-window-mode', mode),

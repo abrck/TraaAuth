@@ -1,5 +1,4 @@
 -- 平台软件目录与全局设置存储（applications / system_settings）及内存只读缓存。
-local fio = require("fio")
 local utf8 = require("utf8")
 local schema = require("infra.schema")
 local app_kv = require("storage.app_kv")
@@ -8,7 +7,6 @@ local apps_store = {}
 local apps
 local system_settings
 local app_cache = {}
-local strip = rawget(string, "strip")
 
 local apps_format = {
     { name = "id", type = "string" },
@@ -19,8 +17,7 @@ local apps_format = {
 }
 
 function apps_store.initialize()
-    local existed
-    apps, existed = schema.ensure_space("applications", {
+    apps = schema.ensure_space("applications", {
         temporary = false,
         format = apps_format,
         indexes = {
@@ -28,17 +25,6 @@ function apps_store.initialize()
             { name = "name", unique = true, parts = { { 2, "string" } } },
         },
     })
-    if existed then
-        for _, row in apps:pairs() do
-            for _, entry in ipairs({ "backend/main.lua", "config.lua" }) do
-                local file = fio.lstat("resources/" .. row.id .. "/" .. entry)
-                assert(
-                    file and file:is_reg(),
-                    "软件项目缺少 " .. entry .. "，请恢复完整项目 " .. row.id
-                )
-            end
-        end
-    end
 
     system_settings = schema.ensure_space("system_settings", {
         temporary = false,
@@ -55,7 +41,7 @@ function apps_store.initialize()
 end
 
 function apps_store.get_brand()
-    local row = system_settings and system_settings:get("brand")
+    local row = system_settings:get("brand")
     if row and type(row.value) == "string" and row.value:find("%S") then
         return row.value
     end
@@ -66,7 +52,7 @@ function apps_store.set_brand(raw)
     if type(raw) ~= "string" or raw:find("%c") then
         return nil, 400, "品牌名称格式无效"
     end
-    local brand = strip(raw)
+    local brand = string.strip(raw)
     local length = utf8.len(brand)
     if not length or length < 1 or length > 96 then
         return nil, 400, "品牌名称需为 1–96 个字符的 UTF-8 文本"

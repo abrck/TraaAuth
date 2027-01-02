@@ -53,10 +53,8 @@ function route.register(listener, http)
     listener:route(
         { path = "/api/system/logs", method = "GET" },
         http.handle({ auth = "owner" }, function(req)
-            local started = http.query_int(req, "started")
             return audit.read({
                 after = http.query_int(req, "after"),
-                started = started ~= false and started or nil,
             })
         end)
     )

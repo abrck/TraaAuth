@@ -9,14 +9,12 @@ function filesBase(appId: string): string {
 export async function fetchAppFiles(
   opts: ApiCallOptions,
   appId: string,
-  params: { index_only?: boolean; include_ui?: boolean; version?: string } = {}
+  params: { include_ui?: boolean } = {}
 ): Promise<WorkspaceFilesSnapshot> {
   return apiRequest<WorkspaceFilesSnapshot>(opts, {
     method: 'GET',
     path: filesBase(appId),
     query: {
-      version: params.version,
-      index_only: params.index_only ? true : undefined,
       include_ui: params.include_ui ? true : undefined
     },
     timeoutMs: 30000
@@ -94,8 +92,7 @@ export async function uploadResourceChunked(
   opts: ApiCallOptions,
   appId: string,
   path: string,
-  base64Full: string,
-  expected?: string
+  base64Full: string
 ): Promise<{ path: string }> {
   const bytes = base64ToBytes(base64Full)
   const chunkSize = 192 * 1024
@@ -111,8 +108,7 @@ export async function uploadResourceChunked(
         path,
         size: 0,
         offset: 0,
-        source: '',
-        ...(expected ? { expected } : {})
+        source: ''
       }
     })
   }
@@ -127,8 +123,6 @@ export async function uploadResourceChunked(
     }
     if (transfer) {
       payload.transfer = transfer
-    } else if (expected) {
-      payload.expected = expected
     }
     const res = await apiRequest<{ transfer?: string; path?: string }>(opts, {
       method: 'POST',

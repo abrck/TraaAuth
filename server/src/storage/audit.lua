@@ -8,7 +8,7 @@ local audit_limit = 10000
 local audit_page_limit = 200
 local started = math.floor(clock.time() * 1000)
 local recent, serial = {}, 0
-local audit_recent, audit_serial = {}, 0
+local audit_serial = 0
 local space, audit_space
 
 local function optional_str(value, max_len)
@@ -19,9 +19,6 @@ local function optional_str(value, max_len)
 end
 
 local function prune_space(target, max_rows)
-    if not target then
-        return
-    end
     local count = target:len()
     if count <= max_rows then
         return
@@ -104,20 +101,8 @@ function audit.initialize()
             },
         },
     })
-    audit_serial = flush_buffered(audit_space, audit_recent, audit_limit, function(s, item)
-        return {
-            s,
-            item.time,
-            item.category,
-            item.action,
-            item.actor,
-            item.ip,
-            item.target,
-            item.result,
-            item.detail,
-        }
-    end)
-    audit_recent = {}
+    local last_audit = audit_space.index.primary:max()
+    audit_serial = last_audit and last_audit.serial or 0
 end
 
 local function write_row(target, max_rows, s, tuple)
@@ -159,31 +144,17 @@ function audit.record(category, action, opts)
     local result = optional_str(opts.result, 32) or "success"
     local detail = type(opts.detail) == "string" and opts.detail:sub(1, 512) or ""
     audit_serial = audit_serial + 1
-    if audit_space then
-        pcall(write_row, audit_space, audit_limit, audit_serial, {
-            audit_serial,
-            now,
-            cat,
-            act,
-            actor,
-            ip,
-            target,
-            result,
-            detail,
-        })
-        return
-    end
-    audit_recent[(audit_serial - 1) % audit_limit + 1] = {
-        serial = audit_serial,
-        time = now,
-        category = cat,
-        action = act,
-        actor = actor,
-        ip = ip,
-        target = target,
-        result = result,
-        detail = detail,
-    }
+    pcall(write_row, audit_space, audit_limit, audit_serial, {
+        audit_serial,
+        now,
+        cat,
+        act,
+        actor,
+        ip,
+        target,
+        result,
+        detail,
+    })
 end
 
 function audit.read_audit(query)
@@ -220,9 +191,6 @@ function audit.read_audit(query)
     local category = optional_str(query.category, 64)
     local actor = optional_str(query.actor, 128)
     local items = schema.seq()
-    if not audit_space then
-        return { first = 1, items = items }
-    end
     local first_row = audit_space.index.primary:min()
     local first = first_row and first_row.serial or 1
     local function push(row)
@@ -289,34 +257,23 @@ function audit.read(request)
     if type(after) ~= "number" or after < 0 or after % 1 ~= 0 then
         return nil, 400, "日志序号无效"
     end
-    if space then
-        local first_row = space.index.primary:min()
-        local first = first_row and first_row.serial or 1
-        local items = schema.seq()
-        local iter_opts = after > 0 and { iterator = "GT" } or nil
-        local key = after > 0 and after or nil
-        for _, row in space.index.primary:pairs(key, iter_opts) do
-            items[#items + 1] = {
-                serial = row.serial,
-                time = row.time,
-                level = row.level,
-                source = row.source,
-                message = row.message,
-                operator = row.operator,
-            }
-            if #items >= 500 then
-                break
-            end
-        end
-        return { started = started, first = first, items = items }
-    end
-    if request.started ~= started then
-        after = 0
-    end
-    local first = math.max(1, serial - limit + 1)
+    local first_row = space.index.primary:min()
+    local first = first_row and first_row.serial or 1
     local items = schema.seq()
-    for i = math.max(after + 1, first), serial do
-        items[#items + 1] = recent[(i - 1) % limit + 1]
+    local iter_opts = after > 0 and { iterator = "GT" } or nil
+    local key = after > 0 and after or nil
+    for _, row in space.index.primary:pairs(key, iter_opts) do
+        items[#items + 1] = {
+            serial = row.serial,
+            time = row.time,
+            level = row.level,
+            source = row.source,
+            message = row.message,
+            operator = row.operator,
+        }
+        if #items >= 500 then
+            break
+        end
     end
     return { started = started, first = first, items = items }
 end

@@ -48,13 +48,8 @@ function validate.card_type(ctx, id, opts)
     return record
 end
 
-function validate.utf8_text(ctx, value, max_bytes, message, no_ctrl)
-    if
-        type(value) ~= "string"
-        or #value > max_bytes
-        or (no_ctrl and value:find("%c"))
-        or not utf8.len(value)
-    then
+function validate.utf8_text(ctx, value, max_bytes, message)
+    if type(value) ~= "string" or #value > max_bytes or not utf8.len(value) then
         ctx.reject(400, message)
     end
     return value
@@ -71,7 +66,7 @@ function validate.normalize_username(ctx, raw)
     return trimmed, trimmed:lower()
 end
 
-function validate.entitlements(ctx, raw, max_message)
+function validate.entitlements(ctx, raw)
     if type(raw) ~= "table" then
         ctx.reject(400, "功能权益须为字符串数组")
     end
@@ -84,7 +79,7 @@ function validate.entitlements(ctx, raw, max_message)
             seen[item] = true
             list[#list + 1] = item
             if #list > 32 then
-                ctx.reject(400, max_message or "最多配置 32 项功能权益")
+                ctx.reject(400, "最多配置 32 项功能权益")
             end
         end
     end
@@ -160,7 +155,7 @@ function validate.apply_common_props(ctx, target, input, max_devices, opts)
         target.note = input.note
     end
     if opts.allow_entitlements and input.entitlements ~= nil then
-        local list = validate.entitlements(ctx, input.entitlements, opts.entitlements_max_msg)
+        local list = validate.entitlements(ctx, input.entitlements)
         target.entitlements = #list > 0 and list or nil
     end
     if opts.card_type and input.card_type_id ~= nil then

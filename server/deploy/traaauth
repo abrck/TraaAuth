@@ -220,8 +220,7 @@ case ${1:-} in
         lines=${2:-50}
         exec journalctl -u traaauth.service -n "$lines" --no-pager ;;
     info|status)
-        show_info
-        if [ "$#" -eq 0 ]; then echo ''; usage; fi ;;
+        show_info ;;
     start|stop|restart)
         exec systemctl "$1" traaauth.service ;;
     reset-password)

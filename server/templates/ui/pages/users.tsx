@@ -4,26 +4,16 @@
 // @perm licenses
 
 import React, { useCallback, useEffect, useState } from 'react'
-import {
-  Ban,
-  Check,
-  Edit3,
-  KeyRound,
-  MoreHorizontal,
-  Plus,
-  Search,
-  Trash2,
-  User
-} from 'lucide-react'
+import { MoreHorizontal, Plus, Search, User } from 'lucide-react'
 import {
   Badge,
   Button,
   cn,
+  ContextMenu,
+  ContextMenuContent,
+  ContextMenuTrigger,
   DropdownMenu,
   DropdownMenuContent,
-  DropdownMenuGroup,
-  DropdownMenuItem,
-  DropdownMenuSeparator,
   DropdownMenuTrigger,
   Empty,
   EmptyContent,
@@ -57,8 +47,15 @@ import {
   type UserSummary
 } from '../lib/format'
 import { useCursorList } from '../lib/useCursorList'
-import { ConfirmActionDialog, ErrorAlert, LoadMoreButton, TableSkeleton } from '../components/FormFields'
-import { UserDetailDrawer } from '../components/UserDetailDrawer'
+import {
+  ActionMenuGroups,
+  ConfirmActionDialog,
+  ErrorAlert,
+  LoadMoreButton,
+  TableSkeleton,
+  type ActionMenuItemSpec
+} from '../components/FormFields'
+import { UserDetailDialog } from '../components/UserDetailDialog'
 import { CreateUserDialog, DeleteUserDialog, EditUserDialog } from '../components/UserDialogs'
 import { IssueForUserDialog } from '../components/UserIssueDialog'
 
@@ -216,98 +213,93 @@ export default function UsersPage() {
                     variant: 'outline' as const
                   }
                   const bestMeta = getBestLicenseStatusMeta(u.best_status)
+                  const menuGroups: ActionMenuItemSpec[][] = [
+                    [
+                      { label: '查看详情', onSelect: () => setDetail(u) },
+                      { label: '给用户发卡', onSelect: () => setIssueTarget(u) },
+                      {
+                        label: '名下卡密',
+                        onSelect: () => void traa.navigate('licenses', { owner: u.username })
+                      },
+                      { label: '编辑账号', onSelect: () => setEditTarget(u) }
+                    ],
+                    [
+                      {
+                        label: u.status === 'banned' ? '解封' : '封禁',
+                        destructive: u.status !== 'banned',
+                        onSelect: () => void handleToggleBan(u)
+                      },
+                      { label: '删除', destructive: true, onSelect: () => setDeleteTarget(u) }
+                    ]
+                  ]
                   return (
-                    <TableRow key={u.id} onClick={() => setDetail(u)} className="cursor-pointer">
-                      <TableCell className="font-mono text-xs font-medium text-foreground">
-                        {u.username}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant={st.variant}>{st.label}</Badge>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="font-mono text-xs tabular-nums text-muted-foreground">
-                            {u.active_license_count ?? 0}/{u.license_count ?? 0}
-                          </span>
-                          <Badge variant={bestMeta.variant} className="text-[11px]">
-                            {bestMeta.label}
-                          </Badge>
-                        </div>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
-                        {formatUserBestExpiry(u)}
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
-                        <span
-                          className={cn(
-                            u.online || Boolean(u.sessions)
-                              ? 'font-medium text-foreground'
-                              : 'text-muted-foreground'
-                          )}
-                        >
-                          {u.sessions ?? 0}
-                        </span>
-                      </TableCell>
-                      <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">
-                        {u.last_login ? formatUnixTime(u.last_login) : '—'}
-                      </TableCell>
-                      <TableCell className="max-w-[160px] truncate text-xs text-muted-foreground">
-                        {u.note || '—'}
-                      </TableCell>
-                      <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
-                        <div className="inline-flex items-center gap-1">
-                          <Button
-                            size="xs"
-                            variant="outline"
-                            onClick={() => setIssueTarget(u)}
-                          >
-                            <Plus data-icon="inline-start" />
-                            发卡
-                          </Button>
-                          <DropdownMenu>
-                            <DropdownMenuTrigger asChild>
-                              <Button variant="ghost" size="icon-xs" aria-label="更多操作">
-                                <MoreHorizontal />
+                    <ContextMenu key={u.id}>
+                      <ContextMenuTrigger asChild>
+                        <TableRow onClick={() => setDetail(u)} className="cursor-pointer">
+                          <TableCell className="font-mono text-xs font-medium text-foreground">
+                            {u.username}
+                          </TableCell>
+                          <TableCell>
+                            <Badge variant={st.variant}>{st.label}</Badge>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-mono text-xs tabular-nums text-muted-foreground">
+                                {u.active_license_count ?? 0}/{u.license_count ?? 0}
+                              </span>
+                              <Badge variant={bestMeta.variant} className="text-[11px]">
+                                {bestMeta.label}
+                              </Badge>
+                            </div>
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
+                            {formatUserBestExpiry(u)}
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums">
+                            <span
+                              className={cn(
+                                u.online || Boolean(u.sessions)
+                                  ? 'font-medium text-foreground'
+                                  : 'text-muted-foreground'
+                              )}
+                            >
+                              {u.sessions ?? 0}
+                            </span>
+                          </TableCell>
+                          <TableCell className="whitespace-nowrap font-mono text-xs tabular-nums text-muted-foreground">
+                            {u.last_login ? formatUnixTime(u.last_login) : '—'}
+                          </TableCell>
+                          <TableCell className="max-w-[160px] truncate text-xs text-muted-foreground">
+                            {u.note || '—'}
+                          </TableCell>
+                          <TableCell className="text-right" onClick={(e) => e.stopPropagation()}>
+                            <div className="inline-flex items-center gap-1">
+                              <Button
+                                size="xs"
+                                variant="outline"
+                                onClick={() => setIssueTarget(u)}
+                              >
+                                <Plus data-icon="inline-start" />
+                                发卡
                               </Button>
-                            </DropdownMenuTrigger>
-                            <DropdownMenuContent align="end" className="w-36">
-                              <DropdownMenuGroup>
-                                <DropdownMenuItem onSelect={() => setDetail(u)}>
-                                  查看详情
-                                </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  onSelect={() => void traa.navigate('licenses', { owner: u.username })}
-                                >
-                                  <KeyRound />
-                                  名下卡密
-                                </DropdownMenuItem>
-                                <DropdownMenuItem onSelect={() => setEditTarget(u)}>
-                                  <Edit3 />
-                                  编辑账号
-                                </DropdownMenuItem>
-                              </DropdownMenuGroup>
-                              <DropdownMenuSeparator />
-                              <DropdownMenuGroup>
-                                <DropdownMenuItem
-                                  variant={u.status === 'banned' ? undefined : 'destructive'}
-                                  onSelect={() => void handleToggleBan(u)}
-                                >
-                                  {u.status === 'banned' ? <Check /> : <Ban />}
-                                  {u.status === 'banned' ? '解封' : '封禁'}
-                                </DropdownMenuItem>
-                                <DropdownMenuItem
-                                  variant="destructive"
-                                  onSelect={() => setDeleteTarget(u)}
-                                >
-                                  <Trash2 />
-                                  删除
-                                </DropdownMenuItem>
-                              </DropdownMenuGroup>
-                            </DropdownMenuContent>
-                          </DropdownMenu>
-                        </div>
-                      </TableCell>
-                    </TableRow>
+                              <DropdownMenu>
+                                <DropdownMenuTrigger asChild>
+                                  <Button variant="ghost" size="icon-xs" aria-label="更多操作">
+                                    <MoreHorizontal />
+                                  </Button>
+                                </DropdownMenuTrigger>
+                                <DropdownMenuContent align="end" className="w-36">
+                                  <ActionMenuGroups groups={menuGroups} kind="dropdown" />
+                                </DropdownMenuContent>
+                              </DropdownMenu>
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      </ContextMenuTrigger>
+                      <ContextMenuContent className="w-36">
+                        <ActionMenuGroups groups={menuGroups} kind="context" />
+                      </ContextMenuContent>
+                    </ContextMenu>
                   )
                 })}
               </TableBody>
@@ -357,7 +349,7 @@ export default function UsersPage() {
         }}
       />
 
-      <UserDetailDrawer
+      <UserDetailDialog
         user={detail}
         refreshKey={detailRefreshKey}
         onClose={() => setDetail(null)}

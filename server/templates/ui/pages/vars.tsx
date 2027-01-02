@@ -11,27 +11,26 @@ import {
   EyeOff,
   Globe,
   Lock,
-  Pencil,
+  MoreHorizontal,
   Plus,
   Search,
   Shield,
-  Sliders,
-  Trash2
+  Sliders
 } from 'lucide-react'
 import {
   Badge,
   Button,
   ContextMenu,
   ContextMenuContent,
-  ContextMenuGroup,
-  ContextMenuItem,
-  ContextMenuSeparator,
   ContextMenuTrigger,
   Dialog,
   DialogContent,
   DialogFooter,
   DialogHeader,
   DialogTitle,
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuTrigger,
   Empty,
   EmptyContent,
   EmptyHeader,
@@ -62,7 +61,13 @@ import {
   useTraa
 } from '@traa/ui'
 import { copyWithToast, formatUnixTime, getErrorMessage } from '../lib/format'
-import { ConfirmActionDialog, ErrorAlert, TableSkeleton } from '../components/FormFields'
+import {
+  ActionMenuGroups,
+  ConfirmActionDialog,
+  ErrorAlert,
+  TableSkeleton,
+  type ActionMenuItemSpec
+} from '../components/FormFields'
 
 type VarScope = 'internal' | 'auth' | 'public'
 
@@ -111,7 +116,6 @@ export default function VarsPage() {
   const [varKey, setVarKey] = useState('')
   const [varValue, setVarValue] = useState('')
   const [varScope, setVarScope] = useState<VarScope>('internal')
-  const [varEnabled, setVarEnabled] = useState(true)
   const [varNote, setVarNote] = useState('')
   const [varError, setVarError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -160,7 +164,6 @@ export default function VarsPage() {
     setVarKey('')
     setVarValue('')
     setVarScope('internal')
-    setVarEnabled(true)
     setVarNote('')
     setVarError(null)
     setDialogOpen(true)
@@ -171,7 +174,6 @@ export default function VarsPage() {
     setVarKey(item.key)
     setVarValue(item.value)
     setVarScope(item.scope)
-    setVarEnabled(item.enabled)
     setVarNote(item.note)
     setVarError(null)
     setDialogOpen(true)
@@ -190,7 +192,6 @@ export default function VarsPage() {
         key: varKey.trim(),
         value: varValue,
         scope: varScope,
-        enabled: varEnabled,
         note: varNote.trim()
       })
       setDialogOpen(false)
@@ -340,6 +341,24 @@ export default function VarsPage() {
               {filteredVars.map((v) => {
                 const scopeMeta = SCOPE_META[v.scope] || SCOPE_META.internal
                 const revealed = revealedKeys.has(v.key)
+                const menuGroups: ActionMenuItemSpec[][] = [
+                  [
+                    { label: '编辑变量', onSelect: () => openEdit(v) },
+                    { label: revealed ? '隐藏值' : '显示值', onSelect: () => toggleReveal(v.key) },
+                    {
+                      label: '复制值',
+                      onSelect: () => void copyWithToast(traa, v.value, `已复制 ${v.key}`)
+                    }
+                  ],
+                  [
+                    {
+                      label: v.enabled ? '停用变量' : '启用变量',
+                      disabled: togglingKey === v.key,
+                      onSelect: () => void toggleVarEnabled(v)
+                    },
+                    { label: '删除变量', destructive: true, onSelect: () => setDeleteTarget(v) }
+                  ]
+                ]
                 return (
                   <ContextMenu key={v.key}>
                     <ContextMenuTrigger asChild>
@@ -388,52 +407,25 @@ export default function VarsPage() {
                           {formatUnixTime(v.updated)}
                         </TableCell>
                         <TableCell className="text-right">
-                          <div className="inline-flex items-center gap-1">
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              aria-label={`编辑 ${v.key}`}
-                              onClick={() => openEdit(v)}
-                            >
-                              <Pencil />
-                            </Button>
-                            <Button
-                              size="icon-xs"
-                              variant="ghost"
-                              className="text-destructive hover:text-destructive"
-                              aria-label={`删除 ${v.key}`}
-                              onClick={() => setDeleteTarget(v)}
-                            >
-                              <Trash2 />
-                            </Button>
-                          </div>
+                          <DropdownMenu>
+                            <DropdownMenuTrigger asChild>
+                              <Button
+                                size="icon-xs"
+                                variant="ghost"
+                                aria-label={`操作 ${v.key}`}
+                              >
+                                <MoreHorizontal />
+                              </Button>
+                            </DropdownMenuTrigger>
+                            <DropdownMenuContent align="end" className="w-40">
+                              <ActionMenuGroups groups={menuGroups} kind="dropdown" />
+                            </DropdownMenuContent>
+                          </DropdownMenu>
                         </TableCell>
                       </TableRow>
                     </ContextMenuTrigger>
                     <ContextMenuContent className="w-40">
-                      <ContextMenuGroup>
-                        <ContextMenuItem onSelect={() => openEdit(v)}>编辑变量</ContextMenuItem>
-                        <ContextMenuItem onSelect={() => toggleReveal(v.key)}>
-                          {revealed ? '隐藏值' : '显示值'}
-                        </ContextMenuItem>
-                        <ContextMenuItem
-                          onSelect={() => void copyWithToast(traa, v.value, `已复制 ${v.key}`)}
-                        >
-                          复制值
-                        </ContextMenuItem>
-                      </ContextMenuGroup>
-                      <ContextMenuSeparator />
-                      <ContextMenuGroup>
-                        <ContextMenuItem
-                          disabled={togglingKey === v.key}
-                          onSelect={() => void toggleVarEnabled(v)}
-                        >
-                          {v.enabled ? '停用变量' : '启用变量'}
-                        </ContextMenuItem>
-                        <ContextMenuItem variant="destructive" onSelect={() => setDeleteTarget(v)}>
-                          删除变量
-                        </ContextMenuItem>
-                      </ContextMenuGroup>
+                      <ActionMenuGroups groups={menuGroups} kind="context" />
                     </ContextMenuContent>
                   </ContextMenu>
                 )

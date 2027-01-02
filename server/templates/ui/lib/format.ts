@@ -38,16 +38,8 @@ export interface LicenseRecord {
   entitlements?: string[]
 }
 
-export interface LicenseDeviceInfo {
-  device: string
-  ip?: string
-  uses?: number
-  touched?: number
-}
-
 export interface OwnedLicenseDetail extends LicenseRecord {
   owner: string
-  devices?: LicenseDeviceInfo[]
 }
 
 export type UserBestStatus = LicenseStatus | 'none'
@@ -209,11 +201,6 @@ export function formatUnixTime(seconds?: number | null, withSeconds = false): st
   const date = new Date(seconds * 1000)
   const base = `${formatDateInput(date)} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`
   return withSeconds ? `${base}:${pad2(date.getSeconds())}` : base
-}
-
-export function formatUnixDate(seconds?: number | null): string {
-  if (seconds === null || seconds === undefined || Number.isNaN(seconds)) return '—'
-  return formatDateInput(new Date(seconds * 1000))
 }
 
 export function localTimezoneOffsetMinutes(): number {

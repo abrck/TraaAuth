@@ -49,16 +49,7 @@ local function settings(value, previous)
     local max_failures_raw = nonnull(value.max_auth_failures)
     local lock_seconds_raw = nonnull(value.auth_lock_seconds)
 
-    if
-        type(description_raw) ~= "string"
-        or (unbind_policy ~= nil and type(unbind_policy) ~= "string")
-        or (unbind_hours ~= nil and type(unbind_hours) ~= "number")
-        or (unbind_cooldown_hours ~= nil and type(unbind_cooldown_hours) ~= "number")
-        or (register_policy_raw ~= nil and type(register_policy_raw) ~= "string")
-        or (fuzzy_threshold_raw ~= nil and type(fuzzy_threshold_raw) ~= "number")
-        or (max_failures_raw ~= nil and type(max_failures_raw) ~= "number")
-        or (lock_seconds_raw ~= nil and type(lock_seconds_raw) ~= "number")
-    then
+    if type(description_raw) ~= "string" then
         return nil, "软件选项无效"
     end
 
@@ -86,8 +77,9 @@ local function settings(value, previous)
         return nil, "会话有效期为 5–86400 秒，验证间隔必须小于有效期"
     end
 
-    local policy, hours = unbind_policy or "clear", unbind_hours or 1
-    local cooldown = unbind_cooldown_hours or 0
+    local policy = unbind_policy or DEFAULTS.unbind_policy
+    local hours = unbind_hours or DEFAULTS.unbind_hours
+    local cooldown = unbind_cooldown_hours or DEFAULTS.unbind_cooldown_hours
     if
         not VALID_UNBIND_POLICIES[policy]
         or not integer(hours, 1, 876000)

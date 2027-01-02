@@ -17,14 +17,12 @@ export interface TraaHostApi {
   getPreferences: () => Promise<HostPreferences>
   savePreferences: (next: HostPreferences) => Promise<HostPreferences>
   canStoreCredentials: () => Promise<boolean>
-  getSavedCredentials: (url: string) => Promise<SavedCredentials | null>
-  saveCredentials: (url: string, cred: SavedCredentials) => Promise<boolean>
-  deleteCredentials: (url: string) => Promise<void>
+  getSavedCredentials: (key: string) => Promise<SavedCredentials | null>
+  saveCredentials: (key: string, cred: SavedCredentials) => Promise<boolean>
+  deleteCredentials: (key: string) => Promise<void>
   listSavedCredentialKeys: () => Promise<string[]>
   httpRequest: (options: HttpRequestOptions) => Promise<HttpResponsePayload>
-  windowControl: (
-    action: 'minimize' | 'toggle-maximize' | 'close' | 'force-close'
-  ) => Promise<{ maximized: boolean }>
+  forceClose: () => Promise<void>
   setWindowMode: (mode: 'login' | 'workspace') => Promise<void>
   setUnsaved: (dirty: boolean) => Promise<void>
   openFile: (opts?: {

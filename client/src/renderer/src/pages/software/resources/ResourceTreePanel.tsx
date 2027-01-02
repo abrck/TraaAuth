@@ -47,7 +47,7 @@ import {
 
 interface ResourceTreePanelProps {
   rootPrefix: string
-  app?: SoftwareSummary
+  app: SoftwareSummary
   entries: string[]
   treeLoading: boolean
   projectError: string | null

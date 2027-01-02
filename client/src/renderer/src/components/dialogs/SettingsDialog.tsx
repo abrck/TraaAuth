@@ -44,7 +44,7 @@ export function SettingsDialog({ onRequestDisconnect }: { onRequestDisconnect: (
       navItems={navItems}
       activeId={effectiveTab}
       onSelect={openSettings}
-      contentClassName="h-[500px] max-w-[680px] sm:max-w-[680px]"
+      contentClassName="h-[500px] sm:max-w-[680px]"
     >
       <ScrollArea className="min-h-0 min-w-0 flex-1">
         <div className="p-6">

@@ -14,8 +14,6 @@ export interface HostStartupInfo {
   systemDark: boolean
 }
 
-export type WindowControlAction = 'minimize' | 'toggle-maximize' | 'close' | 'force-close'
-
 export type WindowMode = 'login' | 'workspace'
 
 export interface OpenFileOptions {
@@ -49,7 +47,7 @@ export interface HostFilesAdapter {
 }
 
 export interface HostWindowAdapter {
-  control(action: WindowControlAction): Promise<{ maximized: boolean }>
+  forceClose(): Promise<void>
   setMode(mode: WindowMode): Promise<void>
   setUnsaved(dirty: boolean): Promise<void>
   onSystemTheme(cb: (state: { dark: boolean }) => void): () => void

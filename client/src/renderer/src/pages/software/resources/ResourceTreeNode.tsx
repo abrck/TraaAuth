@@ -57,7 +57,7 @@ export function ResourceTreeNode({
 }: {
   node: TreeNode
   depth: number
-  app?: SoftwareSummary
+  app: SoftwareSummary
   expanded: Set<string>
   filtering: boolean
   selectedPath: string | null
@@ -214,7 +214,7 @@ export function ResourceTreeNode({
             </ContextMenuItem>
             <ContextMenuItem
               onSelect={async () => {
-                if (await copyText(app ? toRelativeResourcePath(app.id, node.path) : node.path)) {
+                if (await copyText(toRelativeResourcePath(app.id, node.path))) {
                   toast.success('已复制路径')
                 }
               }}

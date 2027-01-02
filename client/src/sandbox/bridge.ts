@@ -21,8 +21,6 @@ export interface TraaBridgeApi {
   software: SoftwareState | null
   permissions: PermissionsState
   filters: Record<string, string>
-  serverUrl: string
-  managementPort?: number
   invoke: <T = Record<string, unknown>>(action: string, input?: Record<string, unknown>) => Promise<T>
   readResource: (path: string) => Promise<{ path: string; text?: string; source?: string; size?: number }>
   getSoftware: () => Promise<SoftwareState>
@@ -62,8 +60,6 @@ let currentPermissions: PermissionsState = {
   canManageResources: false
 }
 let currentFilters: Record<string, string> = {}
-let currentServerUrl = ''
-let currentManagementPort: number | undefined
 
 function notifyContext() {
   contextListeners.forEach((fn) => fn())
@@ -78,7 +74,7 @@ function callHost<T = unknown>(method: string, params: Record<string, unknown> =
 }
 
 export function applyDark(dark: boolean) {
-  document.documentElement.classList.toggle('dark', Boolean(dark))
+  document.documentElement.classList.toggle('dark', dark)
   document.documentElement.style.colorScheme = dark ? 'dark' : 'light'
 }
 
@@ -105,10 +101,6 @@ export function handleBridgeMessage(msg: Record<string, unknown>): boolean {
     }
     if (msg.permissions) currentPermissions = msg.permissions as PermissionsState
     if (msg.filters) currentFilters = msg.filters as Record<string, string>
-    if (typeof msg.serverUrl === 'string') currentServerUrl = msg.serverUrl
-    if (msg.managementPort !== undefined) {
-      currentManagementPort = msg.managementPort as number | undefined
-    }
     notifyContext()
     return true
   }
@@ -117,8 +109,6 @@ export function handleBridgeMessage(msg: Record<string, unknown>): boolean {
     if (msg.software) currentSoftware = msg.software as SoftwareState
     if (msg.permissions) currentPermissions = msg.permissions as PermissionsState
     currentFilters = (msg.filters as Record<string, string>) || {}
-    if (typeof msg.serverUrl === 'string') currentServerUrl = msg.serverUrl
-    currentManagementPort = msg.managementPort as number | undefined
     if (typeof msg.dark === 'boolean') applyDark(msg.dark)
     return false
   }
@@ -135,12 +125,6 @@ export const traaApi: TraaBridgeApi = {
   },
   get filters() {
     return currentFilters
-  },
-  get serverUrl() {
-    return currentServerUrl
-  },
-  get managementPort() {
-    return currentManagementPort
   },
   invoke: (action, input = {}) => callHost('invoke', { action, input }),
   readResource: (path) => callHost('read_resource', { path }),

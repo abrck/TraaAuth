@@ -22,7 +22,7 @@ import { entryBaseName, renderFileIcon, type OpenTab } from './treeUtils'
 
 interface ResourceEditorPanelProps {
   rootPrefix: string
-  app?: SoftwareSummary
+  app: SoftwareSummary
   dark: boolean
   tabs: OpenTab[]
   activePath: string | null
@@ -56,11 +56,7 @@ export function ResourceEditorPanel({
   const activeTab = useMemo(() => tabs.find((t) => t.path === activePath) || null, [tabs, activePath])
 
   const isPreviewablePage = Boolean(
-    app &&
-      activeTab &&
-      !activeTab.binary &&
-      !activeTab.large &&
-      isSoftwarePageFile(app.id, activeTab.path)
+    activeTab && !activeTab.binary && !activeTab.large && isSoftwarePageFile(app.id, activeTab.path)
   )
 
   const activeDirty = Boolean(
@@ -232,7 +228,7 @@ export function ResourceEditorPanel({
             </Button>
           </EmptyContent>
         </Empty>
-      ) : isPreviewablePage && splitPreview && app ? (
+      ) : isPreviewablePage && splitPreview ? (
         <ResizablePanelGroup
           orientation="horizontal"
           className="min-h-0 flex-1 overflow-hidden"

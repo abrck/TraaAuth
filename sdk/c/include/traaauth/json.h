@@ -2,7 +2,6 @@
 #define TRAAAUTH_JSON_H
 
 #define TRAA_DETAIL_MAX 1024
-#define TRAA_DETAIL_FRAME_MAX 98304
 
 static int traa_detail_utf8_valid(const char* s, size_t len) {
     for (size_t i= 0; i < len;) {
@@ -228,6 +227,7 @@ static void traa_detail_jbuf_free(traa_detail_jbuf* b) {
 static void traa_detail_jbuf_wipe_free(traa_detail_jbuf* b) {
     if (b->ptr && b->len)
         crypto_wipe(b->ptr, b->len);
+    crypto_wipe(b->stack, sizeof(b->stack));
     traa_detail_jbuf_free(b);
 }
 
@@ -236,7 +236,7 @@ static int traa_detail_jbuf_fn(const char* s, int n, void* ud) {
     if (b->err || n <= 0)
         return n;
     if (b->len + (size_t)n + 1 > b->cap) {
-        size_t nc= b->cap ? b->cap * 2 : 512;
+        size_t nc= b->cap * 2;
         while (nc < b->len + (size_t)n + 1)
             nc*= 2;
         char* p;

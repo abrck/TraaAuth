@@ -9,7 +9,7 @@ local workspace = require("engine.workspace")
 local session_bus = require("realtime.session_bus")
 
 local apps = {}
-local strip = rawget(string, "strip")
+local strip = string.strip
 local INVALID_NAME_MSG = "软件名称需为 1–64 个字符，不能包含斜杠、反斜杠或控制字符"
 
 local function valid_software_name(value)
@@ -52,6 +52,7 @@ end
 
 function apps.load_projects()
     for _, app in ipairs(apps_store.list()) do
+        workspace.verify_entries(app.id)
         workspace.load(app.id)
     end
 end

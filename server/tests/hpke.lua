@@ -24,13 +24,3 @@ assert(
 assert(crypto.aead(false, ctx.key, ctx.nonce, "Count-0", ct) == pt)
 assert(not pcall(crypto.aead, false, ctx.key, ctx.nonce, "Count-1", ct))
 print("RFC 9180 A.2.1 X25519 + HKDF-SHA256 + ChaCha20-Poly1305 and exporter OK")
-
-local digest = require("digest")
-for _, value in ipairs({ "", "abc", "a" .. string.char(0) .. "b", "中文", string.rep("x", 4097) }) do
-    assert(crypto.sha256(value) == digest.sha256(value))
-end
-for _, length in ipairs({ 32, 80 }) do
-    local bytes = crypto.random(length)
-    assert(#bytes == length and bytes ~= crypto.random(length))
-end
-print("SHA-256 compatibility and random byte lengths OK")

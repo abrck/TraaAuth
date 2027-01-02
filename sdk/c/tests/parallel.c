@@ -1,4 +1,3 @@
-#define _POSIX_C_SOURCE 200809L
 #include "../examples/example.h"
 
 enum { THREADS= 8, ROUNDS= 16 };

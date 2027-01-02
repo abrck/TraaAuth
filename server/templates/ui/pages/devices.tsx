@@ -68,10 +68,6 @@ interface DeviceRecord {
   unbind_effect?: string
 }
 
-function formatSessionSubject(s: SessionRecord): string {
-  return s.license || '—'
-}
-
 export default function DevicesPage() {
   const traa = useTraa()
   const licenseFilter = traa.filters.license || ''
@@ -378,7 +374,7 @@ export default function DevicesPage() {
                 {[
                   ['状态', SESSION_STATUS_META[detail.status]?.label || detail.status],
                   ['会话 ID', detail.id],
-                  ['关联主体', formatSessionSubject(detail)],
+                  ['关联主体', detail.license || '—'],
                   ...(detail.owner ? [['归属账号', detail.owner]] : []),
                   ['设备', detail.device || '—'],
                   ['IP', detail.ip || '—'],

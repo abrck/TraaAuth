@@ -98,7 +98,7 @@ assert(detail.id == second.id)
 
 -- 跨软件写入模板或另一软件的文件拒绝 403
 req("PUT", "/api/apps/" .. first.id .. "/files/content", {
-    path = "/templates/ui/pages/README.md",
+    path = "/templates/ui/pages/overview.tsx",
     expected = "原文",
     source = "篡改",
 }, 403)

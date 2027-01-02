@@ -320,7 +320,7 @@ describe('desktopHost 与 getHost 自动检测', () => {
       deleteCredentials: vi.fn().mockResolvedValue(undefined),
       listSavedCredentialKeys: vi.fn().mockResolvedValue(['http://127.0.0.1:8080::root']),
       httpRequest: vi.fn().mockResolvedValue({ ok: true, status: 200, body: '{}' }),
-      windowControl: vi.fn().mockResolvedValue({ maximized: true }),
+      forceClose: vi.fn().mockResolvedValue(undefined),
       setWindowMode: vi.fn().mockResolvedValue(undefined),
       setUnsaved: vi.fn().mockResolvedValue(undefined),
       openFile: vi.fn().mockResolvedValue({ canceled: true }),
@@ -338,7 +338,8 @@ describe('desktopHost 与 getHost 自动检测', () => {
     expect((await desktop.getStartupInfo()).platform).toBe('win32')
     expect(await desktop.credentials.canStore()).toBe(true)
     expect(await desktop.credentials.listKeys()).toEqual(['http://127.0.0.1:8080::root'])
-    expect(await desktop.window.control('toggle-maximize')).toEqual({ maximized: true })
+    await desktop.window.forceClose()
+    expect(mockBridge.forceClose).toHaveBeenCalledOnce()
     expect(desktop.window.onSystemTheme(() => undefined)).toBe(unsubTheme)
     expect(desktop.window.onConfirmClose(() => undefined)).toBe(unsubClose)
   })

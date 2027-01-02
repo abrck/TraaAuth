@@ -37,16 +37,6 @@ export function discoverSoftwarePagePaths(softwareId: string, entries: string[])
     .sort()
 }
 
-export function discoverUiModulePaths(softwareId: string, entries: string[]): string[] {
-  const prefix = `/resources/${softwareId}/${UI_SUBDIR}`
-  return entries
-    .filter((entry) => {
-      if (!entry.startsWith(prefix) || entry.endsWith('/')) return false
-      return /\.(tsx|ts|jsx|js|json|css)$/i.test(entry)
-    })
-    .sort()
-}
-
 export function isSoftwarePageFile(softwareId: string, path: string): boolean {
   return discoverSoftwarePagePaths(softwareId, [path]).length > 0
 }
@@ -76,7 +66,7 @@ export function parseSoftwarePageMeta(
   const lines = source.split(/\r?\n/).slice(0, 24)
   for (const line of lines) {
     const match = line.match(
-      /^\s*(?:\/\/|\/\*|\*)?\s*@(title|icon|order|perm|description)\s+(.+?)(?:\s*\*\/)?\s*$/i
+      /^\s*(?:\/\/|\/\*|\*)?\s*@(title|icon|order|perm)\s+(.+?)(?:\s*\*\/)?\s*$/i
     )
     if (match) {
       meta[match[1].toLowerCase()] = match[2].trim()
@@ -97,8 +87,7 @@ export function parseSoftwarePageMeta(
     title: meta.title || slug,
     icon: meta.icon || 'file-code',
     order,
-    perm,
-    description: meta.description
+    perm
   }
 }
 
@@ -144,16 +133,14 @@ export function buildSoftwareNavItems(
   pages: SoftwarePageMeta[],
   includeHostTools: boolean
 ): SoftwareNavItem[] {
-  const items: SoftwareNavItem[] = pages
-    .filter((page) => page.slug !== 'settings')
-    .map((page) => ({
-      id: page.id as `page:${string}`,
-      label: page.title,
-      icon: page.icon,
-      order: page.order,
-      kind: 'page',
-      page
-    }))
+  const items: SoftwareNavItem[] = pages.map((page) => ({
+    id: page.id as `page:${string}`,
+    label: page.title,
+    icon: page.icon,
+    order: page.order,
+    kind: 'page',
+    page
+  }))
   if (includeHostTools) {
     for (const tool of HOST_TOOL_SPECS) {
       items.push({
